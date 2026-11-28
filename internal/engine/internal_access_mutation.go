@@ -86,10 +86,7 @@ func (m *Manager) mutateAccessByToken(ctx context.Context, tokenValue string, va
 		if errors.Is(err, derror.ErrActiveTimeout) && tokenInfo != nil {
 			unlock()
 			unlock = func() {}
-			if sess != nil && len(sess.TerminalInfos) == 0 {
-				m.triggerEvent(listener.EventDestroySession, tokenInfo.LoginID, "", "", "", nil)
-			}
-			m.triggerEvent(listener.EventActiveTimeout, tokenInfo.LoginID, tokenInfo.Device, tokenInfo.DeviceID, tokenValue, nil)
+			m.triggerActiveTimeoutEvents(tokenInfo.LoginID, tokenInfo.Device, tokenInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
 		}
 		return err
 	}
@@ -99,7 +96,7 @@ func (m *Manager) mutateAccessByToken(ctx context.Context, tokenValue string, va
 		return nil
 	}
 
-	submitMaintenance = m.prepareLoginMaintenance(ctx, tokenValue, expectedRecord, m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout))
+	submitMaintenance = m.prepareLoginMaintenance(tokenValue, expectedRecord.loginIdentity(), m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout))
 	changed := change.apply(sess, values...)
 	if len(changed) == 0 {
 		return nil

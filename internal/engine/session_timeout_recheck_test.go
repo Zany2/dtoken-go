@@ -43,7 +43,7 @@ func TestManagerTimeoutRecheckPreservesCompletedActivityRefresh(t *testing.T) {
 			mgr.storage = storage
 			var before terminalLifecycleSnapshot
 			storage.afterRead = func() {
-				mgr.submitLoginMaintenance(ctx, pair.AccessToken, record, 60)
+				mgr.submitLoginMaintenance(pair.AccessToken, record.loginIdentity(), 60)
 				pool.runAll()
 				if err := mgr.SetSessionValue(ctx, pair.LoginID, "revision", "fresh"); err != nil {
 					t.Fatal(err)

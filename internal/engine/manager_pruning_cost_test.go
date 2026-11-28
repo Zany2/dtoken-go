@@ -54,7 +54,7 @@ func TestManagerScopedPruningCosts(t *testing.T) {
 				err = mgr.storage.Set(ctx, primary, string(TokenStateActiveTimeout), time.Hour)
 			case "foreign namespace":
 				record.AuthType += "-other"
-				err = mgr.storage.Set(ctx, primary, encodeTokenRecord(record), time.Hour)
+				err = storeTestTokenRecord(ctx, mgr, pair.AccessToken, record, time.Hour)
 			case "malformed":
 				err = mgr.storage.Set(ctx, primary, "{", time.Hour)
 			}
@@ -163,7 +163,14 @@ func TestManagerTimeoutRetirementCosts(t *testing.T) {
 			events := registerTerminalLifecycleEvents(mgr)
 			wantGets := 3
 			if entry == "check" {
+				pool := &managerQueuedMaintenancePool{}
+				mgr.pool = pool
+				t.Cleanup(pool.runAll)
 				err = mgr.CheckLogin(ctx, pair.AccessToken)
+				if storage.gets[mgr.getTokenKey(pair.AccessToken)] != 1 || len(events()) != 0 {
+					t.Fatal("validation performed synchronous cleanup")
+				}
+				pool.runAll()
 			} else {
 				_, err = mgr.RefreshToken(ctx, pair.RefreshToken)
 				wantGets = 2

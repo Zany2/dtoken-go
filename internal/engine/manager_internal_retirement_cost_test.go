@@ -138,10 +138,10 @@ func TestManagerDisableRetirementRecordReuse(t *testing.T) {
 				err = mgr.storage.Set(ctx, primary, string(TokenStateKickOut), 10*time.Minute)
 			case "foreign account":
 				record.LoginID = "other"
-				err = mgr.storage.Set(ctx, primary, encodeTokenRecord(record), 10*time.Minute)
+				err = storeTestTokenRecord(ctx, mgr, pair.AccessToken, record, 10*time.Minute)
 			case "foreign namespace":
 				record.AuthType += "-other"
-				err = mgr.storage.Set(ctx, primary, encodeTokenRecord(record), 10*time.Minute)
+				err = storeTestTokenRecord(ctx, mgr, pair.AccessToken, record, 10*time.Minute)
 			case "foreign refresh":
 				info, readErr := mgr.getRefreshTokenInfo(ctx, pair.RefreshToken)
 				if readErr != nil {

@@ -51,7 +51,7 @@ func TestTokenUpgradeLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := plan.Summary(); got.UpgradedTokens != 1 || got.UpdatedRefreshTokens != 1 || got.AddedTokenExtras != 1 || got.Records != 7 {
+			if got := plan.Summary(); got.UpgradedTokens != 1 || got.UpdatedRefreshTokens != 1 || got.AddedTokenExtras != 1 || got.Records != 9 {
 				t.Fatalf("summary = %+v", got)
 			}
 			if store.Exists(ctx, "new:user:v2:token:access") {
@@ -71,11 +71,11 @@ func TestTokenUpgradeLifecycle(t *testing.T) {
 			if accessDeadline.IsZero() || !extraDeadline.Equal(accessDeadline) || !refreshDeadline.After(accessDeadline.Add(30*time.Minute)) {
 				t.Fatal("conversion changed independent deadlines")
 			}
-			if result, err := plan.Apply(ctx); err != nil || result.Written != 7 {
+			if result, err := plan.Apply(ctx); err != nil || result.Written != 9 {
 				t.Fatalf("Apply = %+v, %v", result, err)
 			}
 			raw, err := store.Get(ctx, "new:user:v2:token:access")
-			if err != nil || !strings.HasPrefix(raw.(string), "dtk:2:") {
+			if err != nil || !strings.HasPrefix(raw.(string), "dtm:2:") {
 				t.Fatalf("primary = %v, %v", raw, err)
 			}
 			value, _ := store.Get(ctx, "new:user:v2:custom:other")
@@ -83,7 +83,7 @@ func TestTokenUpgradeLifecycle(t *testing.T) {
 				t.Fatal("custom data changed")
 			}
 			counted := &upgradeCountingCodec{Codec: codec}
-			auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(counted).AutoRenew(false).BuildInstance()
+			auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(counted).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +147,7 @@ func TestTokenUpgradeExpiredAccessStillRefreshes(t *testing.T) {
 	if result, err := plan.Apply(ctx); err != nil || result.Expired != 1 {
 		t.Fatalf("Apply = %+v, %v", result, err)
 	}
-	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).BuildInstance()
+	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestTokenUpgradeStaleRefreshCannotRevokeReusedAccess(t *testing.T) {
 	if _, err := plan.Apply(ctx); err != nil {
 		t.Fatal(err)
 	}
-	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).BuildInstance()
+	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
 	if err != nil {
 		t.Fatal(err)
 	}

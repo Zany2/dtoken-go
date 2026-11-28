@@ -132,6 +132,13 @@ func (b *Builder) ActiveTimeout(seconds int64) *Builder {
 	return b
 }
 
+// DynamicActiveTimeout permits per-login inactivity overrides. DynamicActiveTimeout 允许单次登录覆盖不活跃超时。
+func (b *Builder) DynamicActiveTimeout(enabled bool) *Builder {
+	b.ensureBuilder()
+	b.cfg.DynamicActiveTimeout = enabled
+	return b
+}
+
 // ConcurrencyScope sets concurrency scope ConcurrencyScope 设置并发控制作用域
 func (b *Builder) ConcurrencyScope(concurrencyScope config.ConcurrencyScope) *Builder {
 	b.ensureBuilder()

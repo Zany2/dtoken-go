@@ -74,7 +74,7 @@ plan, err := migration.PrepareTokenUpgrade(ctx, store, migration.Options{
 
 `sourceCodec` 必须与源数据使用的 Codec 一致；此入口不猜测 JSON、Base64 或其他格式。成功后仍需检查 `err`、审阅 `plan.Summary()`，再显式调用 `Apply`。暂存结果位于无版本空间，不能直接作为新运行时目标；实际升级应使用 `PrepareAuthUpgrade`。以下凭据转换规则由两个转换入口共用，目标应用继续使用相同 Codec 读取 Session、Extra、刷新凭据和独立能力数据。
 
-- Token 主记录转换为 `dtk:2:`。已有 AccessID、TerminalIndex、Revoked 和逻辑下线状态保持不变；没有 AccessID 的凭据分配新标识。
+- Token 主记录转换为 `dtm:2:` 轻量映射，固定字段写入 `token-detail:<accessID>` 并继承主记录截止时间。保留 AccessID、TerminalIndex、撤销状态和逻辑下线原因；匿名凭据分配新标识。单 Token 的显式活跃时长随时间戳存入活跃记录。
 - 内联非 nil Extra 分离到 `token-extra:<accessID>`，继承对应 Token 的截止时间；源格式仍可区分的空 map 与 nil 保持区别。若历史编码已经省略空 map，则无法恢复该区别。已有独立 Extra 会检查存在性和可解码性。
 - 使用引擎原有的 `refreshMatchesAccessRecord` 规则核对转换前的绑定，匹配的匿名刷新记录使用 Token 的新 AccessID；无匹配 Token 的匿名刷新记录使用独立标识，避免附着到已复用的 Token。刷新记录保留自身 TTL、Extra 和 TerminalExtra；Token 自然到期后仍可按原规则刷新。
 - 预检拒绝跨 AuthType 记录、重复 Token 生命周期标识、非法主记录、缺失/损坏的必要 Extra，以及反向映射与仍存在的刷新记录不一致等情况。匿名旧记录的匹配仍受历史字段精度限制，无法重建源数据未记录的真实生命周期。
@@ -114,4 +114,16 @@ plan, err := migration.PrepareAuthUpgrade(ctx, store, migration.Options{
 
 同前缀升级时，新空间是旧边界下的 `v2:` 子树；后续清理旧数据必须排除该子树，不能按整个旧前缀清空。迁移预检也将源位置的 `v2:` 视为保留子树并排除；旧应用若曾自定义该后缀，需要另外核对其数据。
 
-默认 KeyPrefix 仍为 `dtoken:`，实际运行时空间已经增加固定 `v2:` 段，旧空间不会自动被读取或删除。运行时访问凭据对旧载荷及缺少 AuthType 或 AccessID 的紧凑记录返回 ErrInvalidToken，不尝试 Codec 解码；PrepareAuthUpgrade 会补齐必要身份并转换为紧凑格式。运行时封禁不再回退旧业务键或推断缺失的归属；PrepareAuthUpgrade 转换键并补齐 loginId、kind。即使旧键与规范键的后缀恰好相同，也不能将旧封禁载荷原样复制到新空间后直接使用。本工具未执行实际部署数据迁移；同前缀切换、命名空间隔离、能力消费及迁移后生命周期单元测试已随 2026-11-26 根模块非 Redis 回归通过。真实 Redis 与部署迁移演练仍未执行，详见[验收记录](performance-acceptance_zh.md)。
+默认 KeyPrefix 仍为 `dtoken:`，实际运行时空间已经增加固定 `v2:` 段，旧空间不会自动被读取或删除。运行时主记录只接受轻量映射或已知失效标记，不尝试解码旧紧凑主载荷；详情读取仍校验 AuthType 和 AccessID。PrepareAuthUpgrade 会补齐身份并拆分映射与详情。运行时封禁不再回退旧业务键或推断缺失的归属；PrepareAuthUpgrade 转换键并补齐 loginId、kind。即使旧键与规范键的后缀恰好相同，也不能将旧封禁载荷原样复制到新空间后直接使用。本工具未执行实际部署数据迁移；同前缀切换、命名空间隔离、能力消费及迁移后生命周期单元测试已随 2026-11-26 根模块非 Redis 回归通过。真实 Redis 与部署迁移演练仍未执行，详见[验收记录](performance-acceptance_zh.md)。
+
+## 已有 v2 空间的凭据升级
+
+本轮轻量映射与此前 `dtk:2:` 主记录格式不兼容。已有版本化空间使用 `PrepareRuntimeTokenUpgrade(ctx, storage, Options{AuthType: "user", SourcePrefix: "old:", TargetPrefix: "new:"}, codec)` 预检，再执行返回计划的 `Apply(ctx)`。源、目标都自动附加 `v2:`，必须使用不同前缀且目标为空；转换保留原截止时间和源数据。保持应用停写直到切换到新 KeyPrefix，不允许旧应用继续向新布局写入。无版本旧空间仍使用 PrepareAuthUpgrade。映射、详情及动态活跃格式转换测试已纳入根模块回归；上文历史性能结果不覆盖本轮改动。
+
+### 动态活跃策略格式升级
+
+当前正常主记录为 `dtm:2:<AccessID>\n<LoginID>`，撤销记录为 `dtr:1:<AccessID>\n<LoginID>`；不再存活跃 mode。运行时拒绝旧 `dtm:1:`，离线升级仍支持它及旧紧凑/Codec 格式。已有 `v2:` 空间使用 `PrepareRuntimeTokenUpgrade`，目标必须是另一空前缀；不能让不同格式的写入方共用空间。
+
+迁移保留批次、撤销状态、覆盖时长与截止时间；旧单 Token 禁用策略会补充 `时间戳,-1` 活跃记录，并继承主 Key 的截止时间，因此迁移记录总数可能增加。显式正时长和继承策略缺失的活跃记录不会自动重建，避免恢复已失效会话；启用动态配置后，这类记录缺失的 Token 必须重新登录。
+
+迁移有单 Token 覆盖（包括 `-1`）的数据后，应显式配置 `DynamicActiveTimeout(true)`，否则覆盖值不会用于有效性判断，带覆盖值的刷新凭据也不能继续轮换。没有覆盖的旧数据可保留全局模式。各实例必须使用一致配置；迁移不自动修改应用配置。

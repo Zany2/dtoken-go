@@ -20,7 +20,7 @@ func TestAuthUpgradeSamePrefixMatchesRuntimeAndCapabilities(t *testing.T) {
 	putEncoded(t, store, codec, "same:user:token:legacy", adapter.TokenInfo{AuthType: "user:", LoginID: "account", Timeout: -1, ActiveTimeout: -1}, 0)
 	putEncoded(t, store, codec, "same:user:disable:banned", adapter.DisableInfo{DisableReason: "keep"}, 0)
 	put(t, store, "same:user:nonce:challenge", time.Now().Unix(), time.Hour)
-	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("same:").Storage(store).SetCodec(codec).AutoRenew(false).BuildInstance()
+	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("same:").Storage(store).SetCodec(codec).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,10 +40,10 @@ func TestAuthUpgradeSamePrefixMatchesRuntimeAndCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := plan.Summary(); got.SourceNamespace != "same:user:" || got.TargetNamespace != "same:user:v2:" || got.Records != 3 {
+	if got := plan.Summary(); got.SourceNamespace != "same:user:" || got.TargetNamespace != "same:user:v2:" || got.Records != 5 {
 		t.Fatalf("summary = %+v", got)
 	}
-	if result, err := plan.Apply(ctx); err != nil || result.Written != 3 {
+	if result, err := plan.Apply(ctx); err != nil || result.Written != 5 {
 		t.Fatalf("Apply = %+v, %v", result, err)
 	}
 	if !auth.IsLogin(ctx, "legacy") || !auth.IsDisable(ctx, "banned") || !challenges.Verify(ctx, "challenge") {
@@ -86,14 +86,51 @@ func TestAuthUpgradeExcludesCurrentSourceSubtree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := plan.Summary(); got.Records != 1 {
+	if got := plan.Summary(); got.Records != 2 {
 		t.Fatalf("copied versioned source data: %+v", got)
 	}
-	if result, err := plan.Apply(ctx); err != nil || result.Written != 1 {
+	if result, err := plan.Apply(ctx); err != nil || result.Written != 2 {
 		t.Fatalf("Apply = %+v, %v", result, err)
 	}
 	if store.Exists(ctx, "new:user:v2:v2:custom:value") || !store.Exists(ctx, "old:user:v2:custom:value") {
 		t.Fatal("current source subtree moved or nested")
+	}
+}
+
+// TestRuntimeTokenUpgradeSplitsExistingCompactCredentials verifies stopped-writer upgrades from the previous versioned layout. TestRuntimeTokenUpgradeSplitsExistingCompactCredentials 验证停写后升级原有版本空间内的紧凑凭据。
+func TestRuntimeTokenUpgradeSplitsExistingCompactCredentials(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStorage()
+	codec := jsoncodec.NewJSONSerializer()
+	const old = "dtk:2:5:user:7:account3:web0:4:life0:3600:30:1:0:"
+	put(t, store, "old:user:v2:token:legacy", old, time.Hour)
+	put(t, store, "old:user:v2:active:legacy", time.Now().Unix(), time.Hour)
+	plan, err := PrepareRuntimeTokenUpgrade(ctx, store, copyOptions(), codec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Summary(); got.Records != 3 || got.UpgradedTokens != 1 || got.UpdatedRefreshTokens != 0 {
+		t.Fatalf("summary = %+v", got)
+	}
+	if _, err := plan.Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Exists(ctx, "old:user:v2:token:legacy") || !store.Exists(ctx, "new:user:v2:token-detail:life") {
+		t.Fatal("source lost or details missing")
+	}
+	auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.Close()
+	if err := auth.CheckLogin(ctx, "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := auth.GetTokenInfo(ctx, "legacy"); err != nil || info.LoginID != "account" || info.ActiveTimeout != 30 {
+		t.Fatalf("detail = %+v, %v", info, err)
+	}
+	if _, err := PrepareRuntimeTokenUpgrade(ctx, store, copyOptions(), codec); !errors.Is(err, ErrDestinationNotEmpty) {
+		t.Fatalf("occupied destination = %v", err)
 	}
 }
 

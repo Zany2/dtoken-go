@@ -129,6 +129,14 @@ func (m *Manager) extendStoredTTL(ctx context.Context, key string, currentTTL, e
 	return m.expireIfLimited(ctx, key, expiration)
 }
 
+// setStoredLifetime applies a finite TTL or removes expiration without replacing the value. setStoredLifetime 设置有限 TTL 或移除过期时间，不替换原值。
+func (m *Manager) setStoredLifetime(ctx context.Context, key string, expiration time.Duration) error {
+	if expiration > 0 {
+		return m.expireIfLimited(ctx, key, expiration)
+	}
+	return m.persistStoredKey(ctx, key)
+}
+
 // persistStoredKey prefers native persistence; ordinary storage retains raw bytes with a non-atomic read/write fallback. persistStoredKey 优先使用原生永久化，普通存储通过非原子的读取写回保留原始值。
 func (m *Manager) persistStoredKey(ctx context.Context, key string) error {
 	if storage, ok := m.storage.(adapter.PersistentStorage); ok {

@@ -75,11 +75,15 @@ Manager 在同一实现包中组织账号协调、Token 维护和运行时关闭
 
 权限与角色按需解析：Token 授权先校验凭据、形成 `AccessSubject`，Provider 接管时不预读 Session。仅未配置 Provider 或返回 nil 时读取 Session 作为回退；组合检查共享这次读取，权限拒绝后跳过角色查询。完整自省仍保留独立的 Session 校验。
 
-新签发的 Token 主记录使用引擎私有的 `dtk:2:` 固定格式，保存身份、状态、生命周期 ID、超时参数和终端关联，不包含完整 Extra。存储 TTL 决定绝对过期；基础校验读取主记录并解析小字段，不经过通用 Codec，也不读取 Extra 或正常路径中的 Session。未启用活跃超时时，基础登录校验的前台存储读取只有一次 Token GET。封禁由显式访问检查同步执行，活跃超时、权限查询和后台维护另计开销。
+Token 主记录使用引擎私有的 `dtm:2:` 轻量映射，仅包含登录批次 AccessID 和账号 ID，撤销记录使用独立的 `dtr:1:` 前缀保留归属；注销、踢出、顶替、不活跃超时仍使用独立状态字符串。TTL 决定自然过期。`IsLogin`、`CheckLogin`、`GetLoginID` 和 HTTP 纯登录检查不读取或解码完整 Token 详情、Extra、Session。关闭不活跃检测时只需一次主记录 GET；开启时额外读取一次活跃记录。这些次数不包含后续维护。
+
+`token-detail:<accessID>` 保存 `dtk:2:` 固定字段详情，包括 AuthType、设备、超时设置和终端关联，供需要完整上下文的操作读取。签发先写详情，再发布主映射；续期维护关联 TTL，下线清理详情。主记录不再保存活跃模式；Manager 的 `ActiveTimeout > 0 || DynamicActiveTimeout` 决定是否读取活跃记录。`active:<token>` 在继承配置时保存秒级时间戳，显式覆盖时保存 `时间戳,超时秒数`，只需解析必要数字。`DynamicActiveTimeout` 默认关闭，非零登录覆盖须显式开启；负数覆盖编码为 `时间戳,-1`。动态模式下，即使单 Token 关闭检测也要读一次活跃记录，并维护该记录 TTL。
+
+基础校验发现不活跃超时后返回对应错误，把状态落盘、Session 和刷新凭据清理及事件交给合并后的池任务。任务在账号锁内重新核对批次和活跃时间。池不可用或拒绝时，后续登录整理、刷新或下线继续处理，校验不等待清理。成功校验仍维护活跃时间；必要活跃更新在池不可用时同步回退，但不读取详情、不延长 TTL。可选续期仍在工作任务中按需读取详情。自定义 Pool 若内联执行任务，维护工作也会占用调用线程。
 
 只有 Extra 非 nil 时才创建 `token-extra:<accessID>`，内容由配置的 Codec 编解码；空 map 也会保存。`GetTokenInfo`、自省及刷新签发按需读取扩展。续期同步维护其有效期，显式退出、踢出、顶替和刷新撤销清理对应扩展。扩展缺失或损坏会使详情读取失败，但不会单独使主凭据失效或阻止退出。账号封禁保持原有废弃凭据和保留元数据的行为。
 
-Session、刷新凭据和独立能力对象仍使用 Codec。Manager、Nonce、OAuth2、Ticket、ShortKey 统一使用 `{编码后的 KeyPrefix}{编码后的 AuthType}v2:`，不回退读取无版本空间。升级通过 [PrepareAuthUpgrade](namespace-copy_zh.md) 在停写窗口转换数据；运行时访问凭据只接受含明确 AuthType 和 AccessID 的紧凑记录，已移除旧 Token 的 Codec 解码与匿名写回；封禁只读取规范键并要求明确归属和类型，旧键解释仅保留在离线迁移中。终端整理按策略作用域及数量阈值触发，普通登录不再全量探测已有 Token；仍需读取及保存 Session。完整进度见[实施方案](performance-refactor-plan_zh.md)。
+Session、刷新凭据和独立能力对象仍使用 Codec。命名空间继续采用 `{编码后的 KeyPrefix}{编码后的 AuthType}v2:`。无版本旧数据使用 `migration.PrepareAuthUpgrade`；已有 `v2:` 紧凑凭据使用 `migration.PrepareRuntimeTokenUpgrade` 转换到另一空前缀，停写后切换。运行时不解码旧 Token 主载荷，新旧实现不能混用同一空间。详情缺失或损坏不单独改变主映射的有效性，但依赖详情的操作会失败。详见[离线迁移](namespace-copy_zh.md)。动态策略矩阵与生命周期回归纳入本轮测试；旧性能报告不代表本轮格式的测量结果。
 
 ## 独立能力操作
 
@@ -103,4 +107,4 @@ Auth 门面、全局注册和框架绑定可以共享同一引擎。能力服务
 | [API 与生命周期](api-lifecycle_zh.md) | 公开 API、组件所有权、实例共享和关闭 |
 | [迁移指南](module-migration_zh.md) | 旧路径迁移、发布顺序及消费者验证步骤 |
 
-功能细节分别维护在[登录认证](../guide/core/authentication_zh.md)、[Session 与终端](../guide/core/session-terminal_zh.md)、[权限与角色](../guide/core/permission_zh.md)、[刷新令牌](../guide/security/refresh-token_zh.md)和[自动续签设计](auto-renew_zh.md)中。公开共享模型以 [contract/model.go](../../contract/model.go) 为准；Token 主记录格式位于 [internal_token_record.go](../../internal/engine/internal_token_record.go)，存储命名空间见[配置指南](../guide/reference/configuration_zh.md)。
+功能细节分别维护在[登录认证](../guide/core/authentication_zh.md)、[Session 与终端](../guide/core/session-terminal_zh.md)、[权限与角色](../guide/core/permission_zh.md)、[刷新令牌](../guide/security/refresh-token_zh.md)和[自动续签设计](auto-renew_zh.md)中。公开共享模型以 [contract/model.go](../../contract/model.go) 为准；Token 主记录格式位于 [internal_token_mapping.go](../../internal/engine/internal_token_mapping.go)，存储命名空间见[配置指南](../guide/reference/configuration_zh.md)。

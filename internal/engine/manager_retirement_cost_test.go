@@ -177,7 +177,7 @@ func TestManagerRetirementStateBoundaries(t *testing.T) {
 					err = mgr.storage.Delete(ctx, mgr.getTokenKey(pair.AccessToken), mgr.getTokenExtraKey(record.AccessID))
 				case "revoked":
 					record.Revoked = true
-					err = mgr.storage.Set(ctx, mgr.getTokenKey(pair.AccessToken), encodeTokenRecord(record), 10*time.Minute)
+					err = storeTestTokenRecord(ctx, mgr, pair.AccessToken, record, 10*time.Minute)
 				case "detached":
 					err = mgr.storage.Delete(ctx, mgr.getSessionKey(pair.LoginID))
 					scope = "token"

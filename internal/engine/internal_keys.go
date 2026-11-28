@@ -17,6 +17,11 @@ func (m *Manager) getTokenKey(tokenValue string) string {
 	return m.storageNamespace() + config.TokenKeyPrefix + tokenValue
 }
 
+// getTokenDetailKey binds metadata to one login generation. getTokenDetailKey 将元数据绑定到单次登录代次。
+func (m *Manager) getTokenDetailKey(accessID string) string {
+	return m.storageNamespace() + "token-detail:" + accessID
+}
+
 // getTokenExtraKey binds extension data to an individual credential lifecycle. getTokenExtraKey 将扩展数据绑定到独立的凭据生命周期。
 func (m *Manager) getTokenExtraKey(accessID string) string {
 	return m.storageNamespace() + "token-extra:" + accessID

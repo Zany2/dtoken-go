@@ -189,3 +189,5 @@ OAuth2 专属行为见 [OAuth2 指南](../security/oauth2_zh.md)。
 - [OAuth2 指南](../security/oauth2_zh.md)
 - [登录认证](../core/authentication_zh.md)
 - [高级能力](../security/advanced-features_zh.md)
+
+单次登录使用非零 `LoginOptions.ActiveTimeout` 时，须开启 `DynamicActiveTimeout(true)`。轮换保留原始覆盖值（包括单独禁用的 `-1`），新访问 Token 会重建活跃策略记录。如果读取到带覆盖值的刷新凭据而当前动态配置关闭，`RefreshToken` 在消费前返回 `ErrInvalidParam`，不丢失原刷新凭据。各实例应保持配置一致。

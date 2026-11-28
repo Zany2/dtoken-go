@@ -7,6 +7,14 @@ import (
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
+// triggerActiveTimeoutEvents publishes a completed timeout after unlocking, preserving event order and dispatch mode. triggerActiveTimeoutEvents 解锁后发布已完成的超时事件，保留事件顺序及分发方式。
+func (m *Manager) triggerActiveTimeoutEvents(loginID, device, deviceID, token string, destroyed, async bool) {
+	if destroyed {
+		m.triggerEventWithDispatch(listener.EventDestroySession, loginID, "", "", "", nil, async)
+	}
+	m.triggerEventWithDispatch(listener.EventActiveTimeout, loginID, device, deviceID, token, nil, async)
+}
+
 // triggerEvent triggers an event through the event manager. triggerEvent 通过事件管理器触发事件。
 func (m *Manager) triggerEvent(event listener.Event, loginID, device, deviceID, token string, extra map[string]any) {
 	if m.eventManager == nil {

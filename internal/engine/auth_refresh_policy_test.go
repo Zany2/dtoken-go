@@ -164,9 +164,13 @@ func TestManagerRefreshRetiresInactiveLifecycle(t *testing.T) {
 				events := registerTerminalLifecycleEvents(mgr)
 				wantErr := derror.ErrActiveTimeout
 				if scenario == "authentication first" {
+					pool := &managerQueuedMaintenancePool{}
+					mgr.pool = pool
+					t.Cleanup(pool.runAll)
 					if err = mgr.CheckLogin(ctx, pair.AccessToken); !errors.Is(err, derror.ErrActiveTimeout) {
 						t.Fatalf("authentication error = %v", err)
 					}
+					pool.runAll()
 					wantErr = derror.ErrInvalidRefreshToken
 				}
 				next, err := mgr.RefreshToken(ctx, pair.RefreshToken)

@@ -189,6 +189,10 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 	if info.LoginID != loginID || info.AccessToken == "" {
 		return nil, derror.ErrInvalidRefreshToken
 	}
+	// Reject incompatible policy before consuming the refresh credential. 消费刷新凭据前拒绝不兼容的策略配置。
+	if info.ActiveTTL != 0 && !m.config.DynamicActiveTimeout {
+		return nil, fmt.Errorf("%w: refresh ActiveTTL requires DynamicActiveTimeout", derror.ErrInvalidParam)
+	}
 
 	// Recheck account and device status immediately before consumption. 消费前重新检查账号和设备状态。
 	if err = m.checkLoginDisableState(ctx, info.LoginID, info.Device, info.DeviceID); err != nil {
@@ -222,10 +226,7 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 			unlock()
 			unlock = func() {}
 			if transitioned {
-				if attached && len(sess.TerminalInfos) == 0 {
-					m.triggerEvent(listener.EventDestroySession, info.LoginID, "", "", "", nil)
-				}
-				m.triggerEvent(listener.EventActiveTimeout, info.LoginID, info.Device, info.DeviceID, info.AccessToken, nil)
+				m.triggerActiveTimeoutEvents(info.LoginID, info.Device, info.DeviceID, info.AccessToken, attached && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
 			}
 			return nil, derror.ErrActiveTimeout
 		}

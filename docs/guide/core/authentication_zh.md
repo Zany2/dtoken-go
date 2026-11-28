@@ -136,6 +136,8 @@ if err == nil {
 - `ActiveTimeout`（秒；`0` 表示继承 Manager 配置）
 - `Extra`
 
+登录在清理或顶替已有登录之前，先校验 `Extra` 和 `TerminalExtra` 是否可编码。非 nil 的 Token `Extra` 通过配置的 Codec 独立编码一次，本次登录保留该结果的字节副本，写入独立扩展键时直接复用；nil 不创建扩展键，空 map 仍创建。`TerminalExtra` 预检后仍随完整 Session 编码。刷新令牌签发和轮换复用同一登录路径，但完整刷新记录仍需单独编码。本次优化不改变公共 API 或存储格式。
+
 ### 获取 Token 其他信息
 
 ```go
@@ -273,6 +275,8 @@ defer auth.Close()
 `IsShare(true)` 表示并发登录时可复用已有 token，但只会在相同设备维度内复用。  
 如果同时设置 `IsConcurrent(true)` 且 `IsShare(false)`，则每次登录都会生成新 token。
 
+共享登录保留原 Token 身份和超时策略。主映射与详情值未变化时，有限期使用 `Expire`，永久有效期优先使用可选 `Persist`；Extra 跟随延期，不解码其内容。不支持 Persist 的普通存储通过读取原值后写回实现永久化，两步之间不保证原子性。Session 保留更长或永久有效期，活跃时间及续期标记仍会刷新，成功复用仍发布共享登录事件。续期操作发现键缺失时返回错误，不重新创建缺失凭据。这项优化减少值重写，不保证减少命令数。
+
 ### 最大登录数
 
 ```go
@@ -354,9 +358,35 @@ defer auth.Close()
 1. 登录成功时初始化活跃时间
 2. 鉴权校验时检查是否已超过活跃超时
 3. 未超时则异步刷新活跃时间
-4. 已超时则标记为 `active-timeout`，后续校验会继续返回对应错误
+4. 已超时先返回错误，异步清理任务复核后写入 `ACTIVE_TIMEOUT` 状态；池不可用时不阻塞校验
 
 `Timeout` 表示绝对过期时间，`ActiveTimeout` 表示不活跃超时，两者可以同时存在。
+
+### 单次登录自定义活跃策略
+
+默认只使用 Manager 的 `ActiveTimeout`。需要单 Token 覆盖时，在 Builder 中显式设置 `DynamicActiveTimeout(true)`，或使用 `config.Config.SetDynamicActiveTimeout(true)`。
+
+```go
+auth, err := dt.NewBuilder().
+    Storage(memory.NewStorage()).
+    ActiveTimeout(30 * 60).
+    DynamicActiveTimeout(true).
+    BuildInstance()
+if err != nil { panic(err) }
+defer auth.Close()
+token, err := auth.LoginWithOptions(ctx, dt.LoginOptions{
+    LoginID: "1001",
+    ActiveTimeout: 10 * time.Minute,
+})
+```
+
+`LoginOptions.ActiveTimeout` 使用 `time.Duration`：`0` 继承全局、正数为自定义时长、负数不限制。开关关闭时，任何非零覆盖都在登录副作用之前返回 `ErrInvalidParam`，不会静默忽略或顶替旧登录。Manager 配置和 TokenInfo 中的时长单位为秒。
+
+校验先读 Token 身份及状态，再根据 Manager 的 `ActiveTimeout > 0 || DynamicActiveTimeout` 决定是否读取活跃记录。动态模式从该记录解析覆盖值；没有覆盖值则继承全局。单 Token 不限制也必须读取记录才能得知，缺失或损坏不能当作“不限制”。基础校验、终端存活判断和超时清理使用同一规则，不加载 Extra。
+
+活跃策略记录在登录时创建，刷新令牌轮换保留覆盖值；手动和自动续期维护其 TTL。禁用不活跃过期时不必持续刷新时间戳，但不能让策略记录提前过期。关闭 `AutoRenew` 不会关闭有效请求的活跃刷新；池拒绝时仍同步回退活跃更新。
+
+同一命名空间的实例必须使用一致的活跃配置。不要对已有 Token 静默切换动态开关：它会改变覆盖值的解释；有覆盖值的刷新凭据在动态配置关闭时会在消费前被拒绝。旧格式需停写并离线迁移到空命名空间，或让用户重新登录。
 
 ## 完整配置示例
 

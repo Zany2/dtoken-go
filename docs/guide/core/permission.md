@@ -276,6 +276,8 @@ r.POST("/admin",
 )
 ```
 
+Permission and role checks construct event parameters only when the event system needs to observe them. Specific or wildcard listeners, filters, statistics, and non-noop logging all count as observation. Disabling an event never skips the access decision. Asynchronous events still snapshot permission and role lists when submitted, so later changes to an input list do not change queued events.
+
 ## Best Practices
 
 1. Login before writing roles or permissions, otherwise the session may not exist yet

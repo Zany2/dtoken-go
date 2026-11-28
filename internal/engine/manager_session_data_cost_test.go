@@ -34,6 +34,10 @@ func TestManagerSessionDataCosts(t *testing.T) {
 						if err != nil {
 							t.Fatal(err)
 						}
+						record, err := mgr.getTokenRecord(ctx, token)
+						if err != nil {
+							t.Fatal(err)
+						}
 						sess, err := mgr.getSession(ctx, id)
 						if err != nil {
 							t.Fatal(err)
@@ -97,6 +101,7 @@ func TestManagerSessionDataCosts(t *testing.T) {
 						wantGets := map[string]int{sessionKey: 1}
 						if byToken {
 							wantGets[mgr.getTokenKey(token)] = tokenReads
+							wantGets[mgr.getTokenDetailKey(record.AccessID)] = tokenReads
 							if active {
 								wantGets[mgr.getActiveKey(token)] = 1
 							}

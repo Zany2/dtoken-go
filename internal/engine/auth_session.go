@@ -60,25 +60,7 @@ func (m *Manager) GetTokenValueListByLoginID(ctx context.Context, loginID string
 		return nil, derror.ErrInvalidParam
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Ignore missing sessions and propagate other storage errors. 忽略不存在的会话，仅返回其他存储错误。
-		if !errors.Is(err, derror.ErrSessionNotFound) {
-			return nil, err
-		}
-
-		// Return empty list 返回空列表。
-		return []string{}, nil
-	}
-
-	// Return empty list when session missing 会话为空时返回空列表。
-	if sess == nil {
-		return []string{}, nil
-	}
-
-	// Filter terminal tokens 过滤终端 Token。
-	return m.filterTokens(ctx, sess, len(checkAlive) > 0 && checkAlive[0], "", "")
+	return m.tokenValuesByLoginID(ctx, loginID, len(checkAlive) > 0 && checkAlive[0], "", "")
 }
 
 // GetTokenValueListByDevice retrieves all tokens for a specific device type. GetTokenValueListByDevice 获取指定设备类型的所有 Token。
@@ -103,25 +85,7 @@ func (m *Manager) GetTokenValueListByDevice(ctx context.Context, loginID, device
 		return []string{}, derror.ErrInvalidParam
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Ignore missing session 忽略不存在的会话。
-		if !errors.Is(err, derror.ErrSessionNotFound) {
-			return nil, err
-		}
-
-		// Return empty list 返回空列表。
-		return []string{}, nil
-	}
-
-	// Return empty list when session missing 会话为空时返回空列表。
-	if sess == nil {
-		return []string{}, nil
-	}
-
-	// Filter during traversal without copying matching terminal records. 遍历时直接筛选，不复制匹配的终端记录。
-	return m.filterTokens(ctx, sess, len(checkAlive) > 0 && checkAlive[0], device, "")
+	return m.tokenValuesByLoginID(ctx, loginID, len(checkAlive) > 0 && checkAlive[0], device, "")
 }
 
 // GetTokenValueListByDeviceAndDeviceID retrieves all tokens for a specific device type and device ID. GetTokenValueListByDeviceAndDeviceID 获取指定设备类型和设备 ID 的所有 Token。
@@ -147,25 +111,7 @@ func (m *Manager) GetTokenValueListByDeviceAndDeviceID(ctx context.Context, logi
 		return []string{}, derror.ErrInvalidParam
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Ignore missing session 忽略不存在的会话。
-		if !errors.Is(err, derror.ErrSessionNotFound) {
-			return nil, err
-		}
-
-		// Return empty list 返回空列表。
-		return []string{}, nil
-	}
-
-	// Return empty list when session missing 会话为空时返回空列表。
-	if sess == nil {
-		return []string{}, nil
-	}
-
-	// Filter during traversal without copying matching terminal records. 遍历时直接筛选，不复制匹配的终端记录。
-	return m.filterTokens(ctx, sess, len(checkAlive) > 0 && checkAlive[0], device, deviceID)
+	return m.tokenValuesByLoginID(ctx, loginID, len(checkAlive) > 0 && checkAlive[0], device, deviceID)
 }
 
 // GetOnlineTerminalCount retrieves the count of online terminals for a user. GetOnlineTerminalCount 获取用户的在线终端数量。
@@ -179,23 +125,7 @@ func (m *Manager) GetOnlineTerminalCount(ctx context.Context, loginID string) (i
 		return 0, derror.ErrIDIsEmpty
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Treat missing session as zero count 会话不存在视为 0。
-		if errors.Is(err, derror.ErrSessionNotFound) {
-			return 0, nil
-		}
-		return 0, err
-	}
-
-	// Return zero when session missing 会话为空时返回 0。
-	if sess == nil {
-		return 0, nil
-	}
-
-	// Count alive tokens 统计存活 Token。
-	return m.countAliveTokens(ctx, sess, "", "")
+	return m.countAliveTokensByLoginID(ctx, loginID, "", "")
 }
 
 // GetOnlineTerminalCountByDevice retrieves the count of online terminals for a specific device type. GetOnlineTerminalCountByDevice 获取用户在指定设备类型的在线终端数量。
@@ -217,23 +147,7 @@ func (m *Manager) GetOnlineTerminalCountByDevice(ctx context.Context, loginID, d
 		return 0, derror.ErrInvalidParam
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Treat missing session as zero count 会话不存在视为 0。
-		if errors.Is(err, derror.ErrSessionNotFound) {
-			return 0, nil
-		}
-		return 0, err
-	}
-
-	// Return zero when session missing 会话为空时返回 0。
-	if sess == nil {
-		return 0, nil
-	}
-
-	// Count alive tokens by device 按设备统计存活 Token。
-	return m.countAliveTokens(ctx, sess, device, "")
+	return m.countAliveTokensByLoginID(ctx, loginID, device, "")
 }
 
 // GetOnlineTerminalCountByDeviceAndDeviceID retrieves the count of online terminals for a specific device type and device ID. GetOnlineTerminalCountByDeviceAndDeviceID 获取用户在指定设备类型和设备ID的在线终端数量。
@@ -256,23 +170,7 @@ func (m *Manager) GetOnlineTerminalCountByDeviceAndDeviceID(ctx context.Context,
 		return 0, derror.ErrInvalidParam
 	}
 
-	// Load session 加载会话。
-	sess, err := m.getSession(ctx, loginID)
-	if err != nil {
-		// Treat missing session as zero count 会话不存在视为 0。
-		if errors.Is(err, derror.ErrSessionNotFound) {
-			return 0, nil
-		}
-		return 0, err
-	}
-
-	// Return zero when session missing 会话为空时返回 0。
-	if sess == nil {
-		return 0, nil
-	}
-
-	// Count alive tokens by concrete device 按具体设备统计存活 Token。
-	return m.countAliveTokens(ctx, sess, device, deviceID)
+	return m.countAliveTokensByLoginID(ctx, loginID, device, deviceID)
 }
 
 // GetTerminalListByLoginID retrieves all terminal info for a login ID, optionally filtered by device. GetTerminalListByLoginID 获取指定登录 ID 的所有终端信息列表，可选按设备类型过滤。
@@ -335,12 +233,8 @@ func (m *Manager) GetTerminalInfoByToken(ctx context.Context, tokenValue string)
 		return nil, derror.ErrInvalidToken
 	}
 
-	// Capture lifecycle identity before validating the account context. 校验账号上下文前捕获生命周期身份。
-	record, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		return nil, err
-	}
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{expectedRecord: record})
+	// Reuse the validated lifecycle for terminal ownership instead of loading the credential twice. 复用已校验生命周期核对终端归属，避免重复加载凭据。
+	sess, record, err := m.checkLoginAndGetRecordContext(ctx, tokenValue, checkLoginOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +243,7 @@ func (m *Manager) GetTerminalInfoByToken(ctx context.Context, tokenValue string)
 	for _, ti := range sess.TerminalInfos {
 		if ti.Token == tokenValue && terminalMatchesTokenRecord(sess.LoginID, ti, record) {
 			// Only successful terminal queries count as activity. 仅成功的终端查询触发活跃维护。
-			m.submitLoginMaintenance(ctx, tokenValue, record, m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout))
+			m.submitLoginMaintenance(tokenValue, record.loginIdentity(), m.resolveActiveTimeoutFromSeconds(record.ActiveTimeout))
 			return &ti, nil
 		}
 	}
@@ -526,6 +420,36 @@ func (m *Manager) ForEachTerminalByDevice(ctx context.Context, loginID, device s
 		}
 	}
 	return nil
+}
+
+// tokenValuesByLoginID shares query loading and treats a missing session as an empty token list. tokenValuesByLoginID 共用查询加载逻辑，将缺失会话视为空 Token 列表。
+func (m *Manager) tokenValuesByLoginID(ctx context.Context, loginID string, checkAlive bool, device, deviceID string) ([]string, error) {
+	sess, err := m.getSession(ctx, loginID)
+	if err != nil {
+		if errors.Is(err, derror.ErrSessionNotFound) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	if sess == nil {
+		return []string{}, nil
+	}
+	return m.filterTokens(ctx, sess, checkAlive, device, deviceID)
+}
+
+// countAliveTokensByLoginID shares query loading without allocating terminal or token lists. countAliveTokensByLoginID 共用查询加载逻辑，不分配终端或 Token 列表。
+func (m *Manager) countAliveTokensByLoginID(ctx context.Context, loginID, device, deviceID string) (int, error) {
+	sess, err := m.getSession(ctx, loginID)
+	if err != nil {
+		if errors.Is(err, derror.ErrSessionNotFound) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if sess == nil {
+		return 0, nil
+	}
+	return m.countAliveTokens(ctx, sess, device, deviceID)
 }
 
 // filterTokens collects scoped tokens directly; empty private filters mean all devices. filterTokens 直接收集作用域内 Token，私有过滤参数为空表示不限设备。

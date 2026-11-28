@@ -39,7 +39,7 @@ type Summary struct {
 	SourceNamespace string
 	// TargetNamespace is the exact destination namespace. TargetNamespace 是实际目标命名空间。
 	TargetNamespace string
-	// Records counts planned writes, including extensions added by credential conversion. Records 统计计划写入，包含凭据转换新增的扩展记录。
+	// Records counts planned writes, including details and extensions added by credential conversion. Records 统计计划写入，包含凭据转换新增的详情和扩展记录。
 	Records int
 	// Permanent counts records without expiration. Permanent 统计永久记录。
 	Permanent int

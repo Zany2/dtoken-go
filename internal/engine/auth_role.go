@@ -123,10 +123,12 @@ func (m *Manager) HasRole(ctx context.Context, loginID string, role string) bool
 	hasRole := m.hasRoleInList(roles, role)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRole:   role,
-		listener.ExtraKeyResult: hasRole,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyRole:   role,
+			listener.ExtraKeyResult: hasRole,
+		})
+	}
 
 	return hasRole
 }
@@ -168,10 +170,12 @@ func (m *Manager) HasRoleByToken(ctx context.Context, tokenValue string, role st
 	hasRole := m.hasRoleInList(roles, role)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyRole:   role,
-		listener.ExtraKeyResult: hasRole,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyRole:   role,
+			listener.ExtraKeyResult: hasRole,
+		})
+	}
 
 	return hasRole
 }
@@ -198,11 +202,13 @@ func (m *Manager) HasRolesAnd(ctx context.Context, loginID string, roles []strin
 	hasAll := m.hasAllRoles(roleList, roles)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicAnd,
-		listener.ExtraKeyResult: hasAll,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyRoles:  roles,
+			listener.ExtraKeyLogic:  listener.LogicAnd,
+			listener.ExtraKeyResult: hasAll,
+		})
+	}
 
 	return hasAll
 }
@@ -239,11 +245,13 @@ func (m *Manager) HasRolesAndByToken(ctx context.Context, tokenValue string, rol
 	hasAll := m.hasAllRoles(roleList, roles)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicAnd,
-		listener.ExtraKeyResult: hasAll,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyRoles:  roles,
+			listener.ExtraKeyLogic:  listener.LogicAnd,
+			listener.ExtraKeyResult: hasAll,
+		})
+	}
 
 	return hasAll
 }
@@ -270,11 +278,13 @@ func (m *Manager) HasRolesOr(ctx context.Context, loginID string, roles []string
 	hasAny := m.hasAnyRole(roleList, roles)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicOr,
-		listener.ExtraKeyResult: hasAny,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyRoles:  roles,
+			listener.ExtraKeyLogic:  listener.LogicOr,
+			listener.ExtraKeyResult: hasAny,
+		})
+	}
 
 	return hasAny
 }
@@ -311,11 +321,13 @@ func (m *Manager) HasRolesOrByToken(ctx context.Context, tokenValue string, role
 	hasAny := m.hasAnyRole(roleList, roles)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicOr,
-		listener.ExtraKeyResult: hasAny,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyRoles:  roles,
+			listener.ExtraKeyLogic:  listener.LogicOr,
+			listener.ExtraKeyResult: hasAny,
+		})
+	}
 
 	return hasAny
 }
@@ -346,10 +358,12 @@ func (m *Manager) CheckRole(ctx context.Context, loginID string, role string) er
 	hasRole := m.hasRoleInList(roles, role)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRole:   role,
-		listener.ExtraKeyResult: hasRole,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyRole:   role,
+			listener.ExtraKeyResult: hasRole,
+		})
+	}
 
 	if !hasRole {
 		return fmt.Errorf("%w: %s", derror.ErrRoleDenied, role)
@@ -392,10 +406,12 @@ func (m *Manager) CheckRoleByToken(ctx context.Context, tokenValue string, role 
 	hasRole := m.hasRoleInList(roles, role)
 
 	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyRole:   role,
-		listener.ExtraKeyResult: hasRole,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyRole:   role,
+			listener.ExtraKeyResult: hasRole,
+		})
+	}
 
 	if !hasRole {
 		return fmt.Errorf("%w: %s", derror.ErrRoleDenied, role)
@@ -414,26 +430,7 @@ func (m *Manager) CheckRoleAnd(ctx context.Context, loginID string, roles []stri
 		return derror.ErrIDIsEmpty
 	}
 
-	// Load roles 加载角色
-	roleList, err := m.loadRolesByLoginID(ctx, loginID)
-	if err != nil {
-		return err
-	}
-
-	// Calculate AND result 计算 AND 结果
-	hasAll := m.hasAllRoles(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicAnd,
-		listener.ExtraKeyResult: hasAll,
-	})
-
-	if !hasAll {
-		return derror.ErrRoleDenied
-	}
-	return nil
+	return m.checkRoleList(ctx, AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}, nil, roles, true)
 }
 
 // CheckRoleAndByToken checks if a token user has all specified roles CheckRoleAndByToken 根据 Token 校验用户是否拥有全部角色
@@ -467,26 +464,7 @@ func (m *Manager) CheckRoleOr(ctx context.Context, loginID string, roles []strin
 		return derror.ErrIDIsEmpty
 	}
 
-	// Load roles 加载角色
-	roleList, err := m.loadRolesByLoginID(ctx, loginID)
-	if err != nil {
-		return err
-	}
-
-	// Calculate OR result 计算 OR 结果
-	hasAny := m.hasAnyRole(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  listener.LogicOr,
-		listener.ExtraKeyResult: hasAny,
-	})
-
-	if !hasAny {
-		return derror.ErrRoleDenied
-	}
-	return nil
+	return m.checkRoleList(ctx, AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}, nil, roles, false)
 }
 
 // CheckRoleOrByToken checks if a token user has any specified role CheckRoleOrByToken 根据 Token 校验用户是否拥有任一角色

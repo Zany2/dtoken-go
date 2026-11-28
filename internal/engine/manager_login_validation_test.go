@@ -234,9 +234,14 @@ func TestManagerDetachedTokenActiveTimeoutPersistsState(t *testing.T) {
 		}
 	}, listener.ListenerConfig{Async: false})
 
+	pool := &managerQueuedMaintenancePool{}
+	mgr.pool = pool
+	t.Cleanup(pool.runAll)
+
 	if err = mgr.CheckLogin(ctx, token); !errors.Is(err, derror.ErrActiveTimeout) {
 		t.Fatalf("first CheckLogin() error = %v, want ErrActiveTimeout", err)
 	}
+	pool.runAll()
 	if err = mgr.CheckLogin(ctx, token); !errors.Is(err, derror.ErrActiveTimeout) {
 		t.Fatalf("second CheckLogin() error = %v, want persisted ErrActiveTimeout", err)
 	}
@@ -320,6 +325,11 @@ func TestManagerConcurrentChecksCoalesceActiveMaintenance(t *testing.T) {
 		t.Fatalf("Login() error = %v", err)
 	}
 	baseStorage := requireManagerTestStorage(t, mgr)
+
+	// Force a real timestamp change so the write barrier does not depend on the current second. 强制产生时间戳变化，避免写入屏障依赖当前秒数。
+	if err = baseStorage.Set(ctx, mgr.getActiveKey(token), time.Now().Add(-10*time.Second).Unix(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
 	blockingStorage := &managerBlockingActiveStorage{
 		FullStorage: baseStorage,
 		activeKey:   mgr.getActiveKey(token),

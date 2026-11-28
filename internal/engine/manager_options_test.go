@@ -18,6 +18,7 @@ func TestManagerLoginWithOptionsStoresOverrides(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTestManager(t, func(cfg *config.Config) {
 		cfg.Timeout = 600
+		cfg.DynamicActiveTimeout = true
 		cfg.IsConcurrent = true
 		cfg.IsShare = true
 	})
@@ -76,6 +77,7 @@ func TestManagerLoginWithOptionsMetadataOverridesDisableSharing(t *testing.T) {
 			ctx := context.Background()
 			mgr := newTestManager(t, func(cfg *config.Config) {
 				cfg.Timeout = 600
+				cfg.DynamicActiveTimeout = true
 				cfg.IsConcurrent = true
 				cfg.IsShare = true
 			})

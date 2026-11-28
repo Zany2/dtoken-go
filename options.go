@@ -17,7 +17,7 @@ type LoginOptions struct {
 	DeviceID string
 	// Timeout stores custom token timeout. Timeout 存储自定义 Token 过期时间。
 	Timeout time.Duration
-	// ActiveTimeout stores custom inactive timeout. ActiveTimeout 存储自定义不活跃超时。
+	// ActiveTimeout requires DynamicActiveTimeout for nonzero overrides; zero inherits config and negative values disable inactivity expiry. ActiveTimeout 非零覆盖要求开启 DynamicActiveTimeout；零继承配置，负数禁用不活跃过期。
 	ActiveTimeout time.Duration
 	// Token stores a pre-created token. Token 存储预创建 Token。
 	Token string

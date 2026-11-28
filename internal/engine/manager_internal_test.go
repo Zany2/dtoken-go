@@ -93,6 +93,7 @@ func TestManagerDurationResolution(t *testing.T) {
 	manager := newTestManager(t, func(cfg *config.Config) {
 		cfg.Timeout = 120
 		cfg.ActiveTimeout = 45
+		cfg.DynamicActiveTimeout = true
 	})
 
 	if got := manager.getExpiration(); got != 120*time.Second {
@@ -147,7 +148,7 @@ func TestManagerDurationResolution(t *testing.T) {
 		{name: "explicit", seconds: 30, want: 30},
 		{name: "unlimited override", seconds: config.NoLimit, want: 0},
 		{name: "zero falls back", seconds: 0, want: 45},
-		{name: "negative falls back", seconds: -2, want: 45},
+		{name: "negative disabled", seconds: -2, want: 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := manager.resolveActiveTimeoutFromSeconds(tt.seconds); got != tt.want {

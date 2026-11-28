@@ -99,7 +99,9 @@ dtoken-go/
 | `auth_disable.go` | 封禁操作入口 |
 | `internal_account_lock.go` | 账号写锁注册表及锁生命周期 |
 | `internal_concurrency.go` | 登录并发策略的内部操作 |
-| `internal_maintenance.go` | Token 维护代次及合并的活跃时间状态 |
+| `internal_login_check.go` | 基础登录校验入口：读取状态、检查活跃、调度维护 |
+| `internal_token_mapping.go` | 轻量主记录与活跃记录的存取、格式识别 |
+| `internal_maintenance.go` | 续期、活跃更新、超时清理及合并任务状态；只捕获账号与登录批次 |
 | `internal_lifecycle.go` | 后台任务接收、关闭与资源释放 |
 | `internal_session.go`、`internal_token.go`、`internal_terminal.go` | Session、Token 和终端的共享内部操作 |
 | `internal_storage.go`、`internal_keys.go` | 持久化、有效期转换及存储键构造 |
