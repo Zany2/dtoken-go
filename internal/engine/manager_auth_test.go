@@ -523,9 +523,14 @@ func TestManagerActiveTimeoutMarksTokenState(t *testing.T) {
 		t.Fatalf("Set(active marker) error = %v", err)
 	}
 
+	pool := &managerQueuedMaintenancePool{}
+	mgr.pool = pool
+	t.Cleanup(pool.runAll)
+
 	if err = mgr.CheckLogin(ctx, token); !errors.Is(err, derror.ErrActiveTimeout) {
 		t.Fatalf("CheckLogin() error = %v, want ErrActiveTimeout", err)
 	}
+	pool.runAll()
 	if err = mgr.CheckLogin(ctx, token); !errors.Is(err, derror.ErrActiveTimeout) {
 		t.Fatalf("second CheckLogin() error = %v, want persisted ErrActiveTimeout", err)
 	}

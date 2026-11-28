@@ -111,7 +111,7 @@ func TestManagerPendingActivityRequiresValidLifecycle(t *testing.T) {
 			if state == "stale" {
 				activeAt = old
 			}
-			mgr.beginLoginMaintenance(token, &pending, activeAt, false)
+			mgr.beginLoginMaintenance(token, pending.loginIdentity(), activeAt, false)
 			switch state {
 			case "cancelled":
 				mgr.cancelLoginMaintenance(token)

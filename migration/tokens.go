@@ -24,6 +24,26 @@ func PrepareTokenUpgrade(ctx context.Context, storage adapter.Storage, opts Opti
 	return upgradeTokenPlan(ctx, plan, opts.AuthType, codec)
 }
 
+// PrepareRuntimeTokenUpgrade converts versioned credentials into an empty versioned namespace; stop all writers until cutover. PrepareRuntimeTokenUpgrade 将版本化凭据转换到空的版本化空间；所有写入方须停写至切换完成。
+func PrepareRuntimeTokenUpgrade(ctx context.Context, storage adapter.Storage, opts Options, codec adapter.Codec) (*Plan, error) {
+	if utils.IsNil(codec) {
+		return nil, derror.ErrInvalidParam
+	}
+	source, err := namespace(opts.SourcePrefix, opts.AuthType)
+	if err != nil {
+		return nil, err
+	}
+	target, err := namespace(opts.TargetPrefix, opts.AuthType)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := prepareNamespaces(ctx, storage, source+utils.StorageVersionSegment, target+utils.StorageVersionSegment, "")
+	if err != nil {
+		return nil, err
+	}
+	return upgradeTokenPlan(ctx, plan, opts.AuthType, codec)
+}
+
 // upgradeTokenPlan converts captured credentials without rescanning storage. upgradeTokenPlan 不重新扫描存储地转换已捕获凭据。
 func upgradeTokenPlan(ctx context.Context, plan *Plan, authType string, codec adapter.Codec) (*Plan, error) {
 	cfg := config.DefaultConfig()
@@ -54,14 +74,16 @@ func upgradeTokenPlan(ctx context.Context, plan *Plan, authType string, codec ad
 			plan.records[i].value = change.Value
 			if strings.HasPrefix(key, config.TokenKeyPrefix) {
 				plan.summary.UpgradedTokens++
-			} else {
+			} else if strings.HasPrefix(key, "refresh:") {
 				plan.summary.UpdatedRefreshTokens++
 			}
 			continue
 		}
 		original := plan.records[indices[change.TTLSource]]
 		plan.records = append(plan.records, record{key: plan.summary.TargetNamespace + key, value: change.Value, deadline: original.deadline})
-		plan.summary.AddedTokenExtras++
+		if strings.HasPrefix(key, "token-extra:") {
+			plan.summary.AddedTokenExtras++
+		}
 		plan.summary.Records++
 		if original.deadline.IsZero() {
 			plan.summary.Permanent++

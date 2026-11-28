@@ -189,3 +189,5 @@ See [OAuth2 Guide](../security/oauth2.md) for OAuth2-specific behavior.
 - [OAuth2 Guide](../security/oauth2.md)
 - [Authentication Guide](../core/authentication.md)
 - [Advanced Features](../security/advanced-features.md)
+
+Nonzero `LoginOptions.ActiveTimeout` requires `DynamicActiveTimeout(true)`. Rotation preserves the original override, including disabled `-1`, and creates an activity policy record for the new access token. If a refresh credential carries an override while dynamic configuration is disabled, `RefreshToken` returns `ErrInvalidParam` before consumption, retaining the credential. Keep configuration consistent across instances.

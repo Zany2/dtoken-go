@@ -78,7 +78,7 @@ func TestManagerOldRefreshTokenPreservesReusedAccess(t *testing.T) {
 
 						// Force equal timestamps and terminal indexes so only lifecycle identity can disambiguate same-account reuse. 强制时间戳和终端序号相同，使同账号复用只能通过生命周期标识区分。
 						current.CreateTime = oldAccess.CreateTime
-						if err = mgr.updateStoredValue(ctx, mgr.getTokenKey(opts.Token), encodeTokenRecord(current)); err != nil {
+						if err = updateTestTokenRecord(ctx, mgr, opts.Token, current); err != nil {
 							t.Fatalf("save current record error = %v", err)
 						}
 						sess, err := mgr.getSession(ctx, opts.LoginID)

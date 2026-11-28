@@ -12,6 +12,9 @@ func CheckTokenAccess(ctx context.Context, m *Manager, tokenValue string, permis
 	if m.IsClosed() {
 		return "", derror.ErrManagerNotFound
 	}
+	if !checkDisable && len(permissions) == 0 && len(roles) == 0 {
+		return m.checkLogin(ctx, tokenValue)
+	}
 	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true, checkDisable: checkDisable})
 	if err != nil {
 		return "", err
@@ -56,11 +59,13 @@ func (m *Manager) checkPermissionList(ctx context.Context, subject AccessSubject
 	} else {
 		allowed = m.hasAnyPermission(values, permissions)
 	}
-	m.triggerEvent(listener.EventPermissionCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       logic,
-		listener.ExtraKeyResult:      allowed,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
+			listener.ExtraKeyPermissions: permissions,
+			listener.ExtraKeyLogic:       logic,
+			listener.ExtraKeyResult:      allowed,
+		})
+	}
 	if !allowed {
 		return derror.ErrPermissionDenied
 	}
@@ -81,11 +86,13 @@ func (m *Manager) checkRoleList(ctx context.Context, subject AccessSubject, cach
 	} else {
 		allowed = m.hasAnyRole(values, roles)
 	}
-	m.triggerEvent(listener.EventRoleCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
-		listener.ExtraKeyRoles:  roles,
-		listener.ExtraKeyLogic:  logic,
-		listener.ExtraKeyResult: allowed,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
+			listener.ExtraKeyRoles:  roles,
+			listener.ExtraKeyLogic:  logic,
+			listener.ExtraKeyResult: allowed,
+		})
+	}
 	if !allowed {
 		return derror.ErrRoleDenied
 	}

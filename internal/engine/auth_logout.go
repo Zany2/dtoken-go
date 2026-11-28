@@ -137,33 +137,7 @@ func (m *Manager) Kickout(ctx context.Context, tokenValue string) error {
 		return derror.ErrInvalidToken
 	}
 
-	// Capture the original lifecycle before validation and account-lock acquisition. 校验及获取账号锁前捕获原生命周期。
-	expected, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		if isTokenInactiveError(err) {
-			return nil
-		}
-		return err
-	}
-
-	// Validate the captured credential; load Session later under the cleanup lock unless inactivity cleanup needs it now. 校验已捕获的凭据，Session 留待清理锁内加载，不活跃超时清理除外。
-	_, _, err = m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{expectedRecord: expected, tokenOnly: true})
-	if err != nil {
-		// Treat inactive token errors as idempotent success 已下线 token 视为幂等成功
-		if isTokenInactiveError(err) && !errors.Is(err, derror.ErrInvalidToken) {
-			return nil
-		}
-		if !errors.Is(err, derror.ErrInvalidToken) && !errors.Is(err, derror.ErrAccountDisabled) && !errors.Is(err, derror.ErrDeviceDisabled) {
-			return err
-		}
-	}
-	if expected.LoginID == "" {
-		return nil
-	}
-
-	// Mark matched terminal as kicked out 将命中终端标记为踢下线。
-	return m.processTerminalsIf(ctx, expected.LoginID, tokenRecordBindingCheck(m, ctx, tokenValue, expected),
-		terminalRemovalForTokenRecord(tokenValue, expected), TokenStateKickOut, terminalInfoFromTokenRecord(tokenValue, expected))
+	return m.retireTokenWithState(ctx, tokenValue, TokenStateKickOut)
 }
 
 // KickoutByDevice kicks out all terminals of a specific device type. KickoutByDevice 根据设备类型踢人下线（踢掉该设备类型的所有终端）。
@@ -249,33 +223,7 @@ func (m *Manager) Replace(ctx context.Context, tokenValue string) error {
 		return derror.ErrInvalidToken
 	}
 
-	// Capture the original lifecycle before validation and account-lock acquisition. 校验及获取账号锁前捕获原生命周期。
-	expected, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		if isTokenInactiveError(err) {
-			return nil
-		}
-		return err
-	}
-
-	// Validate the captured credential; load Session later under the cleanup lock unless inactivity cleanup needs it now. 校验已捕获的凭据，Session 留待清理锁内加载，不活跃超时清理除外。
-	_, _, err = m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{expectedRecord: expected, tokenOnly: true})
-	if err != nil {
-		// Treat inactive token errors as idempotent success 已下线 token 视为幂等成功
-		if isTokenInactiveError(err) && !errors.Is(err, derror.ErrInvalidToken) {
-			return nil
-		}
-		if !errors.Is(err, derror.ErrInvalidToken) && !errors.Is(err, derror.ErrAccountDisabled) && !errors.Is(err, derror.ErrDeviceDisabled) {
-			return err
-		}
-	}
-	if expected.LoginID == "" {
-		return nil
-	}
-
-	// Mark matched terminal as replaced 将命中终端标记为顶下线。
-	return m.processTerminalsIf(ctx, expected.LoginID, tokenRecordBindingCheck(m, ctx, tokenValue, expected),
-		terminalRemovalForTokenRecord(tokenValue, expected), TokenStateReplaced, terminalInfoFromTokenRecord(tokenValue, expected))
+	return m.retireTokenWithState(ctx, tokenValue, TokenStateReplaced)
 }
 
 // ReplaceByDevice replaces all terminals of a specific device type. ReplaceByDevice 根据设备类型顶人下线（顶掉该设备类型的所有终端）。
@@ -348,22 +296,6 @@ func (m *Manager) ReplaceByLoginID(ctx context.Context, loginID string) error {
 	return m.processTerminals(ctx, loginID, func(sess *Session) []TerminalInfo {
 		return sessionRemoveAllTerminals(sess)
 	}, TokenStateReplaced)
-}
-
-// removeOldestTerminalInfoAndToken removes the oldest terminal and its token. removeOldestTerminalInfoAndToken 移除最旧的终端信息并按模式处理 Token。
-func (m *Manager) removeOldestTerminalInfoAndToken(ctx context.Context, sess *Session, mode config.LogoutMode, device ...string) (TerminalInfo, bool, error) {
-	// Keep the selected entry until retirement succeeds. 下线成功前保留选中的条目。
-	for _, terminal := range sess.TerminalInfos {
-		if len(device) == 0 || terminal.Device == device[0] {
-			retired, err := m.retireConcurrencyTerminal(ctx, sess.LoginID, terminal, mode)
-			if err != nil {
-				return TerminalInfo{}, false, err
-			}
-			sessionRemoveOldestTerminal(sess, device...)
-			return retired, true, nil
-		}
-	}
-	return TerminalInfo{}, false, nil
 }
 
 // retireConcurrencyTerminal retires credentials before the caller removes the terminal and saves the final session. retireConcurrencyTerminal 先下线凭据，再由调用方移除终端并保存最终会话。
@@ -516,6 +448,9 @@ func (m *Manager) logoutTerminalsIf(
 	for i, info := range removed {
 		tokens[i] = info.Token
 		keys = append(keys, m.getTokenKey(info.Token))
+		if info.record != nil {
+			keys = append(keys, m.getTokenDetailKey(info.record.AccessID))
+		}
 		if info.record != nil && info.record.HasExtra {
 			keys = append(keys, m.getTokenExtraKey(info.record.AccessID))
 		}
@@ -780,13 +715,9 @@ func (m *Manager) processTerminalsIf(
 			}
 			transitionedTerminals = append(transitionedTerminals, info.TerminalInfo)
 		} else if info.record != nil {
-			// Remove unusable mappings so a repeat call cannot treat them as a detached active login. 删除不可用映射，避免重复调用将其视为脱离会话的活跃登录。
-			keys := []string{m.getTokenKey(token)}
-			if info.record.HasExtra {
-				keys = append(keys, m.getTokenExtraKey(info.record.AccessID))
-			}
-			if err = m.storage.Delete(ctx, keys...); err != nil {
-				return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+			// Remove the unusable credential and its details using the checked owner, including permanent records. 复用已核对归属，清理不可用凭据及其详情，包括永久记录。
+			if err = m.applyLogoutModeToToken(ctx, token, info.record, config.LogoutModeLogout); err != nil {
+				return err
 			}
 		}
 		tokens = append(tokens, token)
@@ -844,4 +775,35 @@ func (m *Manager) processTerminalsIf(
 	}
 
 	return nil
+}
+
+// retireTokenWithState revalidates a captured lifecycle before applying its terminal state. retireTokenWithState 复核已捕获的生命周期后设置终端下线状态。
+func (m *Manager) retireTokenWithState(ctx context.Context, tokenValue string, state TokenState) error {
+	// Capture the original lifecycle before validation and account-lock acquisition. 校验及获取账号锁前捕获原生命周期。
+	expected, err := m.getTokenRecord(ctx, tokenValue)
+	if err != nil {
+		if isTokenInactiveError(err) {
+			return nil
+		}
+		return err
+	}
+
+	// Validate the captured credential; load Session later under the cleanup lock unless inactivity cleanup needs it now. 校验已捕获的凭据，Session 留待清理锁内加载，不活跃超时清理除外。
+	_, _, err = m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{expectedRecord: expected, tokenOnly: true})
+	if err != nil {
+		// Treat inactive token errors as idempotent success 已下线 token 视为幂等成功
+		if isTokenInactiveError(err) && !errors.Is(err, derror.ErrInvalidToken) {
+			return nil
+		}
+		if !errors.Is(err, derror.ErrInvalidToken) && !errors.Is(err, derror.ErrAccountDisabled) && !errors.Is(err, derror.ErrDeviceDisabled) {
+			return err
+		}
+	}
+	if expected.LoginID == "" {
+		return nil
+	}
+
+	// Retire only the captured lifecycle under the account lock. 仅在账号锁内下线已捕获的生命周期。
+	return m.processTerminalsIf(ctx, expected.LoginID, tokenRecordBindingCheck(m, ctx, tokenValue, expected),
+		terminalRemovalForTokenRecord(tokenValue, expected), state, terminalInfoFromTokenRecord(tokenValue, expected))
 }

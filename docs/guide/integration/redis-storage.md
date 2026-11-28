@@ -164,7 +164,9 @@ AuthType  = auth:
 Common key examples:
 
 ```text
-dtoken:auth:v2:token:{token}                         -> token info
+dtoken:auth:v2:token:{token}                         -> lightweight identity/state mapping
+dtoken:auth:v2:token-detail:{accessID}               -> fixed-field details
+dtoken:auth:v2:token-extra:{accessID}                -> Extra
 dtoken:auth:v2:session:{loginID}                     -> session info
 dtoken:auth:v2:renew:{token}                         -> renew interval marker
 dtoken:auth:v2:active:{token}                        -> active-timeout marker

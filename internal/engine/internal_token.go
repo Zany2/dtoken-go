@@ -11,7 +11,6 @@ import (
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
-	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
 // terminalDisableStateKey identifies one device or concrete-device disable scope. terminalDisableStateKey 标识一个设备或具体设备封禁作用域。
@@ -44,15 +43,20 @@ func tokenStateError(state TokenState) error {
 	}
 }
 
-// resolveActiveTimeoutFromSeconds resolves token active timeout. resolveActiveTimeoutFromSeconds 解析 Token 活跃超时秒数。
+// checksActivity decides record access from Manager configuration alone. checksActivity 仅通过 Manager 配置决定是否读取活跃记录。
+func (m *Manager) checksActivity() bool {
+	return m.config.ActiveTimeout > 0 || m.config.DynamicActiveTimeout
+}
+
+// resolveActiveTimeoutFromSeconds applies an override only when dynamic policies are enabled. resolveActiveTimeoutFromSeconds 仅在启用动态策略时应用覆盖值。
 func (m *Manager) resolveActiveTimeoutFromSeconds(activeTimeout int64) int64 {
-	if activeTimeout > 0 {
-		return activeTimeout
+	if !m.config.DynamicActiveTimeout || activeTimeout == 0 {
+		activeTimeout = m.config.ActiveTimeout
 	}
-	if activeTimeout == config.NoLimit {
+	if activeTimeout <= 0 {
 		return 0
 	}
-	return m.config.ActiveTimeout
+	return activeTimeout
 }
 
 // activeTimeoutToSeconds stores explicit active timeout override. activeTimeoutToSeconds 存储显式活跃超时覆盖值。
@@ -73,8 +77,12 @@ func (m *Manager) setTokenStateWithRecord(ctx context.Context, tokenValue string
 		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 
-	if record != nil && record.HasExtra {
-		if err := m.storage.Delete(ctx, m.getTokenExtraKey(record.AccessID)); err != nil {
+	if record != nil {
+		keys := []string{m.getTokenDetailKey(record.AccessID)}
+		if record.HasExtra {
+			keys = append(keys, m.getTokenExtraKey(record.AccessID))
+		}
+		if err := m.storage.Delete(ctx, keys...); err != nil {
 			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
 	}
@@ -121,6 +129,9 @@ func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string,
 	case config.LogoutModeLogout:
 		// Delete mapping for normal logout 普通登出直接删除映射。
 		keys := []string{m.getTokenKey(tokenValue)}
+		if record != nil {
+			keys = append(keys, m.getTokenDetailKey(record.AccessID))
+		}
 		if record != nil && record.HasExtra {
 			keys = append(keys, m.getTokenExtraKey(record.AccessID))
 		}
@@ -141,11 +152,14 @@ func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string,
 	return nil
 }
 
-// hasActiveTerminal reports whether a terminal still occupies a login slot, including temporarily disabled devices. hasActiveTerminal 判断是否有终端仍占用登录名额，包括临时封禁设备。
-func (m *Manager) hasActiveTerminal(ctx context.Context, terminals []TerminalInfo, sess *Session) (bool, error) {
+// hasActiveTerminal checks occupied slots with an optional exact device filter, including temporarily disabled devices. hasActiveTerminal 检查登录名额占用，可精确筛选设备类型，包括临时封禁设备。
+func (m *Manager) hasActiveTerminal(ctx context.Context, terminals []TerminalInfo, sess *Session, device ...string) (bool, error) {
 	// Check each terminal 逐个检查终端。
 	for i := len(terminals) - 1; i >= 0; i-- {
 		terminal := &terminals[i]
+		if len(device) > 0 && terminal.Device != device[0] {
+			continue
+		}
 		alive, err := m.checkTerminalTokenAliveWithOptions(ctx, terminal.Token, nil, sess, nil, false, terminal)
 		if err != nil {
 			return false, err
@@ -195,11 +209,7 @@ func (m *Manager) checkTerminalTokenAliveWithOptions(ctx context.Context, tokenV
 	}
 	if err != nil {
 		// Treat known token states as not alive 已知 Token 状态视为不存活。
-		if errors.Is(err, derror.ErrInvalidToken) ||
-			errors.Is(err, derror.ErrTokenExpired) ||
-			errors.Is(err, derror.ErrActiveTimeout) ||
-			errors.Is(err, derror.ErrTokenKickout) ||
-			errors.Is(err, derror.ErrTokenReplaced) {
+		if isTokenInactiveError(err) {
 			return false, nil
 		}
 		return false, err
@@ -250,32 +260,11 @@ func (m *Manager) checkTerminalTokenAliveWithOptions(ctx context.Context, tokenV
 		return false, err
 	}
 
-	// Skip active timeout when disabled 未启用活跃超时时直接通过。
-	activeTimeout := m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout)
-	if activeTimeout <= 0 {
-		return true, nil
-	}
-
-	// Load active timestamp 加载活跃时间戳。
-	pendingActiveAt := m.pendingLoginActiveAt(tokenValue, record)
-	timeStampAny, err := m.storage.Get(ctx, m.getActiveKey(tokenValue))
-	if err != nil || timeStampAny == nil {
-		// Return storage errors 返回存储错误。
-		if err != nil {
-			return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
-		}
+	_, expired, err := m.checkLoginActivity(ctx, tokenValue, record.loginIdentity())
+	if errors.Is(err, derror.ErrInvalidToken) {
 		return false, nil
 	}
-
-	// Convert active timestamp 转换活跃时间戳。
-	timeStamp, err := utils.ToInt64(timeStampAny)
-	if err != nil || timeStamp < 0 {
-		return false, nil
-	}
-
-	// Compare active timeout 比较活跃超时。
-	timeStamp = max(timeStamp, pendingActiveAt)
-	return time.Now().Unix()-timeStamp <= activeTimeout, nil
+	return err == nil && !expired, err
 }
 
 // checkLoginDisableStateCached checks disable state with an optional aggregate-query cache. checkLoginDisableStateCached 使用可选的聚合查询缓存检查封禁状态。

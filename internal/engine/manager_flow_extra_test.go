@@ -50,9 +50,10 @@ func TestManagerAutoRenewHonorsThresholdAndInterval(t *testing.T) {
 	if err = mgr.CheckLogin(ctx, token); err != nil {
 		t.Fatalf("CheckLogin(below threshold) error = %v", err)
 	}
-	waitForManagerTest(t, 500*time.Millisecond, func() bool {
-		return storage.Exists(ctx, mgr.getRenewKey(token))
-	})
+	mgr.asyncWG.Wait()
+	if !storage.Exists(ctx, mgr.getRenewKey(token)) {
+		t.Fatal("renew marker missing after eligible maintenance completed")
+	}
 	ttlAfterRenew, err := mgr.GetTokenTTL(ctx, token)
 	if err != nil {
 		t.Fatalf("GetTokenTTL(after renew) error = %v", err)
@@ -67,7 +68,7 @@ func TestManagerAutoRenewHonorsThresholdAndInterval(t *testing.T) {
 	if err = mgr.CheckLogin(ctx, token); err != nil {
 		t.Fatalf("CheckLogin(renew interval blocked) error = %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	mgr.asyncWG.Wait()
 	blockedTTL, err := mgr.GetTokenTTL(ctx, token)
 	if err != nil {
 		t.Fatalf("GetTokenTTL(blocked) error = %v", err)
@@ -1449,9 +1450,14 @@ func TestManagerActiveTimeoutEmitsDedicatedEvent(t *testing.T) {
 	if err = requireManagerTestStorage(t, mgr).Set(ctx, mgr.getActiveKey(token), time.Now().Add(-2*time.Second).Unix(), time.Minute); err != nil {
 		t.Fatalf("Set(active marker) error = %v", err)
 	}
+	pool := &managerQueuedMaintenancePool{}
+	mgr.pool = pool
+	t.Cleanup(pool.runAll)
+
 	if err = mgr.CheckLogin(ctx, token); !errors.Is(err, derror.ErrActiveTimeout) {
 		t.Fatalf("CheckLogin() error = %v, want ErrActiveTimeout", err)
 	}
+	pool.runAll()
 
 	assertManagerEvent(t, events, listener.EventActiveTimeout, "event-active-timeout", "web", "browser", token, nil)
 	for _, data := range events {

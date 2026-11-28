@@ -99,7 +99,9 @@ These files share the `internal/engine` package and divide state ownership and c
 | `auth_disable.go` | Disable operation entry points |
 | `internal_account_lock.go` | Account write lock registry and lifetime |
 | `internal_concurrency.go` | Internal login concurrency policy operations |
-| `internal_maintenance.go` | Token maintenance generations and merged activity timestamps |
+| `internal_login_check.go` | Basic login validation: read state, check activity, schedule maintenance |
+| `internal_token_mapping.go` | Lightweight primary and activity record access and format recognition |
+| `internal_maintenance.go` | Renewal, activity updates, timeout cleanup, and coalesced tasks; captures only account and login generation |
 | `internal_lifecycle.go` | Background task admission, shutdown, and resource release |
 | `internal_session.go`, `internal_token.go`, `internal_terminal.go` | Shared Session, Token, and terminal operations |
 | `internal_storage.go`, `internal_keys.go` | Persistence, expiration conversion, and storage keys |

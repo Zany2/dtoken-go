@@ -63,7 +63,8 @@ defer auth.Close()
 | `AutoRenew` | `bool` | `true` | Whether login checks can automatically renew Tokens |
 | `RenewMaxRefresh` | `int64` (seconds) | `Timeout / 2` | Auto-renew trigger threshold; renewal is considered when remaining TTL is less than or equal to this value |
 | `RenewInterval` | `int64` (seconds) | `-1` | Minimum renewal interval for one Token; `-1` disables throttling |
-| `ActiveTimeout` | `int64` (seconds) | `-1` | Maximum inactive duration; `-1` disables the inactivity check |
+| `ActiveTimeout` | `int64` (seconds) | `-1` | Global maximum inactive duration; `-1` disables the global limit, but dynamic policies may still enable checks |
+| `DynamicActiveTimeout` | `bool` | `false` | Allow per-login inactivity overrides; nonzero overrides return `ErrInvalidParam` when disabled |
 | `ConcurrencyScope` | `config.ConcurrencyScope` | `account` | Concurrency control scope: account or device |
 | `IsConcurrent` | `bool` | `true` | Whether concurrent login is allowed for the same account |
 | `IsShare` | `bool` | `true` | Whether concurrent login may reuse an existing Token |
@@ -141,7 +142,7 @@ The `-1` meaning depends on the option:
 - `Timeout` and `RefreshTokenTimeout`: no expiration.
 - `RenewMaxRefresh`: no TTL threshold; any positive TTL can be considered for renewal.
 - `RenewInterval`: no renewal throttling.
-- `ActiveTimeout`: disable the inactivity check.
+- `ActiveTimeout`: disable the global inactivity limit; dynamic per-token policies still apply when enabled.
 
 Auto-renew has additional rules:
 

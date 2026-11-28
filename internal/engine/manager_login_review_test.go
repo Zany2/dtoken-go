@@ -107,6 +107,7 @@ func TestManagerLoginRejectsInvalidMetadataBeforeRetiringTokens(t *testing.T) {
 				if field == "extra" {
 					opts.Extra = invalid
 				} else {
+					opts.Extra = map[string]any{"valid": "encoded before terminal validation fails"}
 					opts.TerminalExtra = invalid
 				}
 				if token, err := mgr.LoginWithOptions(ctx, opts); token != "" || !errors.Is(err, derror.ErrSerializeFailed) {

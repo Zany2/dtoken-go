@@ -17,11 +17,11 @@ The goals of auto-renew are:
 
 ### Asynchronous Renew Strategy
 
-Ordinary login and identity checks (`IsLogin`, `CheckLogin`, `GetLoginID`, and device queries) validate the stored token and enabled inactivity timeout without loading Session, Extra, or restriction records on the normal path. Access credentials use fixed-field parsing only; legacy Token payloads must be converted offline and are rejected at runtime without Codec decoding. Without inactivity timeout, foreground validation needs one Token GET. Explicit combined `CheckDisable` checks enforce account and device restrictions before scheduling maintenance; background maintenance still rechecks restrictions. Session-dependent queries, permission checks, and inactive-timeout cleanup load and validate the Session when needed.
+`IsLogin`, `CheckLogin`, `GetLoginID`, and HTTP login-only checks share `checkLogin` in `internal_login_check.go`: read primary state, check enabled inactivity timeout, then schedule maintenance. The `dtm:2:` primary mapping identifies state, account, and login generation without decoding full TokenInfo, Extra, or Session. Foreground validation uses one Token GET, plus one activity GET when global inactivity or dynamic policy is enabled; these counts exclude subsequent maintenance and synchronous fallback. Device queries, explicit restriction checks, and permission checks load details when needed and do not share these read counts.
 
-`prepareLoginMaintenance` coalesces requests for the same token lifecycle into one pending task. Configuration determines whether to schedule automatic-renew eligibility checks or activity maintenance; token TTL, renewal threshold, and interval checks run in the worker. If inactivity tracking is enabled, admission records the latest successful request time. A worker that finds no renewal due and no activity to refresh exits without loading token or Session records.
+`prepareLoginMaintenance` coalesces requests for the same token lifecycle into one pending task. Queue entries and task closures capture only `LoginID + AccessID`, without retaining full TokenInfo or Extra. Configuration determines whether to schedule automatic-renew eligibility checks or activity maintenance; token TTL, renewal threshold, and interval checks run in the worker. If inactivity tracking is enabled, admission records the latest successful request time. A worker that finds no renewal due and no activity to refresh exits without loading token or Session records.
 
-Deleting or corrupting a Session alone no longer invalidates ordinary token checks. Use logout or kickout APIs to revoke credentials. Operations requiring Session content still reject invalid Sessions. Automatic renewal checks only Session key TTL and stops if the key is missing, without decoding its content. Activity-only maintenance does not require Session existence or readable content; it still rechecks credential lifecycle and restrictions.
+Deleting or corrupting a Session alone no longer invalidates ordinary token checks. Use logout or kickout APIs to revoke credentials. Operations requiring Session content still reject invalid Sessions. Automatic renewal checks only Session key TTL and stops if the key is missing, without decoding its content. Activity-only maintenance rechecks primary identity and activity policy without reading details, Session, or restriction records. The renewal branch checks restrictions, which block renewal but not activity already accepted by a login-only check. Detail read failures also fall back to lightweight activity updates that recheck primary identity.
 
 Extending Session lifetime no longer serializes or rewrites its value: longer or unlimited TTLs remain, shorter TTLs use Expire, and conversion to unlimited lifetime prefers optional `contract.PersistentStorage.Persist`. Memory and Redis implement it. Ordinary storage falls back to Get of the raw value followed by Set(0), without decoding or cross-operation atomicity. Renewal does not create missing Sessions. Manual renewal still validates the full Session first, and shared login still reads terminal indexes; neither rewrites unchanged Session content merely for renewal.
 
@@ -31,22 +31,24 @@ Inactivity checks use the later of the valid persisted activity timestamp and th
 
 `submitAsync` prefers the configured pool. With no pool or a rejected submission, optional automatic renewal is skipped and its reservation released for later requests. Activity refresh falls back inline without automatic renewal. Explicit `LoginByToken` maintenance and event delivery also fall back inline. Fallback work remains tracked without spawning extra goroutines. A closing Manager rejects new tasks.
 
-Session value updates and activity writes without renewal prefer optional `contract.UpdateStorage.Update`, replacing existing values while retaining expiration. Redis uses one `SET XX KEEPTTL` command and reports missing keys. Memory and ordinary custom storage retain the non-atomic TTL + Set fallback. Explicit renewal still writes its requested lifetime.
+Session value updates and activity writes without renewal prefer optional `contract.UpdateStorage.Update`, replacing existing values while retaining expiration. Redis uses one `SET XX KEEPTTL` command and reports missing keys. Memory and ordinary custom storage retain the non-atomic TTL + Set fallback. Explicit renewal still writes its requested lifetime. In dynamic mode, disabled-policy records also follow primary renewal without refreshing their timestamps.
+
+Activity-only maintenance skips writing when the persisted timestamp already covers the latest pending request time, including repeated requests in the same second. It still rechecks primary identity and activity policy. The existing merge lock covers both the completion check and task removal: newer merged activity is written, and requests arriving after completion reserve a new task. Covered activity needs neither native Update nor the ordinary TTL + Set fallback. This also applies to inline activity fallback; it is not a cross-request authentication cache. Successful credential renewal still updates activity lifetime even when its timestamp has not changed.
 
 When a pool accepts the task, validation does not wait for background maintenance; the worker may start before the caller receives its result. Synchronous activity fallback adds work to the current request. `contract.Pool.Submit` must be concurrency-safe and nonblocking: accept work for asynchronous execution exactly once, or return an error without executing it. Custom pools must not execute inline or wait for capacity. The bundled ants pool rejects `NonBlocking=false` during configuration validation. Task coalescing limits concurrent work for one lifecycle, but a later request can schedule another eligibility check after completion.
 
-A combined `httpauth.Check` reuses token identity and the same Session for permission and role checks. The normal valid path reads and decodes the token once. Login/disable-only checks skip Session; access rules read and decode it once. Disable checks and enabled inactivity checks remain synchronous, and inactive-timeout cleanup may require extra reads. Reuse ends with this check: subsequent calls read current state, and background maintenance revalidates independently.
+A combined `httpauth.Check` reuses token identity and the same Session for permission and role checks. Login-only checks use the lightweight primary record; restriction and permission checks also read token details. Login/disable-only checks skip Session; access rules read and decode it once. Disable checks and enabled inactivity checks remain synchronous. Reuse ends with this check: subsequent calls read current state, and background maintenance revalidates independently.
 
 ## Workflow
 
 ### Synchronous Part
 
 ```text
-1. Read the primary value and parse fixed credential fields; reject missing or retired credentials
-2. Check enabled ActiveTimeout; check account/device restrictions only when explicitly requested
-3. Load Session only if required by the operation or inactive-timeout cleanup
-4. Reserve or update maintenance for the current token lifecycle
-5. Submit after releasing any account lock, then return validation success
+1. Read primary state; reject missing, inactive, revoked, or malformed credentials
+2. Use Manager configuration to decide whether to read activity; resolve a dynamic override or the global duration after reading
+3. On inactivity timeout, schedule cleanup and return the error without reading Session inline
+4. After validation succeeds, reserve or coalesce renewal and activity work according to configuration
+5. Submit maintenance and return success; pool rejection may refresh activity inline
 ```
 
 ### Asynchronous Part
@@ -57,7 +59,8 @@ One maintenance task
 1. Recheck task generation under the account lock; evaluate renewal TTL,
    threshold, and interval; exit if neither renewal nor activity refresh is needed
   ↓
-2. Reload the token and verify its lifecycle and disable state
+2. If renewal is not due, recheck only primary and activity records, refresh activity, and exit;
+   otherwise load token details and verify lifecycle and disable state
   ↓
 3. If renewal is due, extend the token using its own timeout,
    check and preserve the longer Session TTL without reading/writing its value, then write the renew interval marker
@@ -287,3 +290,14 @@ defer auth.Close()
 - [Architecture Design](architecture.md)
 - [Modular Design](modular.md)
 - [DToken API Documentation](../api/dtoken.md)
+
+## Verification for this change (2026-11-28)
+
+The results below predate the activity-write optimization. That follow-up adds focused regression tests and has only been formatted and statically reviewed; its tests have not been executed. See [the implementation log](java-module-review-20261128_zh.md#14-后续实施记录) for its scope.
+
+- Root-module `go test -count=1 ./...` passes, covering configuration, Builder, engine, HTTP checks and migration. This is not a whole-workspace multi-module test run.
+- Dynamic policy, maintenance queue, pending activity, timeout rechecks and old-format conversion tests pass 20 repeated runs.
+- Coverage includes global/dynamic switches, inherited/positive/disabled overrides, missing/malformed policy records, refresh rotation, automatic/manual/forced renewal of policy TTL, rejection fallback, and activity retained when renewal is skipped.
+- Corrected an invalid renewal interval in earlier tests, outdated synchronous-cleanup/detail-read assertions, and a normal Logout path that failed to delete token details.
+- The `-race` attempt could not run: `CGO_ENABLED=0` and no available C compiler was found. No live Redis regression, benchmarks, production-data migration or SSO tests were executed.
+- Tests used an isolated temporary `GOCACHE` to avoid permission errors in the existing cache; global Go settings were not changed.

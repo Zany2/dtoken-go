@@ -232,7 +232,7 @@ func TestManagerDirectRetirementRejectsLifecycleSwap(t *testing.T) {
 					return err
 				}
 				current.CreateTime = expected.CreateTime
-				if err = mgr.updateStoredValue(ctx, mgr.getTokenKey(token), encodeTokenRecord(current)); err != nil {
+				if err = updateTestTokenRecord(ctx, mgr, token, current); err != nil {
 					return err
 				}
 				sess, err := mgr.getSession(ctx, loginID)
@@ -351,7 +351,7 @@ func TestManagerMigratedTerminalLifecycleFallback(t *testing.T) {
 		t.Fatalf("get current token record error = %v", err)
 	}
 	record.TerminalIndex = 0
-	if err = mgr.updateStoredValue(ctx, mgr.getTokenKey(token), encodeTokenRecord(record)); err != nil {
+	if err = updateTestTokenRecord(ctx, mgr, token, record); err != nil {
 		t.Fatalf("save legacy token record error = %v", err)
 	}
 	sess, err := mgr.getSession(ctx, record.LoginID)

@@ -14,6 +14,25 @@ func TestNewBuilderReturnsDefaultBuilder(t *testing.T) {
 	}
 }
 
+// TestBuilderDynamicActivityIsOptIn verifies default, setter and cloned configuration isolation. TestBuilderDynamicActivityIsOptIn 验证默认关闭、链式设置与克隆配置隔离。
+func TestBuilderDynamicActivityIsOptIn(t *testing.T) {
+	b := NewBuilder()
+	if b.cfg.DynamicActiveTimeout {
+		t.Fatal("dynamic activity enabled by default")
+	}
+	b.DynamicActiveTimeout(true)
+	clone := b.Clone()
+	b.DynamicActiveTimeout(false)
+	if !clone.cfg.DynamicActiveTimeout || b.cfg.DynamicActiveTimeout {
+		t.Fatal("builder clone shares activity configuration")
+	}
+	m := clone.IsPrintBanner(false).mustBuildManager()
+	t.Cleanup(m.CloseManager)
+	if !m.GetConfig().DynamicActiveTimeout {
+		t.Fatal("builder dropped dynamic activity policy")
+	}
+}
+
 // TestZeroValueBuilderInitializesDefaults verifies a zero-value builder lazily initializes every config. TestZeroValueBuilderInitializesDefaults 验证零值 Builder 会惰性初始化全部配置。
 
 // TestBuilderNilConfigsRestoreDefaults verifies nil config setters restore independent defaults. TestBuilderNilConfigsRestoreDefaults 验证传入 nil 会恢复独立的默认配置。

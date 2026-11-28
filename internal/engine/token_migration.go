@@ -60,7 +60,20 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 				continue
 			}
 			var record *tokenRecord
-			if strings.HasPrefix(string(raw), "dtk:") {
+			if strings.HasPrefix(string(raw), tokenMappingPrefix) || strings.HasPrefix(string(raw), tokenRevokedPrefix) || strings.HasPrefix(string(raw), "dtm:1:") {
+				var mapping tokenMapping
+				mapping, err = readMigrationTokenMapping(string(raw))
+				if err == nil {
+					var detail string
+					detail, err = storedTokenString(values["token-detail:"+mapping.accessID])
+					if err == nil {
+						record, err = decodeTokenRecord(detail)
+						if err == nil && !migrationMappingMatches(string(raw), mapping, record) {
+							err = derror.ErrInvalidToken
+						}
+					}
+				}
+			} else if strings.HasPrefix(string(raw), "dtk:") {
 				record, err = decodeTokenRecord(string(raw))
 			} else {
 				record = &tokenRecord{}
@@ -69,7 +82,7 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			if err != nil {
 				break
 			}
-			if record.AuthType != "" && record.AuthType != authType || record.HasExtra && record.Extra != nil {
+			if record.AuthType != "" && record.AuthType != authType || record.HasExtra && record.Extra != nil || strings.Contains(record.AccessID, "\n") {
 				err = derror.ErrInvalidToken
 				break
 			}
@@ -123,7 +136,7 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 	newID := func() string {
 		for {
 			id := rand.Text()
-			if !usedIDs[id] && values["token-extra:"+id] == nil {
+			if !usedIDs[id] && values["token-extra:"+id] == nil && values["token-detail:"+id] == nil {
 				usedIDs[id] = true
 				return id
 			}
@@ -167,10 +180,31 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			changes[extraKey] = TokenMigrationValue{Value: bytes.Clone(encoded), TTLSource: key}
 			record.Extra, record.HasExtra = nil, true
 		}
-		encoded := encodeTokenRecord(&record)
+		detailKey := "token-detail:" + record.AccessID
+		detail := encodeTokenRecord(&record)
+		if existing, _ := storedTokenString(values[detailKey]); existing != detail {
+			if values[detailKey] != nil {
+				return nil, fmt.Errorf("%w: detail key is occupied", derror.ErrInvalidToken)
+			}
+			changes[detailKey] = TokenMigrationValue{Value: detail, TTLSource: key}
+		}
+		encoded := encodeTokenMapping(&record)
 		raw, _ := utils.ToBytes(values[key])
 		if string(raw) != encoded {
 			changes[key] = TokenMigrationValue{Value: encoded, TTLSource: key}
+		}
+		activeKey := ActivePrefix + strings.TrimPrefix(key, config.TokenKeyPrefix)
+		if values[activeKey] != nil {
+			at, duration, err := decodeActiveValue(values[activeKey])
+			if err != nil {
+				return nil, err
+			}
+			if duration != record.ActiveTimeout {
+				changes[activeKey] = TokenMigrationValue{Value: encodeActiveValue(at, record.ActiveTimeout), TTLSource: activeKey}
+			}
+		} else if record.ActiveTimeout == config.NoLimit {
+			// Old disabled policies had no marker; preserve that policy with the access deadline. 旧禁用策略没有活跃标记，沿访问凭据截止时间补充该策略。
+			changes[activeKey] = TokenMigrationValue{Value: encodeActiveValue(record.CreateTime, config.NoLimit), TTLSource: key}
 		}
 		upgraded[key] = &record
 	}
@@ -225,4 +259,39 @@ func decodeMigrationValue(codec adapter.Codec, value any, target any) error {
 		return err
 	}
 	return codec.Decode(raw, target)
+}
+
+// readMigrationTokenMapping accepts the retired mode-based format only during offline conversion. readMigrationTokenMapping 仅在离线转换时接受旧的模式格式。
+func readMigrationTokenMapping(data string) (tokenMapping, error) {
+	if !strings.HasPrefix(data, "dtm:1:") {
+		return readTokenMapping(data)
+	}
+	if len(data) < 9 || data[7] != ':' || !strings.ContainsRune("inar", rune(data[6])) {
+		return tokenMapping{}, derror.ErrInvalidToken
+	}
+	accessID, loginID, ok := strings.Cut(data[8:], "\n")
+	if !ok || accessID == "" || loginID == "" {
+		return tokenMapping{}, derror.ErrInvalidToken
+	}
+	return tokenMapping{accessID: accessID, loginID: loginID, revoked: data[6] == 'r'}, nil
+}
+
+// migrationMappingMatches validates old policy metadata before dropping its redundant mode. migrationMappingMatches 删除冗余模式前校验旧策略元数据。
+func migrationMappingMatches(data string, mapping tokenMapping, record *tokenRecord) bool {
+	if record.AccessID != mapping.accessID || record.LoginID != mapping.loginID || record.Revoked != mapping.revoked {
+		return false
+	}
+	if !strings.HasPrefix(data, "dtm:1:") {
+		return encodeTokenMapping(record) == data
+	}
+	mode := byte('i')
+	switch {
+	case record.Revoked:
+		mode = 'r'
+	case record.ActiveTimeout < 0:
+		mode = 'n'
+	case record.ActiveTimeout > 0:
+		mode = 'a'
+	}
+	return data[6] == mode
 }

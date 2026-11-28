@@ -45,6 +45,9 @@ type Config struct {
 	// ActiveTimeout stores max inactive duration ActiveTimeout 存储最大不活跃时长
 	ActiveTimeout int64
 
+	// DynamicActiveTimeout permits per-login inactivity overrides; disabled by default. DynamicActiveTimeout 允许单次登录覆盖不活跃超时，默认关闭。
+	DynamicActiveTimeout bool
+
 	// ConcurrencyScope stores concurrency scope ConcurrencyScope 存储并发控制作用域
 	ConcurrencyScope ConcurrencyScope
 
@@ -395,6 +398,12 @@ func (c *Config) SetRenewInterval(interval int64) *Config {
 // SetActiveTimeout sets active timeout SetActiveTimeout 设置最大不活跃时长
 func (c *Config) SetActiveTimeout(timeout int64) *Config {
 	c.ActiveTimeout = timeout
+	return c
+}
+
+// SetDynamicActiveTimeout enables explicit per-login inactivity policies. SetDynamicActiveTimeout 开启单次登录的显式不活跃策略。
+func (c *Config) SetDynamicActiveTimeout(enabled bool) *Config {
+	c.DynamicActiveTimeout = enabled
 	return c
 }
 

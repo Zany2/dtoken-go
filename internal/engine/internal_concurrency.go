@@ -23,16 +23,18 @@ func (m *Manager) handleConcurrency(
 	if !policy.isConcurrent {
 		// Reject new device when configured 配置为拒绝新设备时直接校验。
 		if policy.replacedLoginExitMode == config.ReplacedLoginExitModeNewDevice {
-			// Select terminals by concurrency scope and reject login only if an active terminal exists. 按并发作用域选择终端，仅在存在活跃终端时拒绝新登录。
+			// Filter the original list during the short-circuit check instead of copying device entries. 在短路检查中筛选原列表，不复制设备条目。
 			var terminals []TerminalInfo
+			var targetDevice []string
 			if m.config.ConcurrencyScope == config.ConcurrencyScopeAccount {
 				terminals = sess.TerminalInfos
 			} else if m.config.ConcurrencyScope == config.ConcurrencyScopeDevice {
-				terminals = sessionGetTerminalsByDevice(sess, device)
+				terminals = sess.TerminalInfos
+				targetDevice = []string{device}
 			}
 
 			// Check active terminal 检查是否存在活跃终端。
-			hasActiveTerminal, activeErr := m.hasActiveTerminal(ctx, terminals, sess)
+			hasActiveTerminal, activeErr := m.hasActiveTerminal(ctx, terminals, sess, targetDevice...)
 			if activeErr != nil {
 				return result, activeErr
 			}
@@ -102,41 +104,15 @@ func (m *Manager) handleConcurrency(
 		return result, err
 	}
 
-	// Enforce account-level max login count 执行账号级最大登录数限制。
-	if m.config.ConcurrencyScope == config.ConcurrencyScopeAccount {
-		removedOverflow := false
-		for policy.maxLoginCount > 0 && int64(len(sess.TerminalInfos)) >= policy.maxLoginCount {
-			terminal, removed, err := m.removeOldestTerminalInfoAndToken(ctx, sess, policy.overflowLogoutMode)
+	// Reserve one slot for the new terminal after pruning. 整理后为新终端腾出一个名额。
+	if m.config.ConcurrencyScope == config.ConcurrencyScopeAccount || m.config.ConcurrencyScope == config.ConcurrencyScopeDevice {
+		excess := m.concurrencyTerminalCount(sess, device) - policy.maxLoginCount + 1
+		if excess > 0 {
+			err = m.retireOverflowTerminals(ctx, sess, device, "", excess, policy.overflowLogoutMode, &result)
 			if err != nil {
 				return result, err
 			}
-			if !removed {
-				return result, derror.ErrLoginLimitExceeded
-			}
-			addTerminalLifecycleEvents(&result, []TerminalInfo{terminal}, tokenStateFromLogoutMode(policy.overflowLogoutMode))
-			removedOverflow = true
-		}
-		if removedOverflow {
 			result.handled = true
-			return result, nil
-		}
-	} else if m.config.ConcurrencyScope == config.ConcurrencyScopeDevice {
-		// Enforce device-level max login count 执行设备级最大登录数限制。
-		removedOverflow := false
-		for policy.maxLoginCount > 0 && m.concurrencyTerminalCount(sess, device) >= policy.maxLoginCount {
-			terminal, removed, err := m.removeOldestTerminalInfoAndToken(ctx, sess, policy.overflowLogoutMode, device)
-			if err != nil {
-				return result, err
-			}
-			if !removed {
-				return result, derror.ErrLoginLimitExceeded
-			}
-			addTerminalLifecycleEvents(&result, []TerminalInfo{terminal}, tokenStateFromLogoutMode(policy.overflowLogoutMode))
-			removedOverflow = true
-		}
-		if removedOverflow {
-			result.handled = true
-			return result, nil
 		}
 	}
 
@@ -173,28 +149,58 @@ func (m *Manager) enforceSharedLoginLimit(ctx context.Context, sess *Session, to
 		return result, derror.ErrInvalidToken
 	}
 
-	// Snapshot the actual shared device scope before removals mutate the session slice. 移除操作修改会话切片前，按共享终端的实际设备类型保存作用域快照。
-	terminals := sessionFilterTerminals(sess, func(terminal TerminalInfo) bool {
-		return m.config.ConcurrencyScope == config.ConcurrencyScopeAccount || terminal.Device == device
-	})
-	count := int64(len(terminals))
-	for _, terminal := range terminals {
-		// Sharing adds no terminal and must keep the token returned by this login alive. 共享不新增终端，且必须保留本次登录返回的 Token。
-		if count <= policy.maxLoginCount {
-			break
+	// Sharing adds no terminal and must retain the token returned by this login. 共享不新增终端，且必须保留本次登录返回的 Token。
+	excess := m.concurrencyTerminalCount(sess, device) - policy.maxLoginCount
+	err = m.retireOverflowTerminals(ctx, sess, device, token, excess, policy.overflowLogoutMode, &result)
+	return result, err
+}
+
+// retireOverflowTerminals retires oldest scoped entries and compacts completed removals once, including on error. retireOverflowTerminals 按旧到新下线作用域内条目，包括出错时也只压缩一次已完成的移除。
+func (m *Manager) retireOverflowTerminals(ctx context.Context, sess *Session, device, protectedToken string, excess int64, mode config.LogoutMode, result *concurrencyResult) error {
+	if excess <= 0 {
+		return nil
+	}
+	terminals := sess.TerminalInfos
+	read, kept := 0, 0
+	defer func() {
+		if read == kept {
+			return
 		}
-		if terminal.Token == token {
+		// Prefix-only eviction needs no tail copy; otherwise retain failed and unprocessed entries in order. 仅删除前缀时无需复制尾部；否则按顺序保留失败及尚未处理的条目。
+		if kept == 0 {
+			clear(terminals[:read])
+			sess.TerminalInfos = terminals[read:]
+			return
+		}
+		kept += copy(terminals[kept:], terminals[read:])
+		clear(terminals[kept:])
+		sess.TerminalInfos = terminals[:kept]
+	}()
+
+	state := tokenStateFromLogoutMode(mode)
+	for read < len(terminals) && excess > 0 {
+		terminal := terminals[read]
+		if (m.config.ConcurrencyScope != config.ConcurrencyScopeAccount && terminal.Device != device) ||
+			(protectedToken != "" && terminal.Token == protectedToken) {
+			terminals[kept] = terminal
+			kept++
+			read++
 			continue
 		}
-		retired, err := m.retireConcurrencyTerminal(ctx, sess.LoginID, terminal, policy.overflowLogoutMode)
+
+		// Advance only after retirement succeeds so errors retain this entry and the remaining tail. 下线成功后才前进，出错时保留当前条目与剩余尾部。
+		retired, err := m.retireConcurrencyTerminal(ctx, sess.LoginID, terminal, mode)
 		if err != nil {
-			return result, err
+			return err
 		}
-		sessionRemoveTerminalByToken(sess, terminal.Token)
-		addTerminalLifecycleEvents(&result, []TerminalInfo{retired}, tokenStateFromLogoutMode(policy.overflowLogoutMode))
-		count--
+		addTerminalLifecycleEvents(result, []TerminalInfo{retired}, state)
+		read++
+		excess--
 	}
-	return result, nil
+	if excess > 0 && protectedToken == "" {
+		return derror.ErrLoginLimitExceeded
+	}
+	return nil
 }
 
 // concurrencyTerminalCount counts recorded slots without probing token storage. concurrencyTerminalCount 统计作用域内的记录名额，不探测 Token 存储。
@@ -301,8 +307,14 @@ func (m *Manager) getTokenAndShare(ctx context.Context, sess *Session, device, d
 		return "", err
 	}
 
-	// Renew the original token mapping without rebuilding identity from session metadata. 续期原 Token 映射，不使用 Session 元数据重建身份。
-	if err := m.saveTokenRecord(ctx, terminalInfo.Token, record, expiration); err != nil {
+	// Reuse unchanged credential values and only adjust their lifetime; missing keys must not be recreated. 复用未变化的凭据值，仅调整有效期，不重建缺失键。
+	if err := m.setStoredLifetime(ctx, m.getTokenDetailKey(record.AccessID), expiration); err != nil {
+		return "", err
+	}
+	if err := m.setStoredLifetime(ctx, m.getTokenKey(terminalInfo.Token), expiration); err != nil {
+		return "", err
+	}
+	if err := m.renewTokenExtra(ctx, record, expiration); err != nil {
 		return "", err
 	}
 
@@ -318,9 +330,9 @@ func (m *Manager) getTokenAndShare(ctx context.Context, sess *Session, device, d
 	}
 
 	// Set active timeout 设置最大不活跃时长
-	if m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout) > 0 {
+	if m.checksActivity() {
 		// Refresh active marker 刷新活跃标记。
-		if err := m.storage.Set(ctx, m.getActiveKey(terminalInfo.Token), time.Now().Unix(), expiration); err != nil {
+		if err := m.storage.Set(ctx, m.getActiveKey(terminalInfo.Token), encodeActiveValue(time.Now().Unix(), tokenInfo.ActiveTimeout), expiration); err != nil {
 			return "", fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
 	}

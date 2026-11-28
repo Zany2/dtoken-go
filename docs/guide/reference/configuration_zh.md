@@ -63,7 +63,8 @@ defer auth.Close()
 | `AutoRenew` | `bool` | `true` | 是否在登录态校验时自动续期 |
 | `RenewMaxRefresh` | `int64`（秒） | `Timeout / 2` | 自动续期触发阈值；剩余 TTL 小于等于该值时才考虑续期 |
 | `RenewInterval` | `int64`（秒） | `-1` | 同一 Token 最小续期间隔；`-1` 表示不启用节流 |
-| `ActiveTimeout` | `int64`（秒） | `-1` | 最大不活跃时长；`-1` 表示不启用不活跃检查 |
+| `ActiveTimeout` | `int64`（秒） | `-1` | 全局最大不活跃时长；`-1` 表示全局不限制，动态策略仍可启用检查 |
+| `DynamicActiveTimeout` | `bool` | `false` | 允许登录时覆盖活跃超时；关闭时非零覆盖返回 `ErrInvalidParam` |
 | `ConcurrencyScope` | `config.ConcurrencyScope` | `account` | 并发控制作用域，支持账号级和设备级 |
 | `IsConcurrent` | `bool` | `true` | 是否允许同一账号并发登录 |
 | `IsShare` | `bool` | `true` | 并发登录时是否复用已有 Token |
@@ -141,7 +142,7 @@ dtoken:admin:v2:session:10001
 - `Timeout` 和 `RefreshTokenTimeout`：永不过期。
 - `RenewMaxRefresh`：不设置 TTL 阈值，任意正数 TTL 都可以进入续期判断。
 - `RenewInterval`：不启用续期节流。
-- `ActiveTimeout`：不启用不活跃检查。
+- `ActiveTimeout`：全局不限制不活跃时间；开启动态配置后仍可使用单 Token 策略。
 
 自动续期有额外约束：
 

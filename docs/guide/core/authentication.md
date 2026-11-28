@@ -136,6 +136,8 @@ Current `TokenInfo` includes:
 - `ActiveTimeout` (seconds; `0` means inherit the manager setting)
 - `Extra`
 
+Login checks that `Extra` and `TerminalExtra` can be encoded before cleaning up or replacing existing logins. Non-nil Token `Extra` is encoded once with the configured Codec; the login keeps a byte copy of that result and reuses it when writing the separate extension key. Nil creates no extension key, while an empty map still does. `TerminalExtra` is prevalidated and later encoded as part of the complete Session. Refresh-token issuance and rotation use the same login path, but their complete refresh records still require separate encoding. This optimization changes neither public APIs nor the storage format.
+
 ### Get Additional Token Fields
 
 ```go
@@ -273,6 +275,8 @@ defer auth.Close()
 `IsShare(true)` reuses an existing token during concurrent login, but only within the same device dimension.  
 When `IsConcurrent(true)` and `IsShare(false)` are both set, each login creates a new token.
 
+Shared login keeps the original token identity and timeout policy. Unchanged primary and detail values are renewed with `Expire`, or with optional `Persist` for unlimited lifetimes; Extra follows the same lifetime without decoding its contents. Ordinary storage without Persist reads and writes back the raw value for unlimited lifetimes, without atomicity between those operations. Session retains a longer or unlimited lifetime; activity and renewal markers still refresh, and successful reuse still emits the shared-login event. A missing key encountered during renewal returns an error rather than recreating the missing credential. This reduces value rewriting, not necessarily command counts.
+
 ### Max Login Count
 
 ```go
@@ -357,6 +361,32 @@ When `ActiveTimeout` is enabled:
 4. If expired, the token is marked as `active-timeout` and later checks keep returning the corresponding error
 
 `Timeout` is the absolute expiration time, while `ActiveTimeout` is the inactivity window.
+
+### Per-login activity policy
+
+Manager `ActiveTimeout` is used by default. Enable `DynamicActiveTimeout(true)` on the Builder, or `config.Config.SetDynamicActiveTimeout(true)`, to allow per-token overrides.
+
+```go
+auth, err := dt.NewBuilder().
+    Storage(memory.NewStorage()).
+    ActiveTimeout(30 * 60).
+    DynamicActiveTimeout(true).
+    BuildInstance()
+if err != nil { panic(err) }
+defer auth.Close()
+token, err := auth.LoginWithOptions(ctx, dt.LoginOptions{
+    LoginID: "1001",
+    ActiveTimeout: 10 * time.Minute,
+})
+```
+
+`LoginOptions.ActiveTimeout` is a `time.Duration`: zero inherits, positive values override, and negative values disable inactivity expiry. When dynamic policy is off, any nonzero override returns `ErrInvalidParam` before login side effects, without silently ignoring the option or replacing existing logins. Manager configuration and TokenInfo durations are in seconds.
+
+Validation reads primary identity/state, then uses Manager `ActiveTimeout > 0 || DynamicActiveTimeout` to decide whether to read activity. Dynamic mode resolves the stored override, falling back to the global duration when absent. Even a disabled per-token policy requires that read; missing or malformed records never mean unlimited activity. Basic validation, terminal liveness and timeout cleanup share this rule without loading Extra.
+
+Login creates the policy record and refresh rotation preserves its override. Manual and automatic renewal maintain its TTL. Disabled inactivity policies need no continuous timestamp refresh, but their records must not expire before the primary credential. Disabling `AutoRenew` does not disable activity refresh for accepted requests; pool rejection still falls back inline for activity.
+
+Instances sharing a namespace must use consistent activity configuration. Do not silently toggle dynamic policy for existing tokens: this changes override interpretation. Refresh credentials with overrides are rejected before consumption if dynamic policy is disabled. Stop writers and migrate old formats into an empty namespace, or require users to log in again.
 
 ## Complete Configuration Example
 

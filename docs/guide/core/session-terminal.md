@@ -39,7 +39,7 @@ value, exists, err := dt.GetSessionValueByToken(ctx, token, "theme")
 err = dt.DeleteSessionValueByToken(ctx, token, "theme")
 ```
 
-Token-based setters and deleters first read the compact primary record to locate the account, then recheck the same lifecycle and load the Session once under the account lock. This rejects logout or token reuse while waiting for the lock. The normal path reads the token record twice and the Session once, decoding the Session once. Inactivity checking adds one activity-marker read; Token Extra is not loaded. Token-based data queries read the primary record and Session once each.
+Token-based setters and deleters load the primary mapping and its details to locate the account, then recheck that lifecycle and load the Session once under the account lock. The normal path reads mapping and details twice and decodes the Session once. Inactivity adds activity reads; Token Extra is not loaded. Token-based data queries read mapping, details, and Session. Basic login validation uses a separate lightweight path without these detail reads.
 
 The account-based `SetSessionValue`, `GetSessionValue` and `DeleteSessionValue` access the account Session directly without validating a token. Writes preserve the existing Session TTL; deleting a missing field skips encoding and persistence. These data APIs do not schedule automatic renewal or activity refresh. Token-based operations still reject missing, malformed or foreign-namespace Sessions, and inactivity cleanup events run after releasing the account lock. The read counts above cover normal operations; timeout cleanup and failure paths incur additional costs.
 
@@ -84,6 +84,8 @@ Raw terminal lists, visitors, and token lists with `checkAlive` disabled return 
 
 Login no longer probes every historical token. New logins verify live slots when the recorded count reaches the limit; shared logins prune only when it exceeds the limit. Device-scoped policies inspect only that device type. Exclusive rejection stops at the first live slot, while replacement prunes its target scope first. Temporary device bans still occupy slots.
 
+Exclusive device checks filter the original list from newest to oldest without copying matching entries. An explicitly empty device type matches only empty device types. New and shared logins use the same overflow retirement method: count excess slots after pruning, then recheck and retire candidates from oldest to newest, preserving the token reused by a shared login. Completed removals are compacted once; failed and unprocessed entries retain their order, and the login caller persists completed changes. Removing only a contiguous prefix simply slices off that prefix. This avoids repeated device-entry searches and shifts and removes the shared candidate-list copy, without reducing credential rechecks or retirement storage operations.
+
 Sharing searches newest candidates first and stops after a valid match. Refresh rotation checks its original lifecycle without sweeping other terminals; expired access entries may remain. Exact lists and online counts validate each entry's identity, lifecycle, and validity without repeatedly searching the Session for an entry already supplied.
 
 Device-scoped token lists and online counts filter and process entries directly in the loaded Session without first copying matching terminal records. Tokens outside the selected scope are not read. Latest-token queries likewise filter the original list in reverse order and stop at the first valid match. Raw token lists only read the Session; live lists and counts still read each selected primary record and required state, reusing account and device restriction checks within the query. These changes reduce temporary allocations and repeated traversal; Session loading and decoding remain necessary, result order is preserved, and queries do not perform cleanup.
@@ -93,6 +95,8 @@ On-demand pruning reads the primary record once for each selected nonempty token
 Inactivity detected during authentication or refresh retains the lifecycle recheck before retirement and reuses its result for state and Extra cleanup. Pruning changes the terminal list in memory; the login boundary persists the Session. A cleanup failure does not persist an incomplete list and does not roll back credentials already retired.
 
 When pruning is unnecessary, new login retains the existing Session and account data. Natural expiration does not emit an immediate logout event. Frequent login with unlimited terminals and a long-lived Session can grow the index; Session reads and serialization still scale with its size. No background full-store sweeper is introduced.
+
+When pruning runs but removes no entries, it retains the original terminal slice without building a candidate list. On the first removal, it copies the retained prefix and collects later survivors in order. The original backing array remains unchanged, including when a later read fails; successful cleanup assigns the new list for the caller to save. This reduces temporary list allocation, without reducing credential reads or changing strict lifecycle checks and the stored Session format.
 
 ```go
 token, err := dt.GetTokenValueByLoginID(ctx, "10001")

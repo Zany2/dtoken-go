@@ -61,6 +61,56 @@ func migrationEncoded(t *testing.T, value any) []byte {
 	return data
 }
 
+// TestUpgradeModeBasedMappings moves legacy activity modes into policy records without reviving invalid markers. TestUpgradeModeBasedMappings 将旧活跃模式迁移到策略记录，不恢复无效活跃标记。
+func TestUpgradeModeBasedMappings(t *testing.T) {
+	for _, tc := range []struct {
+		mode    byte
+		timeout int64
+		revoked bool
+	}{
+		{'i', 0, false}, {'n', -1, false}, {'a', 30, false}, {'r', -1, true},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			record := tokenRecord{TokenInfo: TokenInfo{AuthType: "user:", LoginID: "owner", CreateTime: 100, Timeout: 600, ActiveTimeout: tc.timeout}, AccessID: "batch", Revoked: tc.revoked}
+			old := "dtm:1:" + string(tc.mode) + ":batch\nowner"
+			if _, err := readTokenMapping(old); !errors.Is(err, derror.ErrInvalidToken) {
+				t.Fatal("runtime accepted old policy format")
+			}
+			values := map[string]any{"token:a": old, "token-detail:batch": encodeTokenRecord(&record)}
+			if tc.timeout >= 0 {
+				values["active:a"] = int64(123)
+			}
+			changes, err := UpgradeTokenSnapshot(context.Background(), jsoncodec.NewJSONSerializer(), "user:", values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, change := range changes {
+				values[key] = change.Value
+			}
+			mapping, err := readTokenMapping(values["token:a"])
+			if err != nil || mapping.revoked != tc.revoked || mapping.accessID != "batch" || mapping.loginID != "owner" {
+				t.Fatalf("mapping = %+v, %v", mapping, err)
+			}
+			_, timeout, err := decodeActiveValue(values["active:a"])
+			if err != nil || timeout != tc.timeout {
+				t.Fatalf("policy = %v, %v", values["active:a"], err)
+			}
+			if tc.timeout < 0 && changes["active:a"].TTLSource != "token:a" {
+				t.Fatal("disabled policy lost access deadline")
+			}
+			if again, err := UpgradeTokenSnapshot(context.Background(), jsoncodec.NewJSONSerializer(), "user:", values); err != nil || len(again) != 0 {
+				t.Fatalf("upgrade not idempotent: %v, %v", again, err)
+			}
+			values["token:a"] = "dtm:1:a:batch\nowner"
+			if tc.timeout != 30 {
+				if _, err := UpgradeTokenSnapshot(context.Background(), jsoncodec.NewJSONSerializer(), "user:", values); err == nil {
+					t.Fatal("mismatched old mode accepted")
+				}
+			}
+		})
+	}
+}
+
 func TestUpgradeSnapshotPreservesBindingDecisions(t *testing.T) {
 	codec := jsoncodec.NewJSONSerializer()
 	for _, scenario := range []string{"matched", "replaced", "missing", "identified"} {
@@ -91,7 +141,7 @@ func TestUpgradeSnapshotPreservesBindingDecisions(t *testing.T) {
 			if scenario == "missing" {
 				return
 			}
-			gotAccess, err := decodeTokenRecord(changes["token:a"].Value.(string))
+			gotAccess, err := decodeMigratedTestToken(changes, "token:a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +166,7 @@ func TestUpgradeSnapshotPreservesExtraAndRevocation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := decodeTokenRecord(changes["token:a"].Value.(string))
+		got, err := decodeMigratedTestToken(changes, "token:a")
 		if err != nil || !got.Revoked || got.AccessID != "existing" || got.TerminalIndex != 9 || got.HasExtra != (extra != nil) {
 			t.Fatalf("converted = %+v, %v", got, err)
 		}

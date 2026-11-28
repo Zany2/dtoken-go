@@ -248,7 +248,7 @@ func TestManagerLateMaintenanceCannotTouchRevokedToken(t *testing.T) {
 	events := registerManagerValidationEventCollector(mgr, listener.EventRenew)
 
 	// Resume the old checked request only after disable and new login have completed. 封禁及新登录完成后才继续旧请求的维护提交。
-	mgr.submitLoginMaintenance(ctx, token, checkedRecord, 60)
+	mgr.submitLoginMaintenance(token, checkedRecord.loginIdentity(), 60)
 	if pool.taskCount() != 1 {
 		t.Fatal("expected late maintenance to be queued")
 	}

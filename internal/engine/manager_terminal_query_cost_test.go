@@ -241,7 +241,7 @@ func BenchmarkScopedTerminalQueries(b *testing.B) {
 					AuthType: mgr.config.AuthType, LoginID: sess.LoginID, Device: device, DeviceID: "a",
 					Timeout: config.NoLimit, ActiveTimeout: config.NoLimit,
 				}, AccessID: fmt.Sprint(i)}
-				if err := mgr.storage.Set(ctx, mgr.getTokenKey(sess.TerminalInfos[i].Token), encodeTokenRecord(record), 0); err != nil {
+				if err := storeTestTokenRecord(ctx, mgr, sess.TerminalInfos[i].Token, record, 0); err != nil {
 					b.Fatal(err)
 				}
 			}

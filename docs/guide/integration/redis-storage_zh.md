@@ -164,7 +164,9 @@ AuthType  = auth:
 常见 key 示例：
 
 ```text
-dtoken:auth:v2:token:{token}                         -> Token 信息
+dtoken:auth:v2:token:{token}                         -> 轻量身份/状态映射
+dtoken:auth:v2:token-detail:{accessID}               -> 固定字段详情
+dtoken:auth:v2:token-extra:{accessID}                -> Extra
 dtoken:auth:v2:session:{loginID}                     -> Session 信息
 dtoken:auth:v2:renew:{token}                         -> 续期间隔标记
 dtoken:auth:v2:active:{token}                        -> 活跃超时标记

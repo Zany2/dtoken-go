@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
-	listener "github.com/Zany2/dtoken-go/event"
 )
 
 // SetSessionValue sets one session data value SetSessionValue 设置一个会话扩展数据
@@ -128,10 +127,7 @@ func (m *Manager) SetSessionValueByToken(ctx context.Context, tokenValue, key st
 		if errors.Is(err, derror.ErrActiveTimeout) && checkedInfo != nil {
 			unlock()
 			unlock = func() {}
-			if sess != nil && len(sess.TerminalInfos) == 0 {
-				m.triggerEvent(listener.EventDestroySession, checkedInfo.LoginID, "", "", "", nil)
-			}
-			m.triggerEvent(listener.EventActiveTimeout, checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, nil)
+			m.triggerActiveTimeoutEvents(checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
 		}
 		return err
 	}
@@ -200,10 +196,7 @@ func (m *Manager) DeleteSessionValueByToken(ctx context.Context, tokenValue, key
 		if errors.Is(err, derror.ErrActiveTimeout) && checkedInfo != nil {
 			unlock()
 			unlock = func() {}
-			if sess != nil && len(sess.TerminalInfos) == 0 {
-				m.triggerEvent(listener.EventDestroySession, checkedInfo.LoginID, "", "", "", nil)
-			}
-			m.triggerEvent(listener.EventActiveTimeout, checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, nil)
+			m.triggerActiveTimeoutEvents(checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
 		}
 		return err
 	}

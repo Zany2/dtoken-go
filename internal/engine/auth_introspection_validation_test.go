@@ -45,7 +45,7 @@ func TestManagerIntrospectionRejectsForeignAuthType(t *testing.T) {
 		t.Fatalf("getTokenInfo() error = %v", err)
 	}
 	tokenInfo.AuthType = "foreign-auth-type:"
-	if err = mgr.updateStoredValue(ctx, mgr.getTokenKey(token), encodeTokenRecord(tokenInfo)); err != nil {
+	if err = updateTestTokenRecord(ctx, mgr, token, tokenInfo); err != nil {
 		t.Fatalf("save mismatched token info error = %v", err)
 	}
 	if _, err := mgr.GetTokenInfo(ctx, token); !errors.Is(err, derror.ErrInvalidToken) {

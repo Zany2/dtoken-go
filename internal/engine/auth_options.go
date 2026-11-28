@@ -22,7 +22,7 @@ type LoginOptions struct {
 	// Timeout overrides token timeout when positive; otherwise the global timeout applies. Timeout 为正数时覆盖本次 Token 有效期，否则沿用全局配置。
 	Timeout time.Duration `json:"timeout"`
 
-	// ActiveTimeout overrides inactivity timeout; zero inherits config and negative values disable it. ActiveTimeout 覆盖活跃超时；零沿用配置，负数表示不限制。
+	// ActiveTimeout requires DynamicActiveTimeout for nonzero overrides; zero inherits config and negative values disable inactivity expiry. ActiveTimeout 非零覆盖要求开启 DynamicActiveTimeout；零继承配置，负数禁用不活跃过期。
 	ActiveTimeout time.Duration `json:"activeTimeout"`
 
 	// Token uses a pre-created token value Token 使用预生成的 token。

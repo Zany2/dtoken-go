@@ -13,7 +13,7 @@ import (
 	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
-const tokenRecordPrefix = "dtk:2:" // tokenRecordPrefix identifies the compact credential format. tokenRecordPrefix 标识紧凑凭据格式。
+const tokenRecordPrefix = "dtk:2:" // tokenRecordPrefix identifies the compact detail format. tokenRecordPrefix 标识紧凑详情格式。
 
 // encodeTokenRecord encodes fixed credential fields without serializing extension data. encodeTokenRecord 编码固定凭据字段，不序列化扩展数据。
 func encodeTokenRecord(record *tokenRecord) string {
@@ -104,29 +104,45 @@ func (m *Manager) loadTokenExtra(ctx context.Context, record *tokenRecord) error
 	return nil
 }
 
-// prepareTokenRecord saves supplied extensions before publishing a compact credential. prepareTokenRecord 发布紧凑凭据前保存调用方提供的扩展数据。
-func (m *Manager) prepareTokenRecord(ctx context.Context, record *tokenRecord, expiration time.Duration) error {
+// prepareTokenRecord saves extensions using optional pre-encoded bytes; an omitted argument invokes Codec. prepareTokenRecord 保存扩展数据，可传入预编码字节；省略参数时调用 Codec。
+func (m *Manager) prepareTokenRecord(ctx context.Context, record *tokenRecord, expiration time.Duration, encodedExtra ...[]byte) error {
 	// Login or offline migration assigns identity before any runtime write. 登录或离线迁移在运行时写入前分配身份标识。
-	if record == nil || record.AccessID == "" || record.AuthType != m.config.AuthType {
+	if record == nil || record.AccessID == "" || strings.Contains(record.AccessID, "\n") || record.LoginID == "" || record.AuthType != m.config.AuthType {
 		return derror.ErrInvalidToken
 	}
 
 	if record.Extra == nil {
 		return nil
 	}
-	if err := m.saveToStorage(ctx, m.getTokenExtraKey(record.AccessID), record.Extra, expiration); err != nil {
-		return err
+	var data []byte
+	if len(encodedExtra) > 0 {
+		data = encodedExtra[0]
+	} else {
+		var err error
+		data, err = m.serializer.Encode(record.Extra)
+		if err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
+		}
+	}
+	if err := m.storage.Set(ctx, m.getTokenExtraKey(record.AccessID), data, expiration); err != nil {
+		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 	record.HasExtra = true
 	return nil
 }
 
-// createTokenRecord publishes a fresh credential without overwriting an existing token. createTokenRecord 发布新凭据，不覆盖已存在的 Token。
-func (m *Manager) createTokenRecord(ctx context.Context, token string, record *tokenRecord, expiration time.Duration) (bool, error) {
-	if err := m.prepareTokenRecord(ctx, record, expiration); err != nil {
+// createTokenRecord publishes a fresh credential, optionally reusing pre-encoded extensions, without overwriting an existing token. createTokenRecord 发布新凭据，可复用预编码扩展，不覆盖已存在的 Token。
+func (m *Manager) createTokenRecord(ctx context.Context, token string, record *tokenRecord, expiration time.Duration, encodedExtra ...[]byte) (bool, error) {
+	if err := m.prepareTokenRecord(ctx, record, expiration, encodedExtra...); err != nil {
 		return false, err
 	}
-	data := encodeTokenRecord(record)
+	if err := m.storage.Set(ctx, m.getTokenDetailKey(record.AccessID), encodeTokenRecord(record), expiration); err != nil {
+		if record.HasExtra {
+			_ = m.storage.Delete(ctx, m.getTokenExtraKey(record.AccessID))
+		}
+		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+	}
+	data := encodeTokenMapping(record)
 	var saved bool
 	var err error
 	if storage, ok := m.storage.(adapter.AtomicStorage); ok {
@@ -136,6 +152,7 @@ func (m *Manager) createTokenRecord(ctx context.Context, token string, record *t
 		saved = err == nil
 	}
 	if !saved || err != nil {
+		err = errors.Join(err, m.storage.Delete(ctx, m.getTokenDetailKey(record.AccessID)))
 		if record.HasExtra {
 			err = errors.Join(err, m.storage.Delete(ctx, m.getTokenExtraKey(record.AccessID)))
 		}
@@ -152,7 +169,10 @@ func (m *Manager) saveTokenRecord(ctx context.Context, token string, record *tok
 	if err := m.prepareTokenRecord(ctx, record, expiration); err != nil {
 		return err
 	}
-	if err := m.storage.Set(ctx, m.getTokenKey(token), encodeTokenRecord(record), expiration); err != nil {
+	if err := m.storage.Set(ctx, m.getTokenDetailKey(record.AccessID), encodeTokenRecord(record), expiration); err != nil {
+		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+	}
+	if err := m.storage.Set(ctx, m.getTokenKey(token), encodeTokenMapping(record), expiration); err != nil {
 		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 	if record.Revoked || record.Extra != nil {
@@ -166,31 +186,23 @@ func (m *Manager) renewTokenExtra(ctx context.Context, record *tokenRecord, expi
 	if !record.HasExtra {
 		return nil
 	}
-	key := m.getTokenExtraKey(record.AccessID)
-	if expiration > 0 {
-		if err := m.storage.Expire(ctx, key, expiration); err != nil {
-			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
-		}
-		return nil
-	}
-
-	return m.persistStoredKey(ctx, key)
+	return m.setStoredLifetime(ctx, m.getTokenExtraKey(record.AccessID), expiration)
 }
 
-// deleteTokenRecords removes credentials and their lifecycle-bound extensions in one batch. deleteTokenRecords 批量删除凭据及绑定其生命周期的扩展数据。
+// deleteTokenRecords removes mappings, details and extensions without decoding details. deleteTokenRecords 无需解码详情即可批量删除映射、详情和扩展数据。
 func (m *Manager) deleteTokenRecords(ctx context.Context, tokens ...string) error {
 	if len(tokens) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, len(tokens)*2)
+	keys := make([]string, 0, len(tokens)*3)
 	for _, token := range tokens {
-		record, err := m.getTokenRecord(ctx, token)
+		mapping, err := m.getTokenMapping(ctx, token)
 		if err != nil && !isTokenInactiveError(err) && !errors.Is(err, derror.ErrTypeConvert) {
 			return err
 		}
 		keys = append(keys, m.getTokenKey(token))
-		if err == nil && record.HasExtra {
-			keys = append(keys, m.getTokenExtraKey(record.AccessID))
+		if err == nil {
+			keys = append(keys, m.getTokenDetailKey(mapping.accessID), m.getTokenExtraKey(mapping.accessID))
 		}
 	}
 	if err := m.storage.Delete(ctx, keys...); err != nil {

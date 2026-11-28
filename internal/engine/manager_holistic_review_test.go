@@ -158,7 +158,7 @@ func TestManagerMaintenanceDoesNotMergeOtherLifecycleActivity(t *testing.T) {
 	mgr.maintenanceMu.Unlock()
 	stale := *current
 	stale.AccessID = "previous-lifecycle"
-	mgr.submitLoginMaintenance(ctx, token, &stale, 60)
+	mgr.submitLoginMaintenance(token, stale.loginIdentity(), 60)
 	if activeAt, ok := mgr.getLoginMaintenanceActiveAt(token, state.generation); !ok || activeAt != state.activeAt {
 		t.Fatalf("old lifecycle changed queued activity: %d, %v", activeAt, ok)
 	}

@@ -46,17 +46,17 @@ func TestAuthUpgradeRestrictionLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if summary := plan.Summary(); summary.UpgradedRestrictions != 4 || summary.UpgradedTokens != 1 || summary.Records != 5 || summary.Permanent != 2 || summary.Expiring != 3 {
+			if summary := plan.Summary(); summary.UpgradedRestrictions != 4 || summary.UpgradedTokens != 1 || summary.Records != 7 || summary.Permanent != 4 || summary.Expiring != 3 {
 				t.Fatalf("summary = %+v", summary)
 			}
 			keys, err := store.Keys(ctx, "*")
 			if err != nil || len(keys) != 5 {
 				t.Fatal("preflight modified storage")
 			}
-			if result, err := plan.Apply(ctx); err != nil || result.Written != 5 {
+			if result, err := plan.Apply(ctx); err != nil || result.Written != 7 {
 				t.Fatalf("Apply = %+v, %v", result, err)
 			}
-			auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).BuildInstance()
+			auth, err := dtoken.NewBuilder().AuthType("user").KeyPrefix("new:").Storage(store).SetCodec(codec).AutoRenew(false).DynamicActiveTimeout(true).BuildInstance()
 			if err != nil {
 				t.Fatal(err)
 			}

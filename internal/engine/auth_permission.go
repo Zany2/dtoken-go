@@ -123,10 +123,12 @@ func (m *Manager) HasPermission(ctx context.Context, loginID string, permission 
 	hasPermission := m.hasPermissionInList(permissions, permission)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermission: permission,
-		listener.ExtraKeyResult:     hasPermission,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyPermission: permission,
+			listener.ExtraKeyResult:     hasPermission,
+		})
+	}
 
 	return hasPermission
 }
@@ -168,10 +170,12 @@ func (m *Manager) HasPermissionByToken(ctx context.Context, tokenValue string, p
 	hasPermission := m.hasPermissionInList(permissions, permission)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyPermission: permission,
-		listener.ExtraKeyResult:     hasPermission,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyPermission: permission,
+			listener.ExtraKeyResult:     hasPermission,
+		})
+	}
 
 	return hasPermission
 }
@@ -198,11 +202,13 @@ func (m *Manager) HasPermissionsAnd(ctx context.Context, loginID string, permiss
 	hasAll := m.hasAllPermissions(permList, permissions)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicAnd,
-		listener.ExtraKeyResult:      hasAll,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyPermissions: permissions,
+			listener.ExtraKeyLogic:       listener.LogicAnd,
+			listener.ExtraKeyResult:      hasAll,
+		})
+	}
 
 	return hasAll
 }
@@ -239,11 +245,13 @@ func (m *Manager) HasPermissionsAndByToken(ctx context.Context, tokenValue strin
 	hasAll := m.hasAllPermissions(permList, permissions)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicAnd,
-		listener.ExtraKeyResult:      hasAll,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyPermissions: permissions,
+			listener.ExtraKeyLogic:       listener.LogicAnd,
+			listener.ExtraKeyResult:      hasAll,
+		})
+	}
 
 	return hasAll
 }
@@ -270,11 +278,13 @@ func (m *Manager) HasPermissionsOr(ctx context.Context, loginID string, permissi
 	hasAny := m.hasAnyPermission(permList, permissions)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicOr,
-		listener.ExtraKeyResult:      hasAny,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyPermissions: permissions,
+			listener.ExtraKeyLogic:       listener.LogicOr,
+			listener.ExtraKeyResult:      hasAny,
+		})
+	}
 
 	return hasAny
 }
@@ -311,11 +321,13 @@ func (m *Manager) HasPermissionsOrByToken(ctx context.Context, tokenValue string
 	hasAny := m.hasAnyPermission(permList, permissions)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicOr,
-		listener.ExtraKeyResult:      hasAny,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyPermissions: permissions,
+			listener.ExtraKeyLogic:       listener.LogicOr,
+			listener.ExtraKeyResult:      hasAny,
+		})
+	}
 
 	return hasAny
 }
@@ -346,10 +358,12 @@ func (m *Manager) CheckPermission(ctx context.Context, loginID string, permissio
 	hasPermission := m.hasPermissionInList(permissions, permission)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermission: permission,
-		listener.ExtraKeyResult:     hasPermission,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
+			listener.ExtraKeyPermission: permission,
+			listener.ExtraKeyResult:     hasPermission,
+		})
+	}
 
 	if !hasPermission {
 		return fmt.Errorf("%w: %s", derror.ErrPermissionDenied, permission)
@@ -392,10 +406,12 @@ func (m *Manager) CheckPermissionByToken(ctx context.Context, tokenValue string,
 	hasPermission := m.hasPermissionInList(permissions, permission)
 
 	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-		listener.ExtraKeyPermission: permission,
-		listener.ExtraKeyResult:     hasPermission,
-	})
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
+			listener.ExtraKeyPermission: permission,
+			listener.ExtraKeyResult:     hasPermission,
+		})
+	}
 
 	if !hasPermission {
 		return fmt.Errorf("%w: %s", derror.ErrPermissionDenied, permission)
@@ -414,26 +430,7 @@ func (m *Manager) CheckPermissionAnd(ctx context.Context, loginID string, permis
 		return derror.ErrIDIsEmpty
 	}
 
-	// Load permissions 加载权限。
-	permList, err := m.loadPermissionsByLoginID(ctx, loginID)
-	if err != nil {
-		return err
-	}
-
-	// Calculate AND result 计算 AND 结果。
-	hasAll := m.hasAllPermissions(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicAnd,
-		listener.ExtraKeyResult:      hasAll,
-	})
-
-	if !hasAll {
-		return derror.ErrPermissionDenied
-	}
-	return nil
+	return m.checkPermissionList(ctx, AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}, nil, permissions, true)
 }
 
 // CheckPermissionAndByToken checks if a token user has all specified permissions. CheckPermissionAndByToken 根据 Token 校验用户是否拥有全部权限。
@@ -467,26 +464,7 @@ func (m *Manager) CheckPermissionOr(ctx context.Context, loginID string, permiss
 		return derror.ErrIDIsEmpty
 	}
 
-	// Load permissions 加载权限。
-	permList, err := m.loadPermissionsByLoginID(ctx, loginID)
-	if err != nil {
-		return err
-	}
-
-	// Calculate OR result 计算 OR 结果。
-	hasAny := m.hasAnyPermission(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-		listener.ExtraKeyPermissions: permissions,
-		listener.ExtraKeyLogic:       listener.LogicOr,
-		listener.ExtraKeyResult:      hasAny,
-	})
-
-	if !hasAny {
-		return derror.ErrPermissionDenied
-	}
-	return nil
+	return m.checkPermissionList(ctx, AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}, nil, permissions, false)
 }
 
 // CheckPermissionOrByToken checks if a token user has any specified permission. CheckPermissionOrByToken 根据 Token 校验用户是否拥有任一权限。

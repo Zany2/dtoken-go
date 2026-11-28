@@ -84,7 +84,7 @@ func TestCompactTokenValidationSkipsExtra(t *testing.T) {
 				t.Fatal(err)
 			}
 			value, ok := raw.(string)
-			if !ok || !strings.HasPrefix(value, tokenRecordPrefix) || len(value) > 256 || strings.Contains(value, "secret-payload") {
+			if !ok || !strings.HasPrefix(value, tokenMappingPrefix) || len(value) > 256 || strings.Contains(value, "secret-payload") {
 				t.Fatalf("primary value is not compact: %T", raw)
 			}
 			extraKey := mgr.getTokenExtraKey(record.AccessID)
@@ -104,7 +104,7 @@ func TestCompactTokenValidationSkipsExtra(t *testing.T) {
 			if id, err := mgr.GetLoginID(ctx, token); err != nil || id != "compact" {
 				t.Fatalf("GetLoginID = %q, %v", id, err)
 			}
-			if storage.getCount(mgr.getTokenKey(token)) != 3 || storage.getCount(extraKey) != 0 || storage.getCount(mgr.getSessionKey("compact")) != 0 || codec.tokens.Load() != 0 || codec.extras.Load() != 0 || codec.sessions.Load() != 0 {
+			if storage.getCount(mgr.getTokenKey(token)) != 3 || storage.getCount(extraKey) != 0 || storage.getCount(mgr.getTokenDetailKey(record.AccessID)) != 0 || storage.getCount(mgr.getSessionKey("compact")) != 0 || codec.tokens.Load() != 0 || codec.extras.Load() != 0 || codec.sessions.Load() != 0 {
 				t.Fatal("base checks loaded or decoded full objects")
 			}
 
@@ -180,6 +180,9 @@ func TestCompactTokenExtraFailureDoesNotBlockRevocation(t *testing.T) {
 				if action != "disable" && mgr.storage.Exists(ctx, key) {
 					t.Fatal("revocation left extension data")
 				}
+				if mgr.storage.Exists(ctx, mgr.getTokenDetailKey(record.AccessID)) != (action == "disable") {
+					t.Fatal("unexpected retained token details")
+				}
 			})
 		}
 	}
@@ -207,6 +210,9 @@ func TestCompactTokenExtraRenewal(t *testing.T) {
 			}
 			key := mgr.getTokenExtraKey(record.AccessID)
 			if err = mgr.storage.Expire(ctx, key, 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			if err = mgr.storage.Expire(ctx, mgr.getTokenDetailKey(record.AccessID), 10*time.Second); err != nil {
 				t.Fatal(err)
 			}
 			codec := &managerValidationCountingCodec{Codec: mgr.serializer}
@@ -242,6 +248,10 @@ func TestCompactTokenExtraRenewal(t *testing.T) {
 			} else if ttl < 50*time.Second || ttl > time.Minute {
 				t.Fatalf("extension TTL = %v", ttl)
 			}
+			detailTTL, err := mgr.storage.TTL(ctx, mgr.getTokenDetailKey(record.AccessID))
+			if err != nil || action == "unlimited" && detailTTL != adapter.TTLNoExpire || action != "unlimited" && (detailTTL < 50*time.Second || detailTTL > time.Minute) {
+				t.Fatalf("detail TTL = %v, %v", detailTTL, err)
+			}
 			info, err := mgr.GetTokenInfo(ctx, token)
 			if err != nil || !reflect.DeepEqual(info.Extra, extra) {
 				t.Fatalf("renewed detail = %+v, %v", info, err)
@@ -264,15 +274,28 @@ func TestCompactTokenCollisionCleansOnlyNewExtra(t *testing.T) {
 				t.Fatal(err)
 			}
 			candidate := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "new", Extra: map[string]any{"owner": "new"}}, AccessID: "candidate-lifecycle"}
-			if saved, err := mgr.createTokenRecord(ctx, token, &candidate, time.Minute); err != nil || saved {
-				t.Fatalf("collision = %v, %v", saved, err)
-			}
-			if mgr.storage.Exists(ctx, mgr.getTokenExtraKey(candidate.AccessID)) {
-				t.Fatal("collision leaked candidate extensions")
-			}
-			info, err := mgr.GetTokenInfo(ctx, token)
-			if err != nil || info.LoginID != "existing" || info.Extra["owner"] != "existing" {
-				t.Fatalf("collision changed existing credential: %+v, %v", info, err)
+			for _, prepared := range []bool{false, true} {
+				var encodedExtra [][]byte
+				if prepared {
+					encoded, err := mgr.serializer.Encode(candidate.Extra)
+					if err != nil {
+						t.Fatal(err)
+					}
+					encodedExtra = append(encodedExtra, encoded)
+				}
+				if saved, err := mgr.createTokenRecord(ctx, token, &candidate, time.Minute, encodedExtra...); err != nil || saved {
+					t.Fatalf("collision = %v, %v", saved, err)
+				}
+				if mgr.storage.Exists(ctx, mgr.getTokenExtraKey(candidate.AccessID)) {
+					t.Fatal("collision leaked candidate extensions")
+				}
+				if mgr.storage.Exists(ctx, mgr.getTokenDetailKey(candidate.AccessID)) {
+					t.Fatal("collision leaked candidate details")
+				}
+				info, err := mgr.GetTokenInfo(ctx, token)
+				if err != nil || info.LoginID != "existing" || info.Extra["owner"] != "existing" {
+					t.Fatalf("collision changed existing credential: %+v, %v", info, err)
+				}
 			}
 		})
 	}
