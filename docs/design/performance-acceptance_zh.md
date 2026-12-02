@@ -1,8 +1,10 @@
 # 非 SSO 性能重构验收
 
-本记录用于收敛[优化计划](performance-refactor-plan_zh.md)的 F 批验证，区分源码交付、行为回归和实际性能收益。SSO、SSO Redis 与全部 `examples/sso_*` 不在本次范围内。
+本记录保留 2026-11-26 性能重构阶段的验收结果、复现命令和发布边界，区分源码交付、行为回归和实际性能收益。SSO、SSO Redis 与全部 `examples/sso_*` 不在本次范围内。
 
-## 本轮状态
+后续结果见 [2026-11-29 非 SSO Memory 全模块验收](memory-test-acceptance-20261128_zh.md)和 [engine 逐方法审计](engine-method-audit-20261129_zh.md)。本文的覆盖率、性能样本及失败记录属于当时版本，不作为当前代码的最新测量；后续功能回归通过也不意味着旧性能数据已重新测量。当前架构与数据布局以[架构设计](architecture_zh.md)为准。
+
+## 历史阶段结果（2026-11-26）
 
 2026-11-26，用户授权执行非 SSO 的 vet、回归与核心 race 检查，随后另行授权 Memory 基准。工具链为 `go1.27.0 windows/amd64`，Memory 阶段显式清空 `DTOKEN_REDIS_URL` 和 `DTOKEN_MANAGER_TEST_STORAGE`。后续真实 Redis 适配器测试通过，引擎回归按用户要求中止，转回内存方法审核；未启动示例服务或执行部署迁移。Go 缓存使用临时目录，未修改全局 Go 配置。
 

@@ -291,13 +291,6 @@ defer auth.Close()
 - [Modular Design](modular.md)
 - [DToken API Documentation](../api/dtoken.md)
 
-## Verification for this change (2026-11-28)
+## Verification records
 
-The results below predate the activity-write optimization. That follow-up adds focused regression tests and has only been formatted and statically reviewed; its tests have not been executed. See [the implementation log](java-module-review-20261128_zh.md#14-后续实施记录) for its scope.
-
-- Root-module `go test -count=1 ./...` passes, covering configuration, Builder, engine, HTTP checks and migration. This is not a whole-workspace multi-module test run.
-- Dynamic policy, maintenance queue, pending activity, timeout rechecks and old-format conversion tests pass 20 repeated runs.
-- Coverage includes global/dynamic switches, inherited/positive/disabled overrides, missing/malformed policy records, refresh rotation, automatic/manual/forced renewal of policy TTL, rejection fallback, and activity retained when renewal is skipped.
-- Corrected an invalid renewal interval in earlier tests, outdated synchronous-cleanup/detail-read assertions, and a normal Logout path that failed to delete token details.
-- The `-race` attempt could not run: `CGO_ENABLED=0` and no available C compiler was found. No live Redis regression, benchmarks, production-data migration or SSO tests were executed.
-- Tests used an isolated temporary `GOCACHE` to avoid permission errors in the existing cache; global Go settings were not changed.
+Representative results for renewal, activity maintenance, pool rejection fallback and lifecycle isolation are consolidated in the [Memory module acceptance record (Chinese)](memory-test-acceptance-20261128_zh.md) and [engine method audit (Chinese)](engine-method-audit-20261129_zh.md). Both describe verification performed on 2026-11-29, not exhaustive concurrent schedules. Live Redis, race detection, deployment workloads and actual migration require separate acceptance.

@@ -1,5 +1,7 @@
 # Engine 逐方法测试审计
 
+> 归档说明（2026-12-02）：保留本报告、函数覆盖 CSV 和全部测试源码；`.gotestcache-engine-audit/` 的本地日志与原始 profile 已清理。下文文件名记录历史产物位置，当前无法直接读取这些原始结果；重新采集前须创建输出目录。此次文档清理没有重新执行测试或更新覆盖率。
+
 ## 目标与当前状态
 
 本轮是在已完成的非 SSO Memory 流程验收之外，进一步逐方法核对 engine 的测试与结果断言。完成标准是每个方法都有审计记录、关键行为有断言、未覆盖部分有具体解释，不要求机械地给每个私有方法单独写测试，也不把 100% 语句覆盖率等同于所有业务分支正确。
@@ -16,6 +18,7 @@
 使用 Windows、Go 本机工具链、Memory 模式，清除 Redis 连接环境变量，关闭依赖下载。执行：
 
 ```powershell
+New-Item -ItemType Directory -Force .gotestcache-engine-audit | Out-Null
 go test -count=1 -timeout=5m '-coverprofile=.gotestcache-engine-audit/baseline.out' ./internal/engine
 go test -count=1 -timeout=5m '-coverpkg=github.com/Zany2/dtoken-go/internal/engine' '-coverprofile=.gotestcache-engine-audit/root-baseline.out' ./...
 go tool cover '-func=.gotestcache-engine-audit/root-baseline.out'
