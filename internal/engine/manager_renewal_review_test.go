@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
+	derror "github.com/Zany2/dtoken-go/errors"
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
@@ -146,4 +148,103 @@ func (s *managerExpireBeforeRenewStorage) TTL(ctx context.Context, key string) (
 		err = s.Storage.Delete(ctx, s.tokenKey)
 	}
 	return value, err
+}
+
+// TestRenewalRecordReads verifies explicit renewal reads details once before dispatch and avoids unchanged value writes. TestRenewalRecordReads 验证显式续期在提交前只读取一次详情并避免重写未变值。
+func TestRenewalRecordReads(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"forced", "same timeout", "changed timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newTestManager(t, func(cfg *config.Config) { cfg.Timeout = 600 })
+			token, err := m.LoginWithOptions(ctx, LoginOptions{LoginID: "renew-reads", Extra: map[string]any{"key": "value"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := m.getTokenRecord(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			primary, detail := m.getTokenKey(token), m.getTokenDetailKey(record.AccessID)
+			extra, session := m.getTokenExtraKey(record.AccessID), m.getSessionKey(record.LoginID)
+			storage := newSharedLifetimeStorage(m.storage, session)
+			queue := &managerQueuedMaintenancePool{}
+			m.storage, m.pool = storage, queue
+			t.Cleanup(queue.runAll)
+
+			wantSeconds := int64(600)
+			if mode == "forced" {
+				err = m.LoginByToken(ctx, token)
+			} else {
+				if mode == "changed timeout" {
+					wantSeconds = 120
+				}
+				err = m.RenewTimeout(ctx, token, time.Duration(wantSeconds)*time.Second)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if storage.gets[detail] != 1 || storage.gets[session] != 1 || storage.gets[extra] != 0 {
+				t.Fatalf("foreground reads = %v", storage.gets)
+			}
+			if mode == "forced" {
+				if queue.taskCount() != 1 || storage.gets[primary] != 2 {
+					t.Fatalf("forced tasks=%d reads=%v", queue.taskCount(), storage.gets)
+				}
+				queue.runAll()
+			} else if storage.gets[primary] != 3 {
+				t.Fatalf("manual primary reads = %d", storage.gets[primary])
+			}
+			if storage.sets[primary] != 0 || storage.expires[primary] != 1 || storage.sets[extra] != 0 || storage.expires[extra] != 1 {
+				t.Fatalf("writes=%v expirations=%v", storage.sets, storage.expires)
+			}
+			if storage.sets[detail]+storage.expires[detail] != 1 || (storage.sets[detail] == 1) != (mode == "changed timeout") {
+				t.Fatalf("detail writes=%d expirations=%d", storage.sets[detail], storage.expires[detail])
+			}
+			info, err := m.GetTokenInfo(ctx, token)
+			if err != nil || info.Timeout != wantSeconds || info.Extra["key"] != "value" {
+				t.Fatalf("renewed metadata = %+v, %v", info, err)
+			}
+		})
+	}
+}
+
+// TestManualRenewalRechecksMapping protects the interval between Session validation and renewal. TestManualRenewalRechecksMapping 覆盖校验 Session 后至续期写入前的主记录变化。
+func TestManualRenewalRechecksMapping(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{"missing", "revoked", "replaced", "new lifecycle"} {
+		t.Run(state, func(t *testing.T) {
+			m := newTestManager(t, nil)
+			token, err := m.Login(ctx, "manual-recheck")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := m.getTokenRecord(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, primary := m.storage, m.getTokenKey(token)
+			storage := newSharedLifetimeStorage(base, m.getSessionKey(record.LoginID))
+			m.storage = storage
+			events := registerTerminalLifecycleEvents(m)
+			want := derror.ErrInvalidToken
+			storage.beforeSessionTTL = func() error {
+				switch state {
+				case "missing":
+					return base.Delete(ctx, primary)
+				case "revoked":
+					record.Revoked = true
+				case "replaced":
+					want = derror.ErrTokenReplaced
+					return base.Set(ctx, primary, string(TokenStateReplaced), time.Minute)
+				case "new lifecycle":
+					record.AccessID += "-next"
+				}
+				return base.Set(ctx, primary, encodeTokenMapping(record), time.Minute)
+			}
+			err = m.RenewTimeout(ctx, token, time.Minute)
+			if storage.beforeSessionTTL != nil || !errors.Is(err, want) || len(events()) != 0 || len(storage.sets) != 0 || len(storage.expires) != 0 {
+				t.Fatalf("renewal=%v events=%d writes=%v expirations=%v", err, len(events()), storage.sets, storage.expires)
+			}
+		})
+	}
 }

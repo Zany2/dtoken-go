@@ -9,6 +9,7 @@ import (
 	dtoken "github.com/Zany2/dtoken-go"
 	jsoncodec "github.com/Zany2/dtoken-go/codec/json"
 	adapter "github.com/Zany2/dtoken-go/contract"
+	derror "github.com/Zany2/dtoken-go/errors"
 	"github.com/Zany2/dtoken-go/nonce"
 	"github.com/Zany2/dtoken-go/storage/memory"
 )
@@ -94,6 +95,47 @@ func TestAuthUpgradeExcludesCurrentSourceSubtree(t *testing.T) {
 	}
 	if store.Exists(ctx, "new:user:v2:v2:custom:value") || !store.Exists(ctx, "old:user:v2:custom:value") {
 		t.Fatal("current source subtree moved or nested")
+	}
+}
+
+// TestRuntimeTokenUpgradeRejectsSameNamespace rejects equivalent prefixes before scanning. TestRuntimeTokenUpgradeRejectsSameNamespace 验证扫描前拒绝等价前缀。
+func TestRuntimeTokenUpgradeRejectsSameNamespace(t *testing.T) {
+	store := &plainStorage{keys: func(context.Context, string) ([]string, error) {
+		t.Fatal("scanned overlapping namespaces")
+		return nil, nil
+	}}
+	opts := Options{AuthType: "user", SourcePrefix: " old ", TargetPrefix: "old:"}
+	plan, err := PrepareRuntimeTokenUpgrade(context.Background(), store, opts, jsoncodec.NewJSONSerializer())
+	if !errors.Is(err, derror.ErrInvalidParam) || plan != nil {
+		t.Fatalf("plan=%v err=%v", plan, err)
+	}
+}
+
+// TestRuntimeTokenUpgradeKeepsDetailTTL preserves an independent detail deadline when filling in AuthType. TestRuntimeTokenUpgradeKeepsDetailTTL 验证补齐 AuthType 时保留详情独立的截止时间。
+func TestRuntimeTokenUpgradeKeepsDetailTTL(t *testing.T) {
+	ctx := context.Background()
+	store := memory.NewStorage()
+	const original = "dtk:2:0:7:account3:web0:4:life0:3600:0:1:0:"
+	put(t, store, "old:user:v2:token:a", "dtm:1:i:life\naccount", 0)
+	put(t, store, "old:user:v2:token-detail:life", original, time.Hour)
+	plan, err := PrepareRuntimeTokenUpgrade(ctx, store, copyOptions(), jsoncodec.NewJSONSerializer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Summary(); got.Records != 2 || got.UpgradedTokens != 1 || got.Expiring != 1 || got.Permanent != 1 {
+		t.Fatalf("summary = %+v", got)
+	}
+	if result, err := plan.Apply(ctx); err != nil || result.Written != 2 {
+		t.Fatalf("Apply = %+v, %v", result, err)
+	}
+	if ttl, err := store.TTL(ctx, "new:user:v2:token-detail:life"); err != nil || ttl <= 0 || ttl > time.Hour {
+		t.Fatalf("detail TTL = %v, %v", ttl, err)
+	}
+	if value, err := store.Get(ctx, "new:user:v2:token-detail:life"); err != nil || value != "dtk:2:5:user:7:account3:web0:4:life0:3600:0:1:0:" {
+		t.Fatalf("converted detail = %v, %v", value, err)
+	}
+	if value, err := store.Get(ctx, "old:user:v2:token-detail:life"); err != nil || value != original {
+		t.Fatalf("source detail = %v, %v", value, err)
 	}
 }
 

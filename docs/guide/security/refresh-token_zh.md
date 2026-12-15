@@ -23,15 +23,12 @@ if err != nil {
 	return err
 }
 
-fmt.Println(pair.AccessToken)
-fmt.Println(pair.RefreshToken)
-fmt.Println(pair.ExpiresIn)
-fmt.Println(pair.RefreshExpiresIn)
+fmt.Println(pair.ExpiresIn, pair.RefreshExpiresIn)
 ```
 
 `AccessToken` 用于访问受保护接口。`RefreshToken` 由客户端保存，只用于换取新的令牌对。
 
-登录回调先于刷新令牌签发执行。签发会在账号锁内重新检查原登录身份和有效会话。如果回调中登出并复用同值 access token 创建了其他登录，外层调用会失败，不会为替代登录绑定刷新令牌。失败清理也仅作用于原生命周期，不会撤销后续登录。
+登录回调结束后，签发流程在账号锁内校验访问凭据，并从 Session 中查找账号、Token、设备、创建时间和终端序号均匹配的记录。`TerminalExtra` 取自已保存的终端，回调修改调用方传入的映射不会改变轮换时继承的内容。绑定刷新令牌前再次核对 `AccessID` 和撤销状态。终端不匹配或登录批次已变化时签发失败，清理仅针对原登录。
 
 ## 使用选项登录
 
@@ -52,6 +49,8 @@ pair, err := auth.LoginWithRefreshTokenOptions(ctx, dt.RefreshTokenOptions{
 
 ## 刷新流程
 
+单次登录使用非零 `LoginOptions.ActiveTimeout` 时，须开启 `DynamicActiveTimeout(true)`。轮换保留原始覆盖值（包括单独禁用的 `-1`），新访问 Token 会重建活跃策略记录。如果读取到带覆盖值的刷新凭据而当前动态配置关闭，`RefreshToken` 在消费前返回 `ErrInvalidParam`，不丢失原刷新凭据。各实例应保持配置一致。
+
 ```go
 nextPair, err := auth.RefreshToken(ctx, pair.RefreshToken)
 if err != nil {
@@ -70,6 +69,8 @@ if err != nil {
 如果新令牌对签发失败，旧 refresh token 已被消费，但不会主动登出旧 access token。
 
 Refresh token 不依赖旧 access token 的 TTL。即使 access token 已自然过期，只要 refresh token 仍有效且当前封禁、登录策略允许，仍可刷新。原访问记录仍存在且已不活跃超时时，直接刷新与先鉴权都会使原凭据失效；超时事件在释放账号锁后触发。
+
+如果访问主记录是明确的下线标记，且反向索引仍指向本次刷新凭据，轮换会消费旧凭据并移除索引，返回 `ErrInvalidRefreshToken`，不签发新令牌对。标记本身不包含登录批次，反向索引不匹配时，后续登录的下线标记不会阻止旧的独立刷新凭据轮换。无法识别的访问主记录、同一登录批次缺失或损坏的详情会在消费前返回错误。
 
 轮换会分别保留登录时的 `Extra`（Token 扩展数据）和 `TerminalExtra`（终端扩展数据），即使旧 access token 和 Session 已过期也不受影响。终端数据作为可选字段保存在内部刷新记录中，现有公开类型和存储键不变。旧记录缺少该字段时仍可刷新，但不会携带终端扩展数据。
 
@@ -93,10 +94,12 @@ err := auth.RevokeRefreshToken(ctx, nextPair.RefreshToken)
 
 | 操作 | 普通 Storage | 支持 AtomicStorage | 刷新记录解码次数（普通 / 原子） |
 | --- | --- | --- | --- |
-| 轮换 | 2 GET + 1 Delete | 2 GET + 1 GetAndDelete | 2 / 3 |
-| 撤销 | 2 GET + 1 Delete | 1 GET + 1 GetAndDelete | 2 / 2 |
+| 轮换 | 2 GET + 1 Delete | 2 GET + 1 GetAndDelete | 1 / 1 |
+| 撤销 | 2 GET + 1 Delete | 1 GET + 1 GetAndDelete | 1 / 1 |
 
-第一次读取用于定位账号锁。轮换在锁内重新读取刷新记录，检查当前限制及原访问状态后再消费；其访问状态检查复用本次已读取的主记录，不再重复 GET。普通存储消费直接复用锁内刷新记录，省去第三次 GET 和解码。原子撤销直接核对 GetAndDelete 返回的记录，省去一次中间复读；原子消费结果的账号、访问令牌、生命周期标识和创建时间必须与预期一致，才能继续处理关联数据。
+首次读取时解码一次刷新记录，用于定位账号锁，并保留原始字节快照。轮换和普通存储撤销在锁内复读，直接比较完整内容。包括设备、有效期、活跃策略和扩展数据在内的任何字节发生变化，即使仅编码顺序不同，也会返回 `ErrInvalidRefreshToken`，不消费复读到的记录。
+
+原子撤销省去中间复读。原子消费直接比对 `GetAndDelete` 返回的字节与首次快照。如果此时发现不一致，旧键已经删除，框架停止后续处理，不签发新令牌对、不清理关联访问凭据。轮换返回 `ErrInvalidRefreshToken`，撤销沿用幂等返回。
 
 这些复用仅限单次操作，不缓存跨请求认证结果，也不跨越登录回调复用签发状态。普通存储依靠同一 Manager 的账号锁协调本地请求，不能保证跨 Manager 或跨进程的严格一次性消费；需要该保证时应实现 AtomicStorage。多个键的后续更新仍按顺序执行，不构成分布式事务。
 
@@ -105,6 +108,8 @@ err := auth.RevokeRefreshToken(ctx, nextPair.RefreshToken)
 ```go
 ttl, err := auth.GetRefreshTokenTTL(ctx, nextPair.RefreshToken)
 ```
+
+`GetRefreshTokenTTL` 只查询刷新凭据键的剩余时间。`-2` 表示键不存在，`-1` 表示永久有效，非负数为剩余整秒（不足一秒可返回 `0`）。能查到 TTL 不保证刷新一定成功。
 
 默认 refresh token 有效期是 `30` 天。可以设置全局有效期：
 
@@ -189,5 +194,3 @@ OAuth2 专属行为见 [OAuth2 指南](../security/oauth2_zh.md)。
 - [OAuth2 指南](../security/oauth2_zh.md)
 - [登录认证](../core/authentication_zh.md)
 - [高级能力](../security/advanced-features_zh.md)
-
-单次登录使用非零 `LoginOptions.ActiveTimeout` 时，须开启 `DynamicActiveTimeout(true)`。轮换保留原始覆盖值（包括单独禁用的 `-1`），新访问 Token 会重建活跃策略记录。如果读取到带覆盖值的刷新凭据而当前动态配置关闭，`RefreshToken` 在消费前返回 `ErrInvalidParam`，不丢失原刷新凭据。各实例应保持配置一致。

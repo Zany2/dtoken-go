@@ -9,6 +9,10 @@ import (
 
 // checkLogin validates only admission data and schedules optional lifecycle work. checkLogin 仅校验准入数据并调度可选生命周期工作。
 func (m *Manager) checkLogin(ctx context.Context, token string) (string, error) {
+	if m.IsClosed() {
+		return "", derror.ErrManagerNotFound
+	}
+
 	// Primary state alone decides validity when inactivity checks are disabled. 不启用不活跃检查时，仅主记录状态决定有效性。
 	mapping, err := m.getTokenMapping(ctx, token)
 	if err != nil {
@@ -46,5 +50,10 @@ func (m *Manager) checkLoginActivity(ctx context.Context, token string, identity
 		return 0, false, err
 	}
 	timeout := m.resolveActiveTimeoutFromSeconds(override)
-	return timeout, timeout > 0 && time.Now().Unix()-max(at, pendingAt) > timeout, nil
+	return timeout, loginActivityExpired(at, pendingAt, timeout), nil
+}
+
+// loginActivityExpired uses the same inactivity boundary at admission and deferred renewal. loginActivityExpired 为前台校验与延迟续期统一不活跃超时边界。
+func loginActivityExpired(storedAt, pendingAt, timeout int64) bool {
+	return timeout > 0 && time.Now().Unix()-max(storedAt, pendingAt) > timeout
 }

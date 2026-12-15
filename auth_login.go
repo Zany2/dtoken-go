@@ -14,21 +14,7 @@ func (a *Auth) Login(ctx context.Context, opts LoginOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return mgr.LoginWithOptions(ctx, manager.LoginOptions{
-		LoginID:               opts.LoginID,
-		Device:                opts.Device,
-		DeviceID:              opts.DeviceID,
-		Timeout:               opts.Timeout,
-		ActiveTimeout:         opts.ActiveTimeout,
-		Token:                 opts.Token,
-		Extra:                 opts.Extra,
-		TerminalExtra:         opts.TerminalExtra,
-		IsConcurrent:          opts.IsConcurrent,
-		IsShare:               opts.IsShare,
-		MaxLoginCount:         opts.MaxLoginCount,
-		ReplacedLoginExitMode: opts.ReplacedLoginExitMode,
-		OverflowLogoutMode:    opts.OverflowLogoutMode,
-	})
+	return mgr.LoginWithOptions(ctx, manager.LoginOptions(opts))
 }
 
 // LoginID logs in with only a subject id. LoginID 仅使用主体 ID 登录。
@@ -57,21 +43,7 @@ func (a *Auth) LoginWithRefreshTokenOptions(ctx context.Context, opts RefreshTok
 		return nil, err
 	}
 	return mgr.LoginWithRefreshTokenOptions(ctx, manager.RefreshTokenOptions{
-		LoginOptions: manager.LoginOptions{
-			LoginID:               opts.LoginID,
-			Device:                opts.Device,
-			DeviceID:              opts.DeviceID,
-			Timeout:               opts.Timeout,
-			ActiveTimeout:         opts.ActiveTimeout,
-			Token:                 opts.Token,
-			Extra:                 opts.Extra,
-			TerminalExtra:         opts.TerminalExtra,
-			IsConcurrent:          opts.IsConcurrent,
-			IsShare:               opts.IsShare,
-			MaxLoginCount:         opts.MaxLoginCount,
-			ReplacedLoginExitMode: opts.ReplacedLoginExitMode,
-			OverflowLogoutMode:    opts.OverflowLogoutMode,
-		},
+		LoginOptions:   manager.LoginOptions(opts.LoginOptions),
 		RefreshTimeout: opts.RefreshTimeout,
 	})
 }
@@ -159,12 +131,17 @@ func (a *Auth) LogoutByLoginID(ctx context.Context, loginID string) error {
 
 // Logout logs out by typed terminal options. Logout 根据类型化终端选项登出。
 func (a *Auth) Logout(ctx context.Context, opts LogoutOptions) error {
+	return a.terminate(ctx, opts, manager.TerminateActionLogout)
+}
+
+// terminate forwards the same target fields for every terminal action. terminate 统一转发三种下线操作的目标字段。
+func (a *Auth) terminate(ctx context.Context, opts LogoutOptions, action manager.TerminateAction) error {
 	mgr, err := a.requireManager()
 	if err != nil {
 		return err
 	}
 	return mgr.Terminate(ctx, manager.TerminateOptions{
-		Action:   manager.TerminateActionLogout,
+		Action:   action,
 		LoginID:  opts.LoginID,
 		Token:    opts.Token,
 		Device:   opts.Device,
@@ -210,17 +187,7 @@ func (a *Auth) KickoutByLoginID(ctx context.Context, loginID string) error {
 
 // Kickout kicks out by typed terminal options. Kickout 根据类型化终端选项踢人下线。
 func (a *Auth) Kickout(ctx context.Context, opts LogoutOptions) error {
-	mgr, err := a.requireManager()
-	if err != nil {
-		return err
-	}
-	return mgr.Terminate(ctx, manager.TerminateOptions{
-		Action:   manager.TerminateActionKickout,
-		LoginID:  opts.LoginID,
-		Token:    opts.Token,
-		Device:   opts.Device,
-		DeviceID: opts.DeviceID,
-	})
+	return a.terminate(ctx, opts, manager.TerminateActionKickout)
 }
 
 // ReplaceByToken replaces a terminal by token. ReplaceByToken 根据 Token 顶人下线。
@@ -261,17 +228,7 @@ func (a *Auth) ReplaceByLoginID(ctx context.Context, loginID string) error {
 
 // Replace replaces login state by typed terminal options. Replace 根据类型化终端选项顶人下线。
 func (a *Auth) Replace(ctx context.Context, opts LogoutOptions) error {
-	mgr, err := a.requireManager()
-	if err != nil {
-		return err
-	}
-	return mgr.Terminate(ctx, manager.TerminateOptions{
-		Action:   manager.TerminateActionReplace,
-		LoginID:  opts.LoginID,
-		Token:    opts.Token,
-		Device:   opts.Device,
-		DeviceID: opts.DeviceID,
-	})
+	return a.terminate(ctx, opts, manager.TerminateActionReplace)
 }
 
 // IsLogin checks login status by token. IsLogin 根据 Token 检查登录状态。

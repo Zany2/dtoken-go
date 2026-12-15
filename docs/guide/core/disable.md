@@ -20,7 +20,9 @@ DToken-Go supports account, service, service-level, device-type, and concrete-de
 
 `Disable` destroys the current account session, synchronously retires the terminal credentials listed in it, and removes their linked refresh tokens. Base checks return `ErrInvalidToken` for those credentials; explicit restriction checks return an account-disabled error during the ban. They remain invalid after untie or ban expiry, requiring a new login. `Untie` only removes the ban; it does not restore the destroyed session.
 
-Credential cleanup reads each nonempty token's primary key once, distinguishing missing values, retirement markers and credential ownership directly. Existing values whose ownership cannot be verified are not treated as missing keys. Valid credentials retain their details and remaining TTL while being marked revoked, without loading Extra. When an access credential has expired, refresh ownership is still checked before revocation; those refresh reads are additional costs. The Session is deleted only after cleanup succeeds; failures return an error and retain the index for retry.
+Cleanup reads each nonempty token's primary record once. It verifies account and terminal ownership, skips unverified records, and never loads Extra. When the access credential has expired, cleanup still verifies the refresh binding before revoking the refresh token.
+
+For a live credential, the manager revokes the primary record used by login checks before updating its details. Storage with `UpdateStorage` preserves each key's expiration directly. Other backends read each remaining TTL before writing. The manager deletes an existing Session only after cleanup succeeds. These writes are separate operations. If cleanup fails after the ban was recorded, retry `Disable` before lifting the ban. The retry verifies ownership, finishes any missing revocation writes, and resumes cleanup. Calling it again also resets the ban duration and reason.
 
 A duration of `0` means permanent disable; negative durations are invalid. Setting a ban again replaces the duration and reason at its canonical key. Runtime reads, writes, and unties never probe or delete legacy keys. Use [PrepareAuthUpgrade](../../design/namespace-copy.md) to convert old restrictions before cutover. A canonical marker that cannot be decoded, lacks loginId/kind, or belongs to another identity cannot be overwritten.
 
@@ -46,18 +48,21 @@ err = dt.Untie(ctx, "10001")
 | --- | --- |
 | `-2` | Not disabled |
 | `-1` | Permanently disabled |
+| `0` | Less than one second remains or storage reports zero remaining time |
 | `> 0` | Remaining seconds |
 
 ## Service Disable
 
 Service disable is useful when only one business capability should be restricted instead of the entire account.
 
+`CheckDisableService` trims and deduplicates service names in order. It stops at the first restriction (`ErrServiceDisabled`), blank name (`ErrInvalidParam`), or read error. With an available Manager and a nonempty account ID, passing no services returns `nil` without checking account restrictions. Expand a slice with `services...`.
+
 ```go
 err := dt.DisableService(ctx, dt.ServiceDisableOptions{LoginID: "10001", Service: "comment", Duration: 30*time.Minute})
 err = dt.DisableServiceWithReason(ctx, "10001", "comment", 30*time.Minute, "spam")
 
 disabled := dt.IsDisableService(ctx, "10001", "comment")
-err = dt.CheckDisableService(ctx, "10001", []string{"comment", "post"})
+err = dt.CheckDisableService(ctx, "10001", "comment", "post")
 
 info, err := dt.GetDisableServiceInfo(ctx, "10001", "comment")
 ttl, err := dt.GetDisableServiceTTL(ctx, "10001", "comment")
@@ -66,6 +71,8 @@ err = dt.UntieService(ctx, "10001", "comment")
 ```
 
 ## Service-Level Disable
+
+Levels must be nonnegative integers. If a matching marker has a negative timestamp, a negative service level, or a nonzero level outside a service restriction, `CheckDisable*`, detail and TTL queries, replacements, and untie operations return `ErrInvalidParam`. Use checks that return errors to distinguish a failed read from an unrestricted account.
 
 Service-level disable stores an integer level. A check is considered disabled when the stored level is greater than or equal to the target level.
 

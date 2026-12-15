@@ -2,6 +2,7 @@
 package dtoken
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
+	derror "github.com/Zany2/dtoken-go/errors"
 	corebuilder "github.com/Zany2/dtoken-go/internal/builder"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
 )
@@ -69,6 +71,109 @@ func TestBuilderCloneCopiesMutableState(t *testing.T) {
 	}
 	if original.GetLoggerConfig().Prefix == "clone" || original.GetRenewPoolConfig().MaxSize == clone.GetRenewPoolConfig().MaxSize {
 		t.Fatal("clone mutated the original component configuration")
+	}
+}
+
+// TestBuilderStrategySnapshotSurvivesReuse checks options and cloned builders retain the original hooks. TestBuilderStrategySnapshotSurvivesReuse 检查复用选项和克隆构建器时保留原始策略。
+func TestBuilderStrategySnapshotSurvivesReuse(t *testing.T) {
+	source := &Strategy{RoleMatcher: strings.EqualFold}
+	option := WithStrategy(source)
+	b := NewBuilder().IsPrintBanner(false).IsLog(false).AutoRenew(false).UseManagerOption(option)
+	clone := b.Clone()
+	source.RoleMatcher = func(string, string) bool { return false }
+	source.PermissionMatcher = func(string, string) bool { return false }
+
+	for _, builder := range []*Builder{b, clone, b} {
+		auth, err := builder.BuildInstance()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(auth.Close)
+		strategy := auth.Manager().GetStrategy()
+		if !strategy.RoleMatcher("Member", "member") || !strategy.PermissionMatcher("item:*", "item:read") || strategy.CreateSession == nil {
+			t.Fatal("option retained the caller's mutable strategy")
+		}
+	}
+	if source.CreateSession != nil {
+		t.Fatal("default hooks were written into the caller's strategy")
+	}
+}
+
+// TestBuilderOptionsSeeFinalNamespace verifies hooks use the same storage keys as the returned Manager. TestBuilderOptionsSeeFinalNamespace 验证构建钩子和最终引擎使用相同的存储键。
+func TestBuilderOptionsSeeFinalNamespace(t *testing.T) {
+	ctx := context.Background()
+	var token string
+	auth, err := NewBuilder().AuthType("staff").KeyPrefix("hooks").IsPrintBanner(false).IsLog(false).AutoRenew(false).
+		UseManagerOption(func(m *Manager) {
+			var loginErr error
+			token, loginErr = m.Login(ctx, "account")
+			if loginErr != nil {
+				t.Fatal(loginErr)
+			}
+		}).BuildInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(auth.Close)
+	if !auth.Storage().Exists(ctx, "hooks:staff:v2:token:"+token) || !auth.Manager().IsLogin(ctx, token) {
+		t.Fatal("option wrote outside the configured namespace")
+	}
+}
+
+// TestBuilderRejectsClosedCandidate checks both construction paths reject a manager closed by an option. TestBuilderRejectsClosedCandidate 检查两种构建入口均拒绝选项已关闭的候选引擎。
+func TestBuilderRejectsClosedCandidate(t *testing.T) {
+	const namespace = "closed-during-assembly"
+	for _, build := range []func(*Builder) (*Auth, error){(*Builder).BuildInstance, (*Builder).Build} {
+		storage := &builderClosableStorage{}
+		b := NewBuilder().AuthType(namespace).IsPrintBanner(false).IsLog(false).AutoRenew(false).
+			SetStorageFactory(func(*config.Config) (adapter.Storage, error) { return storage, nil }).
+			UseManagerOption(func(m *Manager) { m.CloseManager() }).
+			UseManagerOption(func(*Manager) { t.Error("option received a closed manager") })
+		auth, err := build(b)
+		if auth != nil || !errors.Is(err, derror.ErrManagerNotFound) || storage.closeCalls != 1 {
+			t.Fatalf("auth=%v err=%v storage closes=%d", auth, err, storage.closeCalls)
+		}
+		if _, err = GetManager(namespace); !errors.Is(err, derror.ErrManagerNotFound) {
+			t.Fatalf("closed candidate registered: %v", err)
+		}
+	}
+}
+
+// TestBuilderInterruptedAssembly checks that only factory products are released when callbacks interrupt a build. TestBuilderInterruptedAssembly 验证回调中断构建时只释放工厂产物。
+func TestBuilderInterruptedAssembly(t *testing.T) {
+	for _, stage := range []string{"factory", "option"} {
+		t.Run(stage, func(t *testing.T) {
+			storage, logger, pool := &builderClosableStorage{}, &builderClosableLogger{}, &testPool{}
+			var candidate *Manager
+			b := NewBuilder().IsPrintBanner(false).IsLog(true).AutoRenew(true).
+				SetStorageFactory(func(*config.Config) (adapter.Storage, error) { return storage, nil }).
+				SetLog(logger).
+				SetPoolFactory(func(*config.Config) (adapter.Pool, error) {
+					if stage == "factory" {
+						panic("factory")
+					}
+					return pool, nil
+				}).
+				UseManagerOption(func(m *Manager) {
+					candidate = m
+					m.StartRenewPoolStatusLogger(time.Hour)
+					panic("option")
+				})
+			func() {
+				defer func() {
+					if got := recover(); got != stage {
+						t.Fatalf("unexpected interruption: %v", got)
+					}
+				}()
+				_, _ = b.BuildInstance()
+			}()
+			if storage.closeCalls != 1 || logger.flushCalls != 0 || logger.closeCalls != 0 || pool.stopped != (stage == "option") {
+				t.Fatalf("storage closes=%d logger flush/close=%d/%d pool stopped=%v", storage.closeCalls, logger.flushCalls, logger.closeCalls, pool.stopped)
+			}
+			if stage == "option" && (candidate == nil || !candidate.IsClosed() || candidate.GetPool() != nil) {
+				t.Fatal("interrupted option left the candidate running")
+			}
+		})
 	}
 }
 
@@ -327,6 +432,35 @@ func TestBuildClosesFactoryResourcesOnPoolFailure(t *testing.T) {
 	}
 	if logger.flushCalls != 1 || logger.closeCalls != 1 {
 		t.Fatalf("factory logger lifecycle = flush %d close %d, want 1 1", logger.flushCalls, logger.closeCalls)
+	}
+}
+
+// TestBuilderCleansPartialFactoryResults checks returned resources are released even alongside errors. TestBuilderCleansPartialFactoryResults 检查工厂同时返回组件和错误时仍释放已创建资源。
+func TestBuilderCleansPartialFactoryResults(t *testing.T) {
+	for _, stage := range []string{"storage", "logger", "pool"} {
+		t.Run(stage, func(t *testing.T) {
+			storage, logger, pool := &builderClosableStorage{}, &builderClosableLogger{}, &testPool{}
+			failure := errors.New("partial factory result")
+			failAt := func(name string) error {
+				if stage == name {
+					return failure
+				}
+				return nil
+			}
+			auth, err := NewBuilder().IsPrintBanner(false).IsLog(true).AutoRenew(true).
+				SetStorageFactory(func(*config.Config) (adapter.Storage, error) { return storage, failAt("storage") }).
+				SetLogFactory(func(*config.Config) (adapter.Log, error) { return logger, failAt("logger") }).
+				SetPoolFactory(func(*config.Config) (adapter.Pool, error) { return pool, failAt("pool") }).
+				BuildInstance()
+			wantLog := 1
+			if stage == "storage" {
+				wantLog = 0
+			}
+			if auth != nil || !errors.Is(err, failure) || storage.closeCalls != 1 || logger.flushCalls != wantLog ||
+				logger.closeCalls != wantLog || pool.stopped != (stage == "pool") {
+				t.Fatalf("auth=%v err=%v closes=%d/%d/%d pool stopped=%v", auth, err, storage.closeCalls, logger.flushCalls, logger.closeCalls, pool.stopped)
+			}
+		})
 	}
 }
 

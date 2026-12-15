@@ -112,7 +112,7 @@ func (c *TerminalContext) Terminate(ctx context.Context, opts manager.TerminateO
 		}
 		opts.LoginID = loginID
 	}
-	return c.d.manager.Terminate(ctx, opts)
+	return c.d.boundManager().Terminate(ctx, opts)
 }
 
 // GetTokenValueList gets current account token list GetTokenValueList 获取当前账号 Token 列表
@@ -198,12 +198,12 @@ func (c *TerminalContext) GetLatestTokenValue(ctx context.Context, device ...str
 
 // SearchTokenValue searches token values SearchTokenValue 搜索 Token。
 func (c *TerminalContext) SearchTokenValue(ctx context.Context, keyword string, start, size int) ([]string, error) {
-	return c.d.manager.SearchTokenValue(ctx, keyword, start, size)
+	return c.d.boundManager().SearchTokenValue(ctx, keyword, start, size)
 }
 
 // SearchSessionId searches session ids SearchSessionId 搜索 Session ID
 func (c *TerminalContext) SearchSessionId(ctx context.Context, keyword string, start, size int) ([]string, error) {
-	return c.d.manager.SearchSessionId(ctx, keyword, start, size)
+	return c.d.boundManager().SearchSessionId(ctx, keyword, start, size)
 }
 
 // ForEachTerminal visits current account terminals ForEachTerminal 遍历当前账号终端

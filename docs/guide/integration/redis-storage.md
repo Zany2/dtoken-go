@@ -134,6 +134,7 @@ auth, err := dt.NewBuilder().
     Storage(storage).
     TokenName("dtoken").
     Timeout(2 * 60 * 60).
+    RenewMaxRefresh(3600).
     ActiveTimeout(30 * 60).
     AutoRenew(true).
     Build()
@@ -169,12 +170,27 @@ dtoken:auth:v2:token-detail:{accessID}               -> fixed-field details
 dtoken:auth:v2:token-extra:{accessID}                -> Extra
 dtoken:auth:v2:session:{loginID}                     -> session info
 dtoken:auth:v2:renew:{token}                         -> renew interval marker
-dtoken:auth:v2:active:{token}                        -> active-timeout marker
+dtoken:auth:v2:active:{token}                        -> last activity time and per-login policy
+dtoken:auth:v2:refresh:{refreshToken}                -> refresh credential
+dtoken:auth:v2:refresh:token:{token}                 -> access-to-refresh link
 dtoken:auth:v2:disable:{loginID}                     -> account disable info
 dtoken:auth:v2:disable:service:{loginID}:{service}   -> service disable info
 dtoken:auth:v2:disable:device:{loginID}:{device}     -> device disable info
+dtoken:auth:v2:disable:device:id:{loginID}:{device}:{deviceID} -> individual device restriction
 dtoken:auth:v2:oauth2:client:{clientID}              -> OAuth2 client
 ```
+
+Keys are created as needed. `token-detail` and `token-extra` use the login generation `accessID`. Only a non-nil `Extra` creates an extension record. Restriction keys escape backslashes and colons in account, service and device fields. The format is internal. Review [offline migration](../../design/namespace-copy.md) before upgrading.
+
+| Keys | Lifetime and cleanup |
+| --- | --- |
+| `token`, `token-detail`, `token-extra` | Issuance and renewal use the same access lifetime. A kickout or replacement can leave a retirement marker, so key existence alone cannot establish login |
+| `active` | Created for global inactivity checks or dynamic policies. Its TTL follows the access credential. The timestamp and effective policy determine inactivity |
+| `renew` | Throttles renewal only with `RenewInterval > 0`. If the interval reaches or exceeds the current finite lifetime, the marker lasts half that lifetime |
+| `session` | Shared by the account's terminals. Login and renewal preserve longer or persistent TTLs. Expiry of one token does not immediately prune its terminal entry |
+| `refresh`, `refresh:token` | The credential and reverse index use the refresh lifetime. Rotation can still be attempted after natural access expiry. Access renewal does not extend refresh lifetime |
+
+These rules describe successful operations. Multi-key writes are sequential and have no transactional guarantee. See [renewal](../../design/auto-renew.md), [terminal pruning](../core/session-terminal.md) and [rotation](../security/refresh-token.md).
 
 ### Multiple Auth Systems
 
@@ -204,7 +220,7 @@ During cleanup, it deletes only keys under the current prefix:
 dt-gcf-<this fixture's 32 hexadecimal characters>:*
 ```
 
-It does not clear the whole Redis DB.
+This cleanup scope applies to the Gin flow tests. **The `storage/redis` contract suite calls `Clear`, which runs `FLUSHDB` on the selected database.** Run it only on a dedicated disposable database. See [validation scope](validation.md).
 
 ## Current Storage Capabilities
 
@@ -218,6 +234,8 @@ The Redis adapter currently implements:
 - `Exists`
 - `Keys`
 - `Expire`
+- `Update`
+- `Persist`
 - `TTL`
 - `Clear`
 - `Ping`
@@ -244,13 +262,18 @@ That means:
 2. Redis Cluster and Sentinel are not exposed through a ready-made adapter entry in this package
 3. if you need another client shape, you should add your own `adapter.Storage` implementation
 
-### Missing Keys Are Not Treated As Errors
+### Missing keys and expiration
 
-Current behavior:
+| Operation | Behavior |
+| --- | --- |
+| `Get`, `GetAndDelete` | Return `nil, nil` for missing keys |
+| `TTL` | Returns a `time.Duration`. Missing keys yield `contract.TTLNotFound` and persistent keys yield `contract.TTLNoExpire` |
+| `Set`, `SetIfAbsent` | A nonpositive lifetime makes a new write persistent |
+| `Expire` | A nonpositive lifetime deletes the key immediately. Missing keys return `ErrKeyNotFound` |
+| `Update` | Uses `SET XX KEEPTTL` to replace an existing value while keeping its deadline. Missing keys return `ErrKeyNotFound` |
+| `Persist` | Removes expiration. Already persistent keys succeed and missing keys return `ErrKeyNotFound` |
 
-- `Get()` returns `nil, nil` when the key is missing
-- `GetAndDelete()` also returns `nil, nil` when the key is missing
-- `Expire()` returns `ErrKeyNotFound` when the key does not exist
+Single-key atomic operations do not combine writes to tokens, details and Sessions into a transaction. Verify concurrent access across instances with the intended storage backend.
 
 ## Quick Health Check
 

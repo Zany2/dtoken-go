@@ -10,6 +10,8 @@
 
 同名 AuthType 重复 Build 返回 ErrManagerAlreadyRegistered。BuildInstance 创建不注册的实例，也允许同名独立实例。下文配置片段是各自独立的方案。
 
+`Builder.Config(cfg)` 用传入配置的副本整体替换核心配置。先调用 `Config`，再用 `Timeout` 等方法覆盖单项。`Config(nil)` 恢复默认核心配置。`Builder.GetConfig()` 返回可修改的构建配置，已构建实例的 `auth.Config()` 和 `Manager.GetConfig()` 返回快照。组件实例与工厂的选择顺序见[组件生态](../integration/component-ecosystem_zh.md)。
+
 ## 基本示例
 
 ```go
@@ -61,7 +63,7 @@ defer auth.Close()
 | `Timeout` | `int64`（秒） | `2592000` | Token 绝对过期时间 |
 | `RefreshTokenTimeout` | `int64`（秒） | `2592000` | Refresh Token 绝对过期时间 |
 | `AutoRenew` | `bool` | `true` | 是否在登录态校验时自动续期 |
-| `RenewMaxRefresh` | `int64`（秒） | `Timeout / 2` | 自动续期触发阈值；剩余 TTL 小于等于该值时才考虑续期 |
+| `RenewMaxRefresh` | `int64`（秒） | `1296000` | 自动续期触发阈值；剩余 TTL 小于等于该值时才考虑续期 |
 | `RenewInterval` | `int64`（秒） | `-1` | 同一 Token 最小续期间隔；`-1` 表示不启用节流 |
 | `ActiveTimeout` | `int64`（秒） | `-1` | 全局最大不活跃时长；`-1` 表示全局不限制，动态策略仍可启用检查 |
 | `DynamicActiveTimeout` | `bool` | `false` | 允许登录时覆盖活跃超时；关闭时非零覆盖返回 `ErrInvalidParam` |
@@ -117,7 +119,7 @@ dtoken:admin:v2:session:10001
 
 封禁记录包含内部 `loginId`、`kind`（`account`、`service`、`device`）字段，公开返回结构不变。账号封禁的 `loginID` 同样转义。运行时只访问规范键，并要求这两个字段齐全。缺少 loginId 或 kind 时，返回错误的接口报告 ErrInvalidParam；即使键后缀未变，旧记录也须离线转换。含反斜杠且缺少归属的旧标记无法可靠区分原始和转义账号，须依据可信资料补齐归属后迁移；不能仅凭旧键猜测账号。布尔查询仍沿用出错返回 `false` 的约定，需要错误信息时使用对应的 `Check` 或 `Get` 方法。
 
-`AuthType`、`KeyPrefix`、`TokenName` 不能包含空白字符，并且长度不能超过 `64` 个字符。
+`AuthType` 和 `KeyPrefix` 会先去除首尾空白，缺少末尾 `:` 时自动补齐。规范化后必须含有非 `:` 字符，不能包含空白。`TokenName` 不会自动去除空白，必须非空且不含空白。三者各自最多 `64` 个 Unicode 码点，命名空间末尾的 `:` 也计入长度。
 
 启用 `IsReadHeader` 或 `IsReadCookie` 时，`TokenName` 还必须符合 HTTP token 语法：ASCII 字母、数字，以及 `!#$%&'*+-.^_`、反引号、`|`、`~` 这些标点。仅启用 Query/Body 来源时，仍支持 Unicode 名称。
 
@@ -144,6 +146,8 @@ dtoken:admin:v2:session:10001
 - `RenewInterval`：不启用续期节流。
 - `ActiveTimeout`：全局不限制不活跃时间；开启动态配置后仍可使用单 Token 策略。
 
+`RenewMaxRefresh` 的初始值是默认 30 天有效期的一半（15 天）。`Timeout` 和 `TimeoutDuration` 不会重新计算这个值。启用自动续期时，若将有效期缩短到两小时，可同时设置 `RenewMaxRefresh(3600)`。保留默认阈值会导致构建失败。
+
 自动续期有额外约束：
 
 - `AutoRenew(true)` 时，`Timeout` 不能为 `-1`。
@@ -151,11 +155,12 @@ dtoken:admin:v2:session:10001
 - `RenewInterval` 必须小于 `Timeout`。
 - 如果启用了 `ActiveTimeout`，`RenewInterval` 也必须小于 `ActiveTimeout`。
 
-Token 和 Refresh Token 有效期也可以使用 `time.Duration` 配置，正数时长会向上取整到整秒：
+`TimeoutDuration` 和 `RefreshTokenTimeoutDuration` 只接受正时长，不足一秒的部分向上取整。永久有效请使用 `Timeout(-1).AutoRenew(false)` 或 `RefreshTokenTimeout(-1)`。
 
 ```go
 dt.NewBuilder().
     TimeoutDuration(2 * time.Hour).
+    RenewMaxRefresh(3600).
     RefreshTokenTimeoutDuration(30 * 24 * time.Hour)
 ```
 
@@ -218,6 +223,22 @@ Cookie 默认属性如下：
 | `HttpOnly` | `bool` | `true` | JavaScript 不可读取 Cookie |
 | `SameSite` | `config.SameSiteMode` | `Lax` | SameSite 策略 |
 | `MaxAge` | `int64`（秒） | `0` | 会话 Cookie，不设置显式最大存活时间 |
+
+## 内置日志和协程池
+
+`GetLoggerConfig()` 和 `GetRenewPoolConfig()` 返回 Builder 内部可修改的配置。请在构建前调整。传入 `LoggerConfig(nil)` 或 `RenewPoolConfig(nil)` 会恢复相应默认配置，已构建的实例不受影响。
+
+启用 `IsLog(true)` 后，内置日志默认使用 Info 级别，同时输出到文件和控制台。`LoggerLevel` 和 `LoggerTimeFormat` 设置级别与时间格式。`LoggerStdout(false)` 关闭控制台输出，`LoggerStdoutOnly(true)` 仅输出到控制台。文件大小与备份策略见[组件生态](../integration/component-ecosystem_zh.md)。
+
+| Builder 方法 | 默认值 | 约束 |
+| --- | --- | --- |
+| `RenewPoolMinSize`、`RenewPoolMaxSize` | 20、200 | 初始容量为最小值，要求 `0 < MinSize <= MaxSize <= 2147483647` |
+| `RenewPoolScaleDownRate`、`RenewPoolScaleUpRate` | 0.3、0.8 | 缩容和扩容阈值满足 `0 <= Down < Up <= 1` |
+| `RenewPoolCheckInterval`、`RenewPoolExpiry` | 30 秒、1 分钟 | 检查间隔和空闲回收时间均为正的 `time.Duration` |
+| `RenewPoolPreAlloc`、`RenewPoolNonBlocking` | `false`、`true` | 内置池动态扩缩容和非阻塞提交要求保持这两个值 |
+| `RenewPoolPrintStatusInterval` | 0 | 负值构建失败。正值且启用日志时定期输出池状态，也适用于自定义池 |
+
+未直接注入池时，Builder 仅在 `AutoRenew(true)` 时调用池工厂。仅开启活跃检测或异步事件不会自动创建池。无池或池拒绝任务时，活跃更新和事件分发可能在调用线程执行，普通自动续期跳过本次机会。详见[异步维护](../../design/auto-renew_zh.md)。
 
 ## 配置组合建议
 

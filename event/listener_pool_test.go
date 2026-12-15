@@ -83,6 +83,45 @@ func TestAsyncPoolTracksQueuedDispatchAndListeners(t *testing.T) {
 	}
 }
 
+// TestSubmissionPanicDrainsOnce checks both dispatch and listener accounting when a pool panics. TestSubmissionPanicDrainsOnce 检查池提交异常时分发和监听任务均只结算一次。
+func TestSubmissionPanicDrainsOnce(t *testing.T) {
+	for _, mode := range []string{"dispatch", "listener"} {
+		for _, stage := range []string{"before", "queued", "started"} {
+			t.Run(mode+"/"+stage, func(t *testing.T) {
+				m := NewManager()
+				var queued func()
+				var calls, submissions int
+				m.SetAsyncPool(&listenerTestPool{submit: func(task func()) error {
+					submissions++
+					switch stage {
+					case "queued":
+						queued = task
+					case "started":
+						task()
+					}
+					panic("submission failed")
+				}})
+				m.RegisterFuncWithConfig(EventLogin, func(*EventData) { calls++ }, ListenerConfig{Async: mode == "listener"})
+				data := &EventData{Event: EventLogin}
+				if mode == "dispatch" {
+					m.TriggerAsync(data)
+				} else {
+					m.Trigger(data)
+				}
+				if queued != nil {
+					queued()
+				}
+				done := make(chan struct{})
+				go func() { m.Wait(); close(done) }()
+				waitForListenerSignal(t, done, "pool panic leaked an accepted task")
+				if calls != 1 || submissions != 1 || m.asyncTasks != 0 {
+					t.Fatalf("calls/submissions/pending = %d/%d/%d", calls, submissions, m.asyncTasks)
+				}
+			})
+		}
+	}
+}
+
 // TestAsyncPoolRejectionFallsBack verifies rejected dispatch and listener tasks run once and retain panic handling. TestAsyncPoolRejectionFallsBack 验证被拒绝的分发与监听任务回退执行一次且保留 panic 处理。
 func TestAsyncPoolRejectionFallsBack(t *testing.T) {
 	manager := NewManager()

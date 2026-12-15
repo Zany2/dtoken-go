@@ -104,6 +104,14 @@ func TestEngineIntrospectionFailurePreservesState(t *testing.T) {
 			if len(calls) > 0 && storage.gets[mgr.getSessionKey("account")] != 1 {
 				t.Fatal("provider fallback reloaded an already available Session")
 			}
+			wantPrimary := 1
+			if failure == "none" {
+				wantPrimary++
+			}
+			if storage.gets[mgr.getTokenKey(token)] != wantPrimary || storage.gets[mgr.getTokenDetailKey(record.AccessID)] > 1 ||
+				storage.gets[mgr.getTokenExtraKey(record.AccessID)] > 1 || storage.gets[mgr.getActiveKey(token)] > 1 {
+				t.Fatalf("unexpected introspection reads: %v", storage.gets)
+			}
 			storage.failGetKey, storage.failTTL = "", false
 			assertSessionAuditUnchanged(t, mgr, before, at)
 		})

@@ -120,6 +120,69 @@ func TestEngineOwnershipCloseOrder(t *testing.T) {
 	}
 }
 
+// panicClosePool checks that lookup no longer exposes the pool during Stop. panicClosePool 检查 Stop 执行期间查询不再返回该池。
+type panicClosePool struct {
+	lifecycleAuditPool
+	manager  *Manager
+	attached bool
+}
+
+func (p *panicClosePool) Stop() {
+	p.lifecycleAuditPool.Stop()
+	p.attached = p.manager.GetPool() != nil
+	panic("pool stop failed")
+}
+
+// panicCloseStorage fails after recording the release attempt. panicCloseStorage 记录释放尝试后触发异常。
+type panicCloseStorage struct{ lifecycleAuditStorage }
+
+func (s *panicCloseStorage) Close() error {
+	_ = s.lifecycleAuditStorage.Close()
+	panic("storage close failed")
+}
+
+// panicCloseLogger interrupts diagnostics, flushing and final release. panicCloseLogger 模拟诊断、刷新和最终关闭均发生异常。
+type panicCloseLogger struct{ lifecycleAuditLogger }
+
+func (l *panicCloseLogger) Errorf(format string, args ...any) {
+	l.lifecycleAuditLogger.Errorf(format, args...)
+	panic("diagnostic failed")
+}
+
+func (l *panicCloseLogger) Flush() {
+	l.lifecycleAuditLogger.Flush()
+	panic("flush failed")
+}
+
+func (l *panicCloseLogger) Close() {
+	l.lifecycleAuditLogger.Close()
+	panic("logger close failed")
+}
+
+// TestManagerShutdownContinuesAfterComponentPanics checks each release is attempted once even if diagnostics also fail. TestManagerShutdownContinuesAfterComponentPanics 检查组件和诊断同时异常时各释放步骤仍执行一次。
+func TestManagerShutdownContinuesAfterComponentPanics(t *testing.T) {
+	for _, storagePanic := range []bool{false, true} {
+		t.Run(fmt.Sprint(storagePanic), func(t *testing.T) {
+			var trace []string
+			pool := &panicClosePool{lifecycleAuditPool: lifecycleAuditPool{trace: &trace}}
+			logger := &panicCloseLogger{lifecycleAuditLogger: lifecycleAuditLogger{trace: &trace}}
+			base := lifecycleAuditStorage{Storage: memory.NewStorage(), trace: &trace, err: errors.New("storage close failed")}
+			var storage adapter.Storage = &base
+			if storagePanic {
+				storage = &panicCloseStorage{lifecycleAuditStorage: base}
+			}
+			m := NewManager(nil, nil, storage, nil, logger, pool, nil)
+			pool.manager = m
+			m.CloseManager()
+			m.CloseManager()
+			want := []string{"pool", "error", "storage", "error", "flush", "error", "logger"}
+			if !reflect.DeepEqual(trace, want) || pool.attached || m.GetPool() != nil || !m.IsClosed() {
+				t.Fatalf("release order=%v, pool attached during Stop=%v", trace, pool.attached)
+			}
+		})
+	}
+}
+
 // TestEngineConstructorSnapshotControlsStoredLogin checks caller mutations cannot change namespace or token lifetime. TestEngineConstructorSnapshotControlsStoredLogin 检查调用方修改配置不会改变命名空间及真实 Token 有效期。
 func TestEngineConstructorSnapshotControlsStoredLogin(t *testing.T) {
 	ctx := context.Background()

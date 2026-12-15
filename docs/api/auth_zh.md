@@ -36,6 +36,12 @@ Build 自动注册，同名 Build 返回 errors.ErrManagerAlreadyRegistered。Bu
 
 实例方法使用自身认证体系。业务选项不再包含 AuthType；要使用另一个认证体系，可调用另一个 Auth，或通过 dtoken.AuthType(name) 选择。
 
+### 权限与角色选项
+
+`CheckPermission` 只校验 `Permission`，`CheckRole` 只校验 `Role`。对应的 `Permissions` 或 `Roles` 列表非空时，单项校验返回 `ErrInvalidParam`。需要全部满足时调用 `CheckPermissionsAnd` 或 `CheckRolesAnd`，满足任一项即可时调用 `CheckPermissionsOr` 或 `CheckRolesOr`。
+
+批量校验、添加和删除支持同时传入单值与列表，非空单值排在列表之前。提供非空 `Token` 时按 Token 确定账号，校验失败不会改用 `LoginID`。
+
 ## 登录与权限示例
 
 以下片段假设已构建 `auth`，并已验证用户身份。片段中的 `ctx` 来自当前请求。

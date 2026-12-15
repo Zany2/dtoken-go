@@ -54,5 +54,8 @@ func PrepareAuthUpgrade(ctx context.Context, storage adapter.Storage, opts Optio
 			plan.summary.UpgradedRestrictions++
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return plan, nil
 }

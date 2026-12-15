@@ -138,6 +138,49 @@ func TestEngineRefreshLockedSnapshotRejectsChangedOwner(t *testing.T) {
 	}
 }
 
+// TestRefreshLockedSnapshotChecksIssuance checks changes within the same account before consumption. TestRefreshLockedSnapshotChecksIssuance 校验消费前同一账号内的签发记录变化。
+func TestRefreshLockedSnapshotChecksIssuance(t *testing.T) {
+	ctx := context.Background()
+	for _, operation := range []string{"rotate", "revoke"} {
+		for _, field := range []string{"identity", "terminal data", "lifetime"} {
+			t.Run(operation+"/"+field, func(t *testing.T) {
+				m := newTestManager(t, nil)
+				pair, err := m.LoginWithRefreshToken(ctx, "same-owner")
+				if err != nil {
+					t.Fatal(err)
+				}
+				record, err := m.getRefreshTokenInfo(ctx, pair.RefreshToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch field {
+				case "identity":
+					record.AccessID += "-new"
+				case "terminal data":
+					record.TerminalExtra = map[string]any{"client": "changed"}
+				case "lifetime":
+					record.ExpiresIn++
+				}
+				storage, codec := instrumentRefreshOperation(m, pair, "basic")
+				storage.afterRefreshRead = func(count int) error {
+					if count == 1 {
+						return m.saveToStorage(ctx, storage.refreshKey, *record, time.Minute)
+					}
+					return nil
+				}
+				if operation == "rotate" {
+					_, err = m.RefreshToken(ctx, pair.RefreshToken)
+				} else {
+					err = m.RevokeRefreshToken(ctx, pair.RefreshToken)
+				}
+				if !errors.Is(err, derror.ErrInvalidRefreshToken) || storage.consumes != 0 || codec.refreshDecodes != 1 || !m.storage.Exists(ctx, storage.refreshKey) {
+					t.Fatalf("changed binding error=%v consumes=%d decodes=%d", err, storage.consumes, codec.refreshDecodes)
+				}
+			})
+		}
+	}
+}
+
 // TestEngineRefreshReverseFailureAfterConsumption records the sequential boundary without requiring rollback. TestEngineRefreshReverseFailureAfterConsumption 验证消费后的顺序操作边界，不要求回滚。
 func TestEngineRefreshReverseFailureAfterConsumption(t *testing.T) {
 	ctx := context.Background()

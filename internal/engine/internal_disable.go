@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -17,7 +18,7 @@ func (m *Manager) retireDisabledTerminals(ctx context.Context, sess *Session) er
 			continue
 		}
 
-		record, allowed, err := m.loadTerminalCleanupRecord(ctx, sess.LoginID, terminal)
+		record, mapping, allowed, err := m.loadTerminalForRevocation(ctx, sess.LoginID, terminal)
 		if err != nil {
 			return err
 		}
@@ -25,18 +26,19 @@ func (m *Manager) retireDisabledTerminals(ctx context.Context, sess *Session) er
 			continue
 		}
 
-		// Preserve inspectable credential details while revoking only the checked lifecycle. 保留可查询的凭据详情，只废弃已核对的生命周期。
+		// Revoke the primary used by CheckLogin first. Retry only unfinished writes without resetting either TTL. 先撤销 CheckLogin 读取的主记录，重试时只补写未完成的部分并保留各自的有效期。
 		if record != nil {
-			ttl, ttlErr := m.storage.TTL(ctx, m.getTokenKey(terminal.Token))
-			if ttlErr != nil {
-				return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, ttlErr)
-			}
-			if ttl == adapter.TTLNoExpire || ttl > 0 {
-				record.Revoked = true
-				if ttl == adapter.TTLNoExpire {
-					ttl = 0
+			detailRevoked := record.Revoked
+			record.Revoked = true
+			if !mapping.revoked {
+				err = m.updateStoredValue(ctx, m.getTokenKey(terminal.Token), encodeTokenMapping(record))
+				if err != nil && !errors.Is(err, derror.ErrKeyNotFound) {
+					return err
 				}
-				if err := m.saveTokenRecord(ctx, terminal.Token, record, ttl); err != nil {
+			}
+			if err == nil && !detailRevoked {
+				err = m.updateStoredValue(ctx, m.getTokenDetailKey(record.AccessID), encodeTokenRecord(record))
+				if err != nil && !errors.Is(err, derror.ErrKeyNotFound) {
 					return err
 				}
 			}
@@ -77,8 +79,15 @@ func matchesDisableIdentity(actual, expected disableMarker) (bool, error) {
 	if actual.LoginID == "" || actual.Kind == "" {
 		return false, fmt.Errorf("%w: disable marker requires explicit loginId and kind; migrate legacy data offline", derror.ErrInvalidParam)
 	}
-	return actual.LoginID == expected.LoginID && actual.Kind == expected.Kind &&
-		actual.Service == expected.Service && actual.Device == expected.Device && actual.DeviceID == expected.DeviceID, nil
+	if actual.LoginID != expected.LoginID || actual.Kind != expected.Kind ||
+		actual.Service != expected.Service || actual.Device != expected.Device || actual.DeviceID != expected.DeviceID {
+		return false, nil
+	}
+	// Keep runtime checks consistent with the offline marker validation. 运行时检查与离线封禁记录校验保持一致。
+	if actual.DisableTime < 0 || actual.Level < 0 || actual.Kind != "service" && actual.Level != 0 {
+		return false, derror.ErrInvalidParam
+	}
+	return true, nil
 }
 
 // saveDisableMarker validates the canonical key before replacing its restriction. saveDisableMarker 替换封禁前校验规范键中记录的归属。

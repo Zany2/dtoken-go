@@ -4,11 +4,14 @@
 
 ## 登录认证
 
+以下调用可按需选用。只需布尔值用 `IsLogin`，需要失败原因用 `CheckLogin`，还需要账号 ID 用 `GetLoginID`。一次请求通常只需选一个。`GetTokenInfo` 读取详情，`GetTokenTTL` 查询剩余时间，两者都不能单独判断登录态。详见[登录认证](../core/authentication_zh.md)。
+
 ```go
 token, err := dt.Login(ctx, dt.LoginOptions{LoginID: "user-1001"})
 token, err = dt.Login(ctx, dt.LoginOptions{LoginID: "user-1001", Device: "web", DeviceID: "browser-001"})
 
 isLogin := dt.IsLogin(ctx, token)
+err = dt.CheckLogin(ctx, token)
 loginID, err := dt.GetLoginID(ctx, token)
 tokenInfo, err := dt.GetTokenInfo(ctx, token)
 ttl, err := dt.GetTokenTTL(ctx, token)

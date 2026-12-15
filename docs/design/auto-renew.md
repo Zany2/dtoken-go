@@ -37,7 +37,7 @@ Activity-only maintenance skips writing when the persisted timestamp already cov
 
 When a pool accepts the task, validation does not wait for background maintenance; the worker may start before the caller receives its result. Synchronous activity fallback adds work to the current request. `contract.Pool.Submit` must be concurrency-safe and nonblocking: accept work for asynchronous execution exactly once, or return an error without executing it. Custom pools must not execute inline or wait for capacity. The bundled ants pool rejects `NonBlocking=false` during configuration validation. Task coalescing limits concurrent work for one lifecycle, but a later request can schedule another eligibility check after completion.
 
-A combined `httpauth.Check` reuses token identity and the same Session for permission and role checks. Login-only checks use the lightweight primary record; restriction and permission checks also read token details. Login/disable-only checks skip Session; access rules read and decode it once. Disable checks and enabled inactivity checks remain synchronous. Reuse ends with this check: subsequent calls read current state, and background maintenance revalidates independently.
+One `httpauth.Check` reuses the token identity. Login alone reads the primary record and any required activity record. Restriction, permission or role rules also load details. On the normal path, permission and role checks read and decode a single shared Session only if fallback is needed. A non-nil empty slice from `AccessProvider` explicitly grants nothing and skips fallback. Reuse ends with this check. Background work revalidates independently.
 
 ## Workflow
 
@@ -59,15 +59,16 @@ One maintenance task
 1. Recheck task generation under the account lock; evaluate renewal TTL,
    threshold, and interval; exit if neither renewal nor activity refresh is needed
   ↓
-2. If renewal is not due, recheck only primary and activity records, refresh activity, and exit;
-   otherwise load token details and verify lifecycle and disable state
+2. If renewal is not due, recheck primary and activity records, update activity as needed and exit
+   Otherwise load details and recheck the login generation, applicable activity policy and restrictions
   ↓
-3. If renewal is due, extend the token using its own timeout,
-   check and preserve the longer Session TTL without reading/writing its value, then write the renew interval marker
+3. When eligible, check the Session TTL first, then renew the credential for its own duration
+   Preserve longer or persistent Session lifetimes and set the throttle marker if configured
   ↓
-4. If activity tracking is enabled, persist the latest request activity time
+4. Write the latest request time when required
+   For a disabled dynamic inactivity policy, renewal only updates the policy record's TTL
   ↓
-5. Release the account lock; emit EventRenew only after successful renewal
+5. Release the account lock and emit EventRenew only if renewal and required activity maintenance succeeded
 ```
 
 Obsolete tasks cannot maintain a later login that reuses the same token value. Activity uses the recorded request time, rather than the worker execution time.
@@ -81,16 +82,12 @@ In the current implementation, auto-renew typically requires all of the followin
 - `AutoRenew = true`
 - `Timeout > 0`
 - current token TTL is greater than 0
-- `TTL <= RenewMaxRefresh`, or `RenewMaxRefresh <= 0`
+- `TTL <= RenewMaxRefresh`, or `RenewMaxRefresh == -1`
 - the renew-throttle condition of `RenewInterval` is not hit
 
 The throttle normally uses the configured `RenewInterval`. If a token's positive lifetime is no longer than that interval, the marker instead lasts half that lifetime. For example, a 60-second token with `RenewInterval = 300` uses a 30-second interval. This rule applies to initial login, shared login, automatic and forced renewal, and `RenewTimeout`; manual renewal resets the marker using the new lifetime. The calculation uses duration precision, including subsecond lifetimes. Disabled intervals and unlimited token lifetimes retain their existing semantics. Renewal still requires an eligible request and timely execution before the token expires.
 
-This means:
-
-- renew does not happen on every request
-- renew is more likely when the token is closer to expiry
-- frequent requests do not endlessly refresh the same token
+The default `RenewMaxRefresh` is 15 days. Check the [configuration constraints](../guide/reference/configuration.md) when shortening the global lifetime. With `RenewMaxRefresh(-1)` and no throttling, every independent check can trigger renewal.
 
 ## Trigger Timing
 
@@ -135,6 +132,7 @@ auth.GetDevice(ctx, token)
 auth, err := dt.NewBuilder().
     Storage(memory.NewStorage()).
     Timeout(86400).
+    RenewMaxRefresh(-1).
     AutoRenew(true).
     Build()
 if err != nil {
@@ -193,7 +191,7 @@ defer auth.Close()
 
 **Effect**:
 - active users are auto-renewed when close to expiry
-- inactive users are kicked out after `ActiveTimeout`
+- after `ActiveTimeout`, login checks return `ErrActiveTimeout`, distinct from an explicit kickout
 - renew work is not executed without limit under high request frequency
 
 ## Concurrency Safety
@@ -214,13 +212,7 @@ type Storage interface {
 
 ### Worker Pool Support
 
-When auto-renew is enabled, renew work prefers a renew task pool:
-
-- `pool/ants`
-- `adapter.Pool`
-- `Builder.SetPool(...)`
-
-If no pool is explicitly provided, a default renew pool may still be created internally in suitable cases.
+`Builder.SetPool` injects an `adapter.Pool` instance that takes precedence over the pool factory. Without an injected instance, only `AutoRenew(true)` invokes the factory, which uses `pool/ants` by default. Activity tracking or asynchronous events alone do not create the default pool. See [component selection](../guide/integration/component-ecosystem.md).
 
 ## Renew Failure Handling
 
@@ -235,7 +227,7 @@ Maintenance accepted by the pool runs independently of the validation result. Po
 ### Impact Scope
 
 - The remaining lifetime depends on which writes succeeded; failure does not guarantee that the original TTL remains unchanged.
-- Automatic `EventRenew` reports success of the credential/Session renewal path, not a guarantee that a subsequent activity write succeeded; activity-write errors are logged separately.
+- If an activity timestamp or policy TTL update fails during automatic or forced renewal, the worker logs the error and skips `EventRenew`. The credential TTL may already have increased.
 - Manual `RenewTimeout` returns errors synchronously and emits its success event only after its required steps complete. Earlier writes still are not rolled back.
 
 ## Best Practices
@@ -263,6 +255,7 @@ defer auth.Close()
 auth, err := dt.NewBuilder().
     Storage(memory.NewStorage()).
     Timeout(7200).
+    RenewMaxRefresh(3600).
     AutoRenew(true).
     Build()
 if err != nil {
@@ -292,5 +285,7 @@ defer auth.Close()
 - [DToken API Documentation](../api/dtoken.md)
 
 ## Verification records
+
+See [correctness and stability checks](../guide/integration/validation.md) for the procedure and recent memory results. The [worker pool test](../../memory_maintenance_acceptance_test.go) pauses maintenance to compare stored state when validation returns and after the worker finishes.
 
 Representative results for renewal, activity maintenance, pool rejection fallback and lifecycle isolation are consolidated in the [Memory module acceptance record (Chinese)](memory-test-acceptance-20261128_zh.md) and [engine method audit (Chinese)](engine-method-audit-20261129_zh.md). Both describe verification performed on 2026-11-29, not exhaustive concurrent schedules. Live Redis, race detection, deployment workloads and actual migration require separate acceptance.

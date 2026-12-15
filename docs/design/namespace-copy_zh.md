@@ -9,13 +9,14 @@
 | `Prepare` | 按无版本边界原样复制，不转换旧格式 |
 | `PrepareTokenUpgrade` | 在无版本目标暂存 Token、Extra 和刷新绑定转换；封禁原样复制 |
 | `PrepareAuthUpgrade` | 从无版本源迁入当前 `v2:` 目标，同时规范化封禁；用于当前运行时升级 |
+| `PrepareRuntimeTokenUpgrade` | 将已有 `v2:` 空间的凭据升级到另一前缀的空 `v2:` 空间，封禁原样复制 |
 
 ## 使用条件
 
-- Storage 必须支持 `contract.ScannerStorage`。源和目标前缀必须显式提供；AuthType 省略时使用 Builder 默认体系，规范化规则与 Builder 相同。`PrepareAuthUpgrade` 允许两个前缀相同，因为目标多出固定 `v2:` 段；原样复制及 Token 暂存入口仍要求不重叠的空间。
+- Storage 必须支持 `contract.ScannerStorage`。源和目标前缀必须显式提供；AuthType 省略时使用 Builder 默认体系，规范化规则与 Builder 相同。`PrepareAuthUpgrade` 允许两个前缀相同，因为目标多出固定 `v2:` 段；其余入口要求源和目标空间互不重叠，规范化后相同的前缀会在扫描前被拒绝。
 - 从 `Prepare` 之前直到切换结束，停止所有实例的请求写入、自动续期、活跃更新、定时维护，以及独立能力服务的写入。工具不会检测源数据变化，也不提供在线增量迁移。
 - 关闭 Auth 可能连带关闭其拥有的存储连接。先排空请求及后台任务，再使用仍有效的、由迁移程序管理的存储连接；不要把已关闭的连接传给工具。工具借用 Storage，不负责关闭。
-- 当前实现枚举后端全部键，再按字面命名空间筛选；预检将所选空间的原始值保存在内存中。键列表占用与整个后端键数相关，快照占用与所选数据量相关。应先评估维护窗口和内存预算；它不是流式或分页的大规模迁移器。
+- 当前实现枚举后端全部键，按字面命名空间筛选后仅对选中的源键排序去重；预检将所选空间的原始值保存在内存中。键列表占用与整个后端键数相关，快照占用与所选数据量相关。应先评估维护窗口和内存预算；它不是流式或分页的大规模迁移器。
 
 ## 预检与执行
 
@@ -72,13 +73,13 @@ plan, err := migration.PrepareTokenUpgrade(ctx, store, migration.Options{
 }, sourceCodec)
 ```
 
-`sourceCodec` 必须与源数据使用的 Codec 一致；此入口不猜测 JSON、Base64 或其他格式。成功后仍需检查 `err`、审阅 `plan.Summary()`，再显式调用 `Apply`。暂存结果位于无版本空间，不能直接作为新运行时目标；实际升级应使用 `PrepareAuthUpgrade`。以下凭据转换规则由两个转换入口共用，目标应用继续使用相同 Codec 读取 Session、Extra、刷新凭据和独立能力数据。
+`sourceCodec` 必须与源数据使用的 Codec 一致；此入口不猜测 JSON、Base64 或其他格式。成功后仍需检查 `err`、审阅 `plan.Summary()`，再显式调用 `Apply`。暂存结果位于无版本空间，不能直接作为新运行时目标；实际升级应使用 `PrepareAuthUpgrade`。三个转换入口共用以下凭据转换规则，目标应用继续使用相同 Codec 读取 Session、Extra、刷新凭据和独立能力数据。
 
-- Token 主记录转换为 `dtm:2:` 轻量映射，固定字段写入 `token-detail:<accessID>` 并继承主记录截止时间。保留 AccessID、TerminalIndex、撤销状态和逻辑下线原因；匿名凭据分配新标识。单 Token 的显式活跃时长随时间戳存入活跃记录。
+- Token 主记录转换为 `dtm:2:` 轻量映射，新拆分的 `token-detail:<accessID>` 继承主记录截止时间。已存在的独立详情保留自身截止时间，映射与详情匹配时可补齐缺失的 `AuthType`。保留 AccessID、TerminalIndex、撤销状态和逻辑下线原因；匿名凭据分配新标识。单 Token 的显式活跃时长随时间戳存入活跃记录。
 - 内联非 nil Extra 分离到 `token-extra:<accessID>`，继承对应 Token 的截止时间；源格式仍可区分的空 map 与 nil 保持区别。若历史编码已经省略空 map，则无法恢复该区别。已有独立 Extra 会检查存在性和可解码性。
 - 使用引擎原有的 `refreshMatchesAccessRecord` 规则核对转换前的绑定，匹配的匿名刷新记录使用 Token 的新 AccessID；无匹配 Token 的匿名刷新记录使用独立标识，避免附着到已复用的 Token。刷新记录保留自身 TTL、Extra 和 TerminalExtra；Token 自然到期后仍可按原规则刷新。
 - 预检拒绝跨 AuthType 记录、重复 Token 生命周期标识、非法主记录、缺失/损坏的必要 Extra，以及反向映射与仍存在的刷新记录不一致等情况。匿名旧记录的匹配仍受历史字段精度限制，无法重建源数据未记录的真实生命周期。
-- Session 仅检查可解码性、账号归属和基本字段；不重建缺失 Session，不整理历史终端，也不改变终端序号。封禁、独立能力及自定义记录继续原样复制，本入口不宣称完成整个存储空间的语义校验。
+- Session 仅检查可解码性、账号归属和基本字段；不重建缺失 Session，不整理历史终端，也不改变终端序号。独立能力及自定义记录原样复制。只有 `PrepareAuthUpgrade` 会规范化封禁记录。
 
 摘要额外提供 `UpgradedTokens`、`UpdatedRefreshTokens`、`AddedTokenExtras`；`Records`、`Permanent` 和 `Expiring` 是计划写入的目标记录数，包含新增 Extra。转换期间不写存储，任何转换错误都不会返回可执行 Plan；转换耗时计入原快照的 TTL 扣减。已符合当前格式且身份完整的凭据不会重复改写快照载荷。
 

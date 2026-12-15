@@ -86,6 +86,74 @@ func TestBuildDuplicatePreservesExistingInstance(t *testing.T) {
 
 }
 
+// TestRegistryRejectsMultipleNames checks ambiguous requests leave every registration open. TestRegistryRejectsMultipleNames 验证多名称请求不会影响任何已注册实例。
+func TestRegistryRejectsMultipleNames(t *testing.T) {
+	CloseAll()
+	t.Cleanup(CloseAll)
+	defaultInstance, err := registryBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := registryBuilder().AuthType("user").Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]string{{"user", "admin"}, {"", "user"}, {"user", "user:"}} {
+		if mgr, err := GetManager(names...); mgr != nil || !errors.Is(err, derror.ErrInvalidParam) {
+			t.Fatalf("GetManager(%q) = %v, %v", names, mgr, err)
+		}
+		if events, err := GetEventManager(names...); events != nil || !errors.Is(err, derror.ErrInvalidParam) {
+			t.Fatalf("GetEventManager(%q) = %v, %v", names, events, err)
+		}
+		if err := DeleteManager(names...); !errors.Is(err, derror.ErrInvalidParam) {
+			t.Fatalf("DeleteManager(%q) = %v", names, err)
+		}
+	}
+	if got, err := GetManager("  "); err != nil || got != defaultInstance.Manager() || defaultInstance.IsClosed() {
+		t.Fatal("default registration changed")
+	}
+	if got, err := GetManager(" user: "); err != nil || got != user.Manager() || user.IsClosed() {
+		t.Fatal("named registration changed")
+	}
+}
+
+// TestBuildBlankAuthTypeWithDefault checks explicit blanks reach the same validation as isolated builds. TestBuildBlankAuthTypeWithDefault 验证默认体系已注册时显式空名称仍按独立构建规则校验。
+func TestBuildBlankAuthTypeWithDefault(t *testing.T) {
+	CloseAll()
+	t.Cleanup(CloseAll)
+	current, err := registryBuilder().Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", " \t "} {
+		b := registryBuilder()
+		b.GetConfig().AuthType = name
+		_, want := b.BuildInstance()
+		got, err := b.Build()
+		if got != nil || err == nil || want == nil || err.Error() != want.Error() || errors.Is(err, derror.ErrManagerAlreadyRegistered) {
+			t.Fatalf("Build(%q) = %v, %v, want config error %v", name, got, err, want)
+		}
+	}
+	if got, err := GetManager(); err != nil || got != current.Manager() || current.IsClosed() {
+		t.Fatal("invalid build changed the default registration")
+	}
+}
+
+// TestAuthRejectsUninitializedManager checks a zero engine never reaches business methods or the registry. TestAuthRejectsUninitializedManager 验证未初始化的引擎不会进入业务方法或注册表。
+func TestAuthRejectsUninitializedManager(t *testing.T) {
+	auth := New(&Manager{})
+	defer auth.Close()
+	if !auth.IsClosed() || auth.Manager() != nil || auth.EventManager() != nil {
+		t.Fatal("uninitialized manager was exposed")
+	}
+	if err := auth.CheckLogin(context.Background(), "value"); !errors.Is(err, derror.ErrManagerInvalidType) {
+		t.Fatalf("CheckLogin = %v", err)
+	}
+	if err := SetAuth(auth); !errors.Is(err, derror.ErrManagerInvalidType) {
+		t.Fatalf("SetAuth = %v", err)
+	}
+}
+
 // TestFailedBuildAllowsRetry verifies failed assembly leaves no registration and a corrected builder can be reused. TestFailedBuildAllowsRetry 验证装配失败不遗留注册项，修正后的构建器可以重试。
 func TestFailedBuildAllowsRetry(t *testing.T) {
 	CloseAll()
@@ -192,6 +260,9 @@ func TestRegistryInvalidValue(t *testing.T) {
 	CloseAll()
 	t.Cleanup(CloseAll)
 	globalManagerMap.Store(config.DefaultAuthType, struct{}{})
+	if err := SetAuth(AuthType(config.DefaultAuthType)); !errors.Is(err, derror.ErrManagerInvalidType) {
+		t.Fatalf("SetAuth(selector) error = %v", err)
+	}
 	if err := CheckLogin(context.Background(), "token"); !errors.Is(err, derror.ErrManagerInvalidType) {
 		t.Fatalf("selector error = %v", err)
 	}
@@ -200,6 +271,10 @@ func TestRegistryInvalidValue(t *testing.T) {
 	}
 	if err := DeleteManager(); !errors.Is(err, derror.ErrManagerInvalidType) {
 		t.Fatalf("DeleteManager error = %v", err)
+	}
+	globalManagerMap.Store(config.DefaultAuthType, (*Manager)(nil))
+	if err := DeleteManager(); !errors.Is(err, derror.ErrManagerInvalidType) {
+		t.Fatalf("DeleteManager(typed nil) error = %v", err)
 	}
 }
 

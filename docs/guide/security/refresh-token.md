@@ -23,15 +23,12 @@ if err != nil {
 	return err
 }
 
-fmt.Println(pair.AccessToken)
-fmt.Println(pair.RefreshToken)
-fmt.Println(pair.ExpiresIn)
-fmt.Println(pair.RefreshExpiresIn)
+fmt.Println(pair.ExpiresIn, pair.RefreshExpiresIn)
 ```
 
 `AccessToken` is used to access protected APIs. `RefreshToken` is stored by the client and used only to request a fresh token pair.
 
-Login callbacks run before refresh issuance. Issuance rechecks the original login identity and active session under the account lock. If a callback logs out and reuses the access-token value for another login, the outer call fails instead of attaching a refresh token to that replacement. Failure cleanup is also restricted to the original lifecycle; it does not undo a later login.
+After login callbacks complete, issuance checks the access credential under the account lock and matches the account, token, device, creation time and terminal sequence against the Session. It takes `TerminalExtra` from the stored terminal, so changes to the caller’s map during callbacks do not affect rotation. The engine rechecks the `AccessID` and revocation state before binding the refresh credential. A stale terminal or changed login causes issuance to fail. Cleanup targets only the original login.
 
 ## Login With Options
 
@@ -52,6 +49,8 @@ pair, err := auth.LoginWithRefreshTokenOptions(ctx, dt.RefreshTokenOptions{
 
 ## Refresh Flow
 
+Nonzero `LoginOptions.ActiveTimeout` requires `DynamicActiveTimeout(true)`. Rotation preserves the original override, including disabled `-1`, and creates an activity policy record for the new access token. If a refresh credential carries an override while dynamic configuration is disabled, `RefreshToken` returns `ErrInvalidParam` before consumption, retaining the credential. Keep configuration consistent across instances.
+
 ```go
 nextPair, err := auth.RefreshToken(ctx, pair.RefreshToken)
 if err != nil {
@@ -70,6 +69,8 @@ Refresh is a rotation operation:
 If replacement issuance fails, the old refresh token has already been consumed, but the old access token is not proactively logged out.
 
 The refresh token is independent from the old access token TTL. After natural access expiry, a valid refresh token can still rotate if the current disable and login policies permit it. If the original access record still exists and has exceeded its inactivity timeout, both direct refresh and authentication retire its credentials. Timeout events run after releasing the account lock.
+
+If the access record contains a retirement marker and the reverse lookup still points to the supplied refresh credential, rotation consumes the credential, removes its lookup and returns `ErrInvalidRefreshToken` without issuing a new pair. Markers carry no lifecycle ID. Without a matching lookup, a later login’s marker does not block an independent older refresh credential. An unrecognized access record or missing or damaged details for the same lifecycle cause an error before consumption.
 
 Rotation preserves the login-time `Extra` (token data) and `TerminalExtra` (terminal data) separately, including when the old access token and Session have expired. Terminal data is stored as an optional field in the internal refresh record; existing public types and storage keys are unchanged. Older records without this field remain usable, but rotate without terminal extension data.
 
@@ -93,10 +94,12 @@ Refresh metadata contains its independent lifetime, device, and extension data a
 
 | Operation | Basic Storage | With AtomicStorage | Refresh record decodes (basic / atomic) |
 | --- | --- | --- | --- |
-| Rotate | 2 GET + 1 Delete | 2 GET + 1 GetAndDelete | 2 / 3 |
-| Revoke | 2 GET + 1 Delete | 1 GET + 1 GetAndDelete | 2 / 2 |
+| Rotate | 2 GET + 1 Delete | 2 GET + 1 GetAndDelete | 1 / 1 |
+| Revoke | 2 GET + 1 Delete | 1 GET + 1 GetAndDelete | 1 / 1 |
 
-The first read locates the account lock. Rotation reloads refresh metadata under that lock, checks current restrictions and the original access state, then consumes the credential. The access check reuses the primary record loaded in that operation instead of fetching it again. Basic consumption reuses the locked refresh snapshot, removing a third GET and decode. Atomic revocation uses the record returned by GetAndDelete without an intermediate reload; the consumed account, access token, lifecycle identity, and creation time must match the expected record before associated data is processed.
+The first read decodes the refresh record once to identify the account lock and retains a snapshot of its original bytes. Rotation and basic-storage revocation read it again under the lock and compare the entire payload. Any byte change, including a different encoding order or changes to device, lifetime, activity policy or extension data, returns `ErrInvalidRefreshToken` before consumption.
+
+Atomic revocation skips the intermediate read. Atomic consumption compares the bytes returned by `GetAndDelete` with the initial snapshot. If they differ, the key has already been deleted. Processing stops without issuing another pair or cleaning up the associated access credential. Rotation returns `ErrInvalidRefreshToken` and revocation retains its idempotent response.
 
 Reuse is limited to one operation: there is no cross-request authentication cache, and issuance still rechecks state after login callbacks. Basic storage relies on the account lock within one Manager and cannot guarantee strict single consumption across Managers or processes; use AtomicStorage when that guarantee is required. Subsequent updates across multiple keys remain sequential and do not form a distributed transaction.
 
@@ -105,6 +108,8 @@ Reuse is limited to one operation: there is no cross-request authentication cach
 ```go
 ttl, err := auth.GetRefreshTokenTTL(ctx, nextPair.RefreshToken)
 ```
+
+`GetRefreshTokenTTL` reads only the refresh credential key’s lifetime. `-2` means absent, `-1` means persistent, and nonnegative values give whole seconds remaining (`0` is possible below one second). A remaining TTL does not guarantee successful rotation.
 
 The default refresh-token TTL is `30` days. Configure it globally:
 
@@ -189,5 +194,3 @@ See [OAuth2 Guide](../security/oauth2.md) for OAuth2-specific behavior.
 - [OAuth2 Guide](../security/oauth2.md)
 - [Authentication Guide](../core/authentication.md)
 - [Advanced Features](../security/advanced-features.md)
-
-Nonzero `LoginOptions.ActiveTimeout` requires `DynamicActiveTimeout(true)`. Rotation preserves the original override, including disabled `-1`, and creates an activity policy record for the new access token. If a refresh credential carries an override while dynamic configuration is disabled, `RefreshToken` returns `ErrInvalidParam` before consumption, retaining the credential. Keep configuration consistent across instances.

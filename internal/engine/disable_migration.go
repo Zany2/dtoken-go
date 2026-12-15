@@ -67,6 +67,10 @@ func UpgradeDisableSnapshot(ctx context.Context, codec adapter.Codec, values map
 		}
 		changes[key] = DisableMigrationValue{Key: target, Value: bytes.Clone(encoded)}
 	}
+	// The last codec call may have observed cancellation during conversion. 最后一条记录编解码期间也可能发生取消。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return changes, nil
 }
 

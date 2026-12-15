@@ -116,6 +116,70 @@ func TestManagerRefreshIssuanceRechecksSession(t *testing.T) {
 	}
 }
 
+// TestRefreshIssuanceUsesStoredTerminal verifies that callbacks cannot redirect the terminal snapshot used by rotation. TestRefreshIssuanceUsesStoredTerminal 验证登录回调不能改变轮换所使用的终端快照来源。
+func TestRefreshIssuanceUsesStoredTerminal(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{"changed input", "stale entry", "reused during read"} {
+		t.Run(state, func(t *testing.T) {
+			m := newTestManager(t, nil)
+			const id, token = "refresh-snapshot", "refresh-snapshot-access"
+			attrs := map[string]any{"client": "original"}
+			creates := 0
+			m.GetEventManager().RegisterFuncWithConfig(listener.EventRefreshTokenCreate, func(*listener.EventData) { creates++ }, listener.ListenerConfig{Async: false})
+			m.GetEventManager().RegisterFuncWithConfig(listener.EventLogin, func(event *listener.EventData) {
+				if event.Token != token {
+					return
+				}
+				switch state {
+				case "changed input":
+					attrs["client"] = "changed"
+				case "stale entry":
+					sess, err := m.getSession(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					sess.TerminalInfos[0].Index++
+					if err = m.saveToStorage(ctx, m.getSessionKey(id), *sess); err != nil {
+						t.Fatal(err)
+					}
+				case "reused during read":
+					m.storage = &managerAccountSwapStorage{Storage: m.storage, key: m.getSessionKey(id), afterRead: func() error {
+						current, err := m.getTokenRecord(ctx, token)
+						if err != nil {
+							return err
+						}
+						current.AccessID += "-new"
+						return storeTestTokenRecord(ctx, m, token, current, time.Minute)
+					}}
+				}
+			}, listener.ListenerConfig{Async: false})
+			pair, err := m.LoginWithRefreshTokenOptions(ctx, RefreshTokenOptions{LoginOptions: LoginOptions{
+				LoginID: id, Token: token, Device: "web", TerminalExtra: attrs,
+			}})
+			if state != "changed input" {
+				if !errors.Is(err, derror.ErrInvalidToken) || pair != nil || creates != 0 || m.storage.Exists(ctx, m.getTokenRefreshKey(token)) {
+					t.Fatalf("unexpected issuance result: err=%v, creates=%d", err, creates)
+				}
+				if m.storage.Exists(ctx, m.getTokenKey(token)) != (state == "reused during read") {
+					t.Fatal("failed issuance cleaned the wrong access lifecycle")
+				}
+				return
+			}
+			if err != nil || creates != 1 || attrs["client"] != "changed" {
+				t.Fatalf("initial issuance: err=%v, creates=%d", err, creates)
+			}
+			next, err := m.RefreshToken(ctx, pair.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terminal, err := m.GetTerminalInfoByToken(ctx, next.AccessToken)
+			if err != nil || terminal.Extra["client"] != "original" {
+				t.Fatalf("rotated terminal did not preserve the saved data: %v", err)
+			}
+		})
+	}
+}
+
 // TestManagerRotationFailureCleanupChecksReplacementIdentity verifies compensation never logs out a later login. TestManagerRotationFailureCleanupChecksReplacementIdentity 验证失败清理不会登出后续登录。
 func TestManagerRotationFailureCleanupChecksReplacementIdentity(t *testing.T) {
 	ctx := context.Background()

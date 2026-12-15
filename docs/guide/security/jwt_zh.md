@@ -8,20 +8,14 @@
 
 当前项目支持把 Token 生成风格切换为 `JWT`，入口是：
 
-- `dt.NewBuilder().TokenStyle(TokenStyleJWT)`
-- `dt.NewBuilder().JwtSecretKey(...)`
-- `dt.NewBuilder().JwtSecret(...)`
+- `dt.NewBuilder().TokenStyle(adapter.TokenStyleJWT).JwtSecretKey(key)`
+- `dt.NewBuilder().JwtSecret(key)` 同时设置风格和密钥
 
 ## 重要说明
 
 当前版本里的 JWT 只是“Token 字符串格式”改成 JWT，不代表系统完全无状态。
 
-登录之后这些数据仍然会进入存储层：
-
-- `TokenInfo`
-- `Session`
-- 自动续期标记
-- 活跃时间标记
+登录后，服务端保存 Token 主记录、详情和 Session，按需写入 Extra、续期间隔和活跃策略记录。普通 `CheckLogin` 依据[服务端登录状态](../core/authentication_zh.md)校验。单独调用 `ValidateJWT` 无法判断服务端是否已注销或踢下线。
 
 所以：
 
@@ -51,7 +45,7 @@
 - `deviceId`
 - `jti`：每次独立签发的随机标识，避免同一秒内生成相同 Token；旧 Token 不含此字段仍可解析
 - `iat`
-- `exp`：只有配置了超时时才会写入
+- `exp`：内置生成器的全局 `Timeout` 为正数时写入
 
 ## 基本使用
 
@@ -72,6 +66,7 @@ func initDToken() {
         TokenStyle(adapter.TokenStyleJWT).
         JwtSecretKey("your-very-strong-secret-key").
         Timeout(2 * 60 * 60).
+        RenewMaxRefresh(3600).
         Build()
     if err != nil {
         panic(err)
@@ -95,6 +90,7 @@ auth, err := dt.NewBuilder().
     Storage(memory.NewStorage()).
     JwtSecret("your-very-strong-secret-key").
     Timeout(2 * 60 * 60).
+    RenewMaxRefresh(3600).
     Build()
 if err != nil {
     panic(err)
@@ -134,10 +130,10 @@ loginID, device, deviceID, err := generator.GetLoginInfoFromJWT(token)
 
 | 配置项 | 说明 |
 |------|------|
-| `TokenStyle(TokenStyleJWT)` | 开启 JWT 风格 |
+| `TokenStyle(adapter.TokenStyleJWT)` | 开启 JWT 风格 |
 | `JwtSecretKey(key)` | 设置 JWT 密钥 |
 | `JwtSecret(key)` | 一步开启 JWT 并设置密钥 |
-| `Timeout(seconds)` | 控制 `exp` 与服务端存储 TTL |
+| `Timeout(seconds)` | 内置生成器计算 `exp` 的依据，也是服务端默认有效期。单次登录的 `LoginOptions.Timeout` 只覆盖服务端有效期 |
 | `AutoRenew(true)` | 控制服务端续期逻辑 |
 
 `exp` 在签发时确定。服务端续期不会重写已签名 Token 的 `exp`，因此 `ParseJWT` / `ValidateJWT` 仍按原始声明检查过期时间；需要延长 JWT 声明有效期时，应重新签发 Token。

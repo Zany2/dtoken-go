@@ -1,13 +1,22 @@
 // @Author daixk 2025/12/22 15:56:00
 package dtoken
 
-import "context"
+import (
+	"context"
+
+	derror "github.com/Zany2/dtoken-go/errors"
+)
 
 // CheckRole checks one role. CheckRole 校验单个角色。
 func (a *Auth) CheckRole(ctx context.Context, opts RoleOptions) error {
 	mgr, err := a.requireManager()
 	if err != nil {
 		return err
+	}
+
+	// Require an explicit AND or OR check for lists. 列表必须显式选择 AND 或 OR 校验。
+	if len(opts.Roles) != 0 {
+		return derror.ErrInvalidParam
 	}
 	if opts.Token != "" {
 		return mgr.CheckRoleByToken(ctx, opts.Token, opts.Role)
@@ -21,7 +30,7 @@ func (a *Auth) CheckRolesAnd(ctx context.Context, opts RoleOptions) error {
 	if err != nil {
 		return err
 	}
-	roles := normalizeRoles(opts)
+	roles := mergeAccessValues(opts.Role, opts.Roles)
 	if opts.Token != "" {
 		return mgr.CheckRoleAndByToken(ctx, opts.Token, roles)
 	}
@@ -34,7 +43,7 @@ func (a *Auth) CheckRolesOr(ctx context.Context, opts RoleOptions) error {
 	if err != nil {
 		return err
 	}
-	roles := normalizeRoles(opts)
+	roles := mergeAccessValues(opts.Role, opts.Roles)
 	if opts.Token != "" {
 		return mgr.CheckRoleOrByToken(ctx, opts.Token, roles)
 	}
@@ -47,7 +56,7 @@ func (a *Auth) AddRoles(ctx context.Context, opts RoleOptions) error {
 	if err != nil {
 		return err
 	}
-	roles := normalizeRoles(opts)
+	roles := mergeAccessValues(opts.Role, opts.Roles)
 	if opts.Token != "" {
 		return mgr.AddRolesByToken(ctx, opts.Token, roles)
 	}
@@ -69,7 +78,7 @@ func (a *Auth) RemoveRoles(ctx context.Context, opts RoleOptions) error {
 	if err != nil {
 		return err
 	}
-	roles := normalizeRoles(opts)
+	roles := mergeAccessValues(opts.Role, opts.Roles)
 	if opts.Token != "" {
 		return mgr.RemoveRolesByToken(ctx, opts.Token, roles)
 	}
@@ -182,12 +191,4 @@ func (a *Auth) CheckRoleOrByToken(ctx context.Context, token string, roles []str
 		return err
 	}
 	return mgr.CheckRoleOrByToken(ctx, token, roles)
-}
-
-// normalizeRoles merges single and multiple role options. normalizeRoles 合并单个和多个角色选项。
-func normalizeRoles(opts RoleOptions) []string {
-	if opts.Role == "" {
-		return opts.Roles
-	}
-	return append([]string{opts.Role}, opts.Roles...)
 }

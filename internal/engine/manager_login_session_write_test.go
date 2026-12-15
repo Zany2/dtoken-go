@@ -133,7 +133,7 @@ func TestManagerSharedLoginLeavesUnchangedSessionUnwritten(t *testing.T) {
 // TestManagerLoginResetsExpiredSessionOnce preserves fresh-session identity and TTL without an intermediate delete. TestManagerLoginResetsExpiredSessionOnce 验证过期会话重建保留新身份和 TTL 语义，且无需中间删除。
 func TestManagerLoginResetsExpiredSessionOnce(t *testing.T) {
 	ctx := context.Background()
-	for _, outcome := range []string{"success", "strategy failure"} {
+	for _, outcome := range []string{"success", "strategy failure", "delete failure", "delete panic", "publication failure"} {
 		t.Run(outcome, func(t *testing.T) {
 			mgr := newTestManager(t, func(cfg *config.Config) {
 				cfg.Timeout = 60
@@ -157,16 +157,47 @@ func TestManagerLoginResetsExpiredSessionOnce(t *testing.T) {
 			if err := mgr.storage.Delete(ctx, mgr.getTokenKey(old)); err != nil {
 				t.Fatal(err)
 			}
-			if outcome == "strategy failure" {
+			if outcome == "strategy failure" || outcome == "delete failure" || outcome == "delete panic" {
 				mgr.strategy.CreateSession = func(string, string, int64) *Session { return nil }
 			}
 			storage := &loginSessionWriteStorage{Storage: mgr.storage, sessionKey: mgr.getSessionKey(sess.LoginID)}
+			storage.failDelete = outcome == "delete failure"
+			if outcome == "publication failure" {
+				storage.failKey = mgr.getTokenKey("reset-candidate")
+			}
 			mgr.storage = storage
 			events := registerTerminalLifecycleEvents(mgr)
-			token, err := mgr.Login(ctx, sess.LoginID, "web")
-			if outcome == "strategy failure" {
-				if !errors.Is(err, derror.ErrInvalidParam) || token != "" || storage.writes != 0 || storage.deletes != 1 || storage.Exists(ctx, storage.sessionKey) {
+			if outcome == "delete panic" {
+				storage.panicDelete = true
+				defer func() {
+					if got := recover(); got != "session delete panic" {
+						t.Fatalf("cleanup panic = %v", got)
+					}
+					mgr.loginLocksMu.Lock()
+					entry := mgr.loginLocks[sess.LoginID]
+					mgr.loginLocksMu.Unlock()
+					if entry != nil || storage.deletes != 1 || len(events()) != 0 {
+						t.Fatalf("cleanup panic: lock retained=%v, deletes=%d, events=%v", entry != nil, storage.deletes, events())
+					}
+				}()
+			}
+			token, err := mgr.LoginWithOptions(ctx, LoginOptions{LoginID: sess.LoginID, Device: "web", Token: "reset-candidate"})
+			if outcome == "delete failure" {
+				if !errors.Is(err, derror.ErrInvalidParam) || !errors.Is(err, derror.ErrStorageUnavailable) || token != "" || storage.deletes != 1 || !storage.Exists(ctx, storage.sessionKey) || len(events()) != 0 {
+					t.Fatalf("failed cleanup = %q, %v, events=%+v", token, err, events())
+				}
+				return
+			}
+			if outcome != "success" {
+				wantErr, wantWrites := derror.ErrInvalidParam, 0
+				if outcome == "publication failure" {
+					wantErr, wantWrites = derror.ErrStorageUnavailable, 1
+				}
+				if !errors.Is(err, wantErr) || token != "" || storage.writes != wantWrites || storage.deletes != 1 || storage.Exists(ctx, storage.sessionKey) {
 					t.Fatalf("failed reset = %q, %v, writes/deletes=%d/%d", token, err, storage.writes, storage.deletes)
+				}
+				if got := events(); len(got) != 1 || got[0].Event != listener.EventDestroySession || got[0].LoginID != sess.LoginID {
+					t.Fatalf("failed reset events = %+v, want only old Session destruction", got)
 				}
 				return
 			}
@@ -247,11 +278,41 @@ func TestManagerLoginFlushesCompletedEvictions(t *testing.T) {
 	}
 }
 
+// TestSharedLoginCleanupFailureWithholdsSuccess verifies that a failed final save cancels the shared result. TestSharedLoginCleanupFailureWithholdsSuccess 验证最终保存失败时不返回共享凭证或发布成功事件。
+func TestSharedLoginCleanupFailureWithholdsSuccess(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t, func(cfg *config.Config) {
+		cfg.IsConcurrent, cfg.IsShare = true, true
+		cfg.MaxLoginCount = 2
+		cfg.OverflowLogoutMode = config.LogoutModeKickout
+	})
+	const id = "shared-cleanup"
+	for _, deviceID := range []string{"first", "second"} {
+		if _, err := mgr.Login(ctx, id, "web", deviceID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := mgr.getSessionKey(id)
+	storage := &loginSessionWriteStorage{Storage: mgr.storage, sessionKey: key, failKey: key}
+	mgr.storage = storage
+	events := registerTerminalLifecycleEvents(mgr)
+	limit := int64(1)
+	token, err := mgr.LoginWithOptions(ctx, LoginOptions{LoginID: id, Device: "web", DeviceID: "second", MaxLoginCount: &limit})
+	if token != "" || !errors.Is(err, derror.ErrStorageUnavailable) || storage.writes != 1 {
+		t.Fatalf("shared result = %q, %v, writes=%d", token, err, storage.writes)
+	}
+	if got := events(); len(got) != 1 || got[0].Event != listener.EventKickout || got[0].DeviceID != "first" {
+		t.Fatalf("expected only the completed eviction, got %+v", got)
+	}
+}
+
 type loginSessionWriteStorage struct {
 	adapter.Storage
 	sessionKey, failKey string
 	writes, deletes     int
 	failed              bool
+	failDelete          bool
+	panicDelete         bool
 }
 
 // Set counts session writes and fails a selected write once. Set 统计会话写入，并让选定写入失败一次。
@@ -271,6 +332,12 @@ func (s *loginSessionWriteStorage) Delete(ctx context.Context, keys ...string) e
 	for _, key := range keys {
 		if key == s.sessionKey {
 			s.deletes++
+			if s.panicDelete {
+				panic("session delete panic")
+			}
+			if s.failDelete {
+				return errors.New("session delete unavailable")
+			}
 		}
 	}
 	return s.Storage.Delete(ctx, keys...)

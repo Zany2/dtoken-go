@@ -32,27 +32,21 @@ Run the commands below from the repository root with `go.work` enabled; the work
 
 ## Running
 
-From the repository root:
+Open a fresh PowerShell session at the repository root and select memory storage.
 
 ```powershell
-go test ./tests/gin_core_flow -v
+$env:DTOKEN_REDIS_URL = ''
+go test -count=1 -timeout=5m -v ./tests/gin_core_flow/...
 ```
 
-To enable the Redis-backed flows:
+For a Redis run, use a separate shell and a dedicated database. The address below is a local example.
 
 ```powershell
-$env:DTOKEN_REDIS_URL='redis://:password@localhost:6379/0'
-go test ./tests/gin_core_flow -v
+$env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'
+go test -count=1 -timeout=5m -v ./tests/gin_core_flow/...
 ```
 
-If your Windows shell has a non-Windows target configured:
-
-```powershell
-$env:GOOS='windows'
-$env:GOARCH='amd64'
-go clean -cache -testcache
-go test ./tests/gin_core_flow -v
-```
+`-count=1` forces a fresh run. See [correctness and stability checks](validation.md) for the engine, adapters and storage contracts. The flow suite’s prefix cleanup does not apply to the Redis storage contract tests.
 
 ## Storage
 

@@ -23,7 +23,11 @@ var (
 
 // SetAuth registers an open Auth and closes the replaced engine; unavailable instances return an error. SetAuth 注册未关闭的 Auth 并关闭被替换引擎；实例不可用时返回错误。
 func SetAuth(auth *Auth) error {
-	return SetManager(auth.Manager())
+	mgr, err := auth.requireManager()
+	if err != nil {
+		return err
+	}
+	return SetManager(mgr)
 }
 
 // SetManager registers a valid open manager and closes the replaced engine; invalid managers return an error. SetManager 注册有效且未关闭的 Manager 并关闭被替换引擎；无效实例返回错误。
@@ -58,13 +62,15 @@ func SetManager(mgr *manager.Manager) error {
 	return nil
 }
 
-// GetManager retrieves an open manager by auth type or returns ErrManagerNotFound when missing or closed. GetManager 按认证类型获取未关闭的管理器，不存在或已关闭时返回 ErrManagerNotFound。
+// GetManager accepts at most one auth type and returns ErrManagerNotFound when missing or closed. GetManager 最多接收一个认证类型，管理器不存在或已关闭时返回 ErrManagerNotFound。
 func GetManager(authType ...string) (*manager.Manager, error) {
-	validAutoType := getAutoType(authType...)
-	return loadManager(validAutoType)
+	if len(authType) > 1 {
+		return nil, derror.ErrInvalidParam
+	}
+	return loadManager(getAutoType(authType...))
 }
 
-// GetEventManager retrieves event manager by auth type. GetEventManager 根据认证类型获取事件监听管理器。
+// GetEventManager accepts at most one auth type and returns its event manager. GetEventManager 最多接收一个认证类型，返回对应的事件管理器。
 func GetEventManager(authType ...string) (*listener.Manager, error) {
 	mgr, err := GetManager(authType...)
 	if err != nil {
@@ -73,8 +79,11 @@ func GetEventManager(authType ...string) (*listener.Manager, error) {
 	return mgr.GetEventManager(), nil
 }
 
-// DeleteManager deletes the manager for the specified auth type and releases resources. DeleteManager 删除指定认证类型的管理器并释放资源。
+// DeleteManager accepts at most one auth type and releases the selected manager. DeleteManager 最多接收一个认证类型，删除并释放所选管理器。
 func DeleteManager(authType ...string) error {
+	if len(authType) > 1 {
+		return derror.ErrInvalidParam
+	}
 	validAutoType := getAutoType(authType...)
 
 	globalManagerMu.Lock()
@@ -84,7 +93,7 @@ func DeleteManager(authType ...string) error {
 		return derror.ErrManagerNotFound
 	}
 	mgr, ok := value.(*manager.Manager)
-	if !ok {
+	if !ok || mgr == nil {
 		globalManagerMu.Unlock()
 		return derror.ErrManagerInvalidType
 	}
@@ -133,14 +142,17 @@ func closeAndUnregisterManager(mgr *manager.Manager) {
 
 // getAutoType normalizes auth type and falls back to the default auth type. getAutoType 规范化认证类型并在为空时使用默认类型。
 func getAutoType(authType ...string) string {
-	if len(authType) > 0 && strings.TrimSpace(authType[0]) != "" {
-		trimmed := strings.TrimSpace(authType[0])
-		if !strings.HasSuffix(trimmed, ":") {
-			trimmed += ":"
-		}
-		return trimmed
+	if len(authType) == 0 {
+		return config.DefaultAuthType
 	}
-	return config.DefaultAuthType
+	trimmed := strings.TrimSpace(authType[0])
+	if trimmed == "" {
+		return config.DefaultAuthType
+	}
+	if !strings.HasSuffix(trimmed, ":") {
+		return trimmed + ":"
+	}
+	return trimmed
 }
 
 // loadManager loads the manager for the normalized auth type. loadManager 加载已规范化认证类型对应的管理器。
@@ -160,15 +172,29 @@ func loadManager(authType string) (*manager.Manager, error) {
 	return mgr, nil
 }
 
+// checkManagerRegistration checks the normalized name before assembly and again under the publication lock. checkManagerRegistration 在装配前和持锁注册时使用相同规则检查规范化名称。
+func checkManagerRegistration(authType string) error {
+	_, err := loadManager(authType)
+	if err == derror.ErrManagerNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %s", derror.ErrManagerAlreadyRegistered, authType)
+}
+
 // registerManager publishes a newly built manager without replacing an existing instance. registerManager 发布新构建的管理器，不替换已有实例。
 func registerManager(mgr *manager.Manager) error {
 	globalManagerMu.Lock()
 	defer globalManagerMu.Unlock()
 
-	authType := getAutoType(manager.RuntimeConfig(mgr).AuthType)
-	if _, err := loadManager(authType); err == nil {
-		return fmt.Errorf("%w: %s", derror.ErrManagerAlreadyRegistered, authType)
-	} else if err != derror.ErrManagerNotFound {
+	cfg := manager.RuntimeConfig(mgr)
+	if cfg == nil {
+		return derror.ErrManagerNotFound
+	}
+	authType := getAutoType(cfg.AuthType)
+	if err := checkManagerRegistration(authType); err != nil {
 		return err
 	}
 	if mgr.IsClosed() {

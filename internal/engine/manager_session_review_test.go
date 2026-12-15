@@ -10,6 +10,21 @@ import (
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
+// TestTerminalListEmptySnapshot checks the empty result with and without a Session. TestTerminalListEmptySnapshot 验证有无 Session 时均返回空列表。
+func TestTerminalListEmptySnapshot(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, nil)
+	if _, err := m.Login(ctx, "web-only", "web"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"missing", "web-only"} {
+		got, err := m.GetTerminalListByLoginID(ctx, id, "mobile")
+		if err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("terminal list for %q = %#v, %v, want []", id, got, err)
+		}
+	}
+}
+
 // TestManagerTerminalQueriesRejectStaleIdentity checks every terminal identity dimension. TestManagerTerminalQueriesRejectStaleIdentity 验证终端查询核对全部身份维度。
 func TestManagerTerminalQueriesRejectStaleIdentity(t *testing.T) {
 	ctx := context.Background()
@@ -47,6 +62,8 @@ func TestManagerTerminalQueriesRejectStaleIdentity(t *testing.T) {
 			mgr.pool = pool
 			t.Cleanup(pool.runAll)
 			before := captureTerminalLifecycle(t, mgr, ctx, []string{mgr.getSessionKey(id), mgr.getTokenKey(token), mgr.getActiveKey(token)})
+			counted := &managerGetCountingStorage{Storage: mgr.storage}
+			mgr.storage = counted
 			for _, query := range []func() ([]string, error){
 				func() ([]string, error) { return mgr.GetTokenValueListByLoginID(ctx, id, true) },
 				func() ([]string, error) { return mgr.GetTokenValueListByDevice(ctx, id, stale.Device, true) },
@@ -74,6 +91,10 @@ func TestManagerTerminalQueriesRejectStaleIdentity(t *testing.T) {
 					t.Fatalf("stale latest token = %q, %v", value, err)
 				}
 			}
+			if stale.LoginID != id && counted.getCount(mgr.getTokenKey(token)) != 0 {
+				t.Fatal("live queries read the credential of an unrelated account entry")
+			}
+			mgr.storage = counted.Storage
 			if info, err := mgr.GetTerminalInfoByToken(ctx, token); info != nil || !errors.Is(err, derror.ErrInvalidToken) {
 				t.Fatalf("stale detail = %+v, %v", info, err)
 			}

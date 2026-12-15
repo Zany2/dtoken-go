@@ -12,7 +12,7 @@ import (
 
 // Request token extraction constants 请求 Token 提取常量。
 const (
-	bearerPrefix = "Bearer "
+	bearerScheme = "Bearer"
 	authHeader   = "Authorization"
 )
 
@@ -34,39 +34,45 @@ func NewContext(reqCtx adapter.RequestContext, mgr *manager.Manager) *DTokenCont
 
 // GetTokenValue gets token from current request GetTokenValue 从当前请求读取 Token
 func (c *DTokenContext) GetTokenValue() string {
-	if c.requireRequest() != nil {
-		return ""
+	token, _ := c.requireToken()
+	return token
+}
+
+// requireToken validates bindings once before reading the enabled token sources in priority order. requireToken 校验一次绑定后按优先级读取已启用的 Token 来源。
+func (c *DTokenContext) requireToken() (string, error) {
+	if err := c.requireRequest(); err != nil {
+		return "", err
 	}
 	cfg := manager.RuntimeConfig(c.manager)
 
 	if cfg.IsReadHeader {
 		// Continue source lookup when the configured header contains no usable token. 配置请求头无法解析出 Token 时继续查找后续来源。
 		if token := extractBearerToken(c.reqCtx.GetHeader(cfg.TokenName)); token != "" {
-			return token
+			return token, nil
 		}
-		if auth := c.reqCtx.GetHeader(authHeader); auth != "" {
-			if token := extractBearerToken(auth); token != "" {
-				return token
+		if cfg.TokenName != authHeader {
+			if token := extractBearerToken(c.reqCtx.GetHeader(authHeader)); token != "" {
+				return token, nil
 			}
 		}
 	}
 	if cfg.IsReadCookie {
 		if token := strings.TrimSpace(c.reqCtx.GetCookie(cfg.TokenName)); token != "" {
-			return token
+			return token, nil
 		}
 	}
 	if cfg.IsReadQuery {
 		if token := strings.TrimSpace(c.reqCtx.GetQuery(cfg.TokenName)); token != "" {
-			return token
+			return token, nil
 		}
 	}
 	if cfg.IsReadBody {
 		if token := strings.TrimSpace(c.reqCtx.GetPostForm(cfg.TokenName)); token != "" {
-			return token
+			return token, nil
 		}
 	}
 
-	return ""
+	return "", derror.ErrNotLogin
 }
 
 // GetRequestContext returns raw request context GetRequestContext 获取原始请求上下文
@@ -99,27 +105,23 @@ func (c *DTokenContext) GetManagerResolver() func(...string) (*manager.Manager, 
 	return c.managerResolver
 }
 
+// boundManager maps uninitialized bindings to nil for the engine's nil-safe lifecycle checks. boundManager 将未初始化的绑定视为 nil，复用引擎的空指针安全生命周期检查。
+func (c *DTokenContext) boundManager() *manager.Manager {
+	if c == nil || manager.RuntimeConfig(c.manager) == nil {
+		return nil
+	}
+	return c.manager
+}
+
 // requireRequest validates authentication bindings before touching request data. requireRequest 在访问请求数据前校验认证绑定。
 func (c *DTokenContext) requireRequest() error {
-	if c == nil || c.manager.IsClosed() || manager.RuntimeConfig(c.manager) == nil {
+	if c.boundManager().IsClosed() {
 		return derror.ErrManagerNotFound
 	}
 	if isNilBinding(c.reqCtx) {
 		return derror.ErrInvalidParam
 	}
 	return nil
-}
-
-// requireToken validates bindings and returns the current token or a not-login error. requireToken 校验绑定后获取当前 Token，不存在时返回未登录错误。
-func (c *DTokenContext) requireToken() (string, error) {
-	if err := c.requireRequest(); err != nil {
-		return "", err
-	}
-	token := c.GetTokenValue()
-	if token == "" {
-		return "", derror.ErrNotLogin
-	}
-	return token, nil
 }
 
 // currentLoginID resolves login ID from current token currentLoginID 通过当前 Token 解析登录 ID
@@ -179,26 +181,24 @@ func (c *DTokenContext) tokenCookieMaxAge() int64 {
 	return cfg.CookieConfig.MaxAge
 }
 
-// extractBearerToken extracts bearer token extractBearerToken 从 Authorization 头中提取 Bearer Token
+// extractBearerToken accepts a raw token or a Bearer pair without building a field slice. extractBearerToken 接受单个原始 Token 或 Bearer 和 Token 两个字段，无需创建字段切片。
 func extractBearerToken(auth string) string {
-	auth = strings.TrimSpace(auth)
-	if auth == "" {
-		return ""
-	}
-	parts := strings.Fields(auth)
-	if len(parts) == 0 {
-		return ""
-	}
-	if strings.EqualFold(parts[0], strings.TrimSpace(bearerPrefix)) {
-		if len(parts) != 2 {
+	var first, second string
+	for field := range strings.FieldsSeq(auth) {
+		switch {
+		case first == "":
+			first = field
+		case second == "":
+			second = field
+		default:
 			return ""
 		}
-		return parts[1]
 	}
-
-	// Reject values containing whitespace (likely non-Bearer schemes like Basic, Digest) 含空白的非 Bearer 格式视为其他认证方案，返回空
-	if len(parts) != 1 {
+	if strings.EqualFold(first, bearerScheme) {
+		return second
+	}
+	if second != "" {
 		return ""
 	}
-	return parts[0]
+	return first
 }

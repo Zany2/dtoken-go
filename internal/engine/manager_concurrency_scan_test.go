@@ -12,6 +12,29 @@ import (
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
+// TestDeviceLimitCountAndInsufficientSlots checks scoped counting and protected entries. TestDeviceLimitCountAndInsufficientSlots 校验设备级计数和受保护条目。
+func TestDeviceLimitCountAndInsufficientSlots(t *testing.T) {
+	m := newTestManager(t, func(c *config.Config) { c.ConcurrencyScope = config.ConcurrencyScopeDevice })
+	sess := &Session{TerminalInfos: []TerminalInfo{
+		{Device: "web", Token: "shared"}, {Token: "a"}, {Token: "b"}, {Token: "c"},
+	}}
+	if got := m.concurrencyTerminalCount(sess, "", 1); got != 2 {
+		t.Fatalf("threshold count = %d, want 2", got)
+	}
+	if got := m.concurrencyTerminalCount(sess, "", -1); got != 3 {
+		t.Fatalf("exact count = %d, want 3", got)
+	}
+
+	before := append([]TerminalInfo(nil), sess.TerminalInfos...)
+	for _, tc := range []struct{ device, protected string }{{"web", "shared"}, {"mobile", ""}} {
+		var result concurrencyResult
+		err := m.retireOverflowTerminals(context.Background(), sess, tc.device, tc.protected, 1, config.LogoutModeKickout, &result)
+		if !errors.Is(err, derror.ErrLoginLimitExceeded) || len(result.terminalEvents) != 0 || !reflect.DeepEqual(sess.TerminalInfos, before) {
+			t.Fatalf("device=%q error=%v result=%+v terminals=%+v", tc.device, err, result, sess.TerminalInfos)
+		}
+	}
+}
+
 // TestExclusiveDeviceAdmissionScansInPlace checks exact filtering, reverse short circuit and read errors. TestExclusiveDeviceAdmissionScansInPlace 验证精确筛选、反向短路及读取错误。
 func TestExclusiveDeviceAdmissionScansInPlace(t *testing.T) {
 	ctx := context.Background()
@@ -54,7 +77,7 @@ func TestExclusiveDeviceAdmissionScansInPlace(t *testing.T) {
 				m.storage = observed
 				policy := loginPolicy{replacedLoginExitMode: config.ReplacedLoginExitModeNewDevice}
 				unlock := m.lockLoginWrite(sess.LoginID)
-				result, err := m.handleConcurrency(ctx, sess, sess.LoginID, device, "", policy)
+				result, err := m.handleConcurrency(ctx, sess, device, policy)
 				unlock()
 				wantErr := derror.ErrLoginLimitExceeded
 				if state == "all expired" {
@@ -62,7 +85,7 @@ func TestExclusiveDeviceAdmissionScansInPlace(t *testing.T) {
 				} else if state == "read failure" {
 					wantErr = derror.ErrStorageUnavailable
 				}
-				if !errors.Is(err, wantErr) || len(result.terminalEvents) != 0 || result.handled || !reflect.DeepEqual(sess.TerminalInfos, before) {
+				if !errors.Is(err, wantErr) || len(result.terminalEvents) != 0 || result.destroyedSession || !reflect.DeepEqual(sess.TerminalInfos, before) {
 					t.Fatalf("admission changed behavior: result=%+v error=%v", result, err)
 				}
 				wantOlderReads := 0
@@ -90,7 +113,7 @@ func TestExclusiveDeviceAvoidsListAllocation(t *testing.T) {
 	policy := loginPolicy{replacedLoginExitMode: config.ReplacedLoginExitModeNewDevice}
 	ctx := context.Background()
 	if allocations := testing.AllocsPerRun(100, func() {
-		if _, err := m.handleConcurrency(ctx, sess, sess.LoginID, "web", "", policy); err != nil {
+		if _, err := m.handleConcurrency(ctx, sess, "web", policy); err != nil {
 			t.Fatal(err)
 		}
 	}); allocations != 0 {
@@ -272,7 +295,8 @@ func TestSharedOverflowPreservesMiddleTerminal(t *testing.T) {
 					}
 					if failure == "none" {
 						last := gotEvents[completed]
-						if last.Event != listener.EventLogin || last.Token != tokens[2] || last.Extra[listener.ExtraKeyShared] != true {
+						if last.Event != listener.EventLogin || last.Token != tokens[2] || last.LoginID != loginID ||
+							last.Device != "web" || last.DeviceID != "2" || last.Extra[listener.ExtraKeyShared] != true {
 							t.Fatalf("shared login event = %+v", last)
 						}
 					}

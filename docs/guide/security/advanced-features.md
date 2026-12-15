@@ -47,6 +47,10 @@ Service interfaces live in contract/nonce, contract/ticket, and contract/shortke
 
 Token introspection checks whether a token is currently active without renewing it. It returns ownership information, TTL, permissions, roles, token extra data, and an inactive reason.
 
+Introspection checks account and device restrictions, the inactivity policy, and the account Session. It does not renew a valid credential or update its last activity. If a locked recheck confirms inactivity expiry, it still retires the credential. The returned `ActiveTimeout` is the limit in seconds used by the successful check; `0` means no limit.
+
+Introspection reads the TTL before loading `Extra`. After resolving permissions and roles, it reads the primary token record once more to verify the account, login instance, and revocation status. If the credential has become inactive or the token has been reused, the result contains only `Active=false` and the reason. Missing expected `Extra` on a still-valid credential returns `ErrKeyNotFound`. Storage and provider failures return an error. The reads are not an atomic snapshot; `ExpiresIn` reflects the remaining seconds at the TTL lookup.
+
 ```go
 info, err := auth.IntrospectToken(ctx, token)
 if err != nil {
@@ -204,7 +208,7 @@ The event system can listen to login, logout, renewal, permission, role, ban, un
 ```go
 eventMgr := auth.EventManager()
 eventMgr.RegisterFunc(listener.EventAll, func(data *listener.EventData) {
-	fmt.Println(data.Event, data.LoginID, data.Token)
+	fmt.Println(data.Event, data.LoginID)
 })
 ```
 

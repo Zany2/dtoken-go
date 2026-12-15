@@ -40,6 +40,7 @@
 - [组件生态](guide/integration/component-ecosystem_zh.md) - 存储、编解码、日志、Token 生成器和协程池
 - [Redis 存储](guide/integration/redis-storage_zh.md) - Redis 存储配置详解
 - [核心流程测试](guide/integration/core-flow-testing_zh.md) - Gin 真实流程测试与 Redis 测试说明
+- [逻辑正确性与稳定性验收](guide/integration/validation_zh.md) - 内存回归、并发检查、Redis 测试边界与验收记录
 
 ### 参考资料
 
@@ -51,12 +52,17 @@
 
 ### 设计文档
 
+- [离线数据迁移](design/namespace-copy_zh.md) - 命名空间复制、凭据升级与切换前检查
 - [架构设计](design/architecture_zh.md) - 职责分层、依赖方向与装配路径
 - [源码目录](design/source-layout_zh.md) - 目录职责、引擎文件索引与代码放置规则
 - [模块化设计](design/modular_zh.md) - 包依赖、Go 模块边界与结构检查
 - [API 与生命周期](design/api-lifecycle_zh.md) - 公开 API、组件所有权与实例共享
 - [迁移指南](design/module-migration_zh.md) - 包路径升级、发布顺序与消费者验证
 - [自动续签设计](design/auto-renew_zh.md) - 异步续签原理
+
+### 历史验收资料
+
+[性能测量](design/performance-acceptance_zh.md)、[内存回归](design/memory-test-acceptance-20261128_zh.md)和[引擎逐方法审查](design/engine-method-audit-20261129_zh.md)保留了 2026 年 11 月的测试范围和原始数据索引。验证当前版本请从[正确性与稳定性检查](guide/integration/validation_zh.md)开始。
 
 ## 示例项目
 

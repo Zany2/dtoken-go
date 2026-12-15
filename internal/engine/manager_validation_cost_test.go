@@ -20,6 +20,7 @@ func TestManagerLoginChecksDeferSessionAndRenewalReads(t *testing.T) {
 		name       string
 		ttl        time.Duration
 		marker     bool
+		markerErr  error
 		ttlErr     error
 		wantRenew  int
 		wantMarker int64
@@ -27,6 +28,7 @@ func TestManagerLoginChecksDeferSessionAndRenewalReads(t *testing.T) {
 		{name: "above threshold", ttl: 30 * time.Second},
 		{name: "due", ttl: 2 * time.Second, wantRenew: 1, wantMarker: 1},
 		{name: "interval blocked", ttl: 2 * time.Second, marker: true, wantMarker: 1},
+		{name: "interval unavailable", ttl: 2 * time.Second, markerErr: errors.New("marker unavailable"), wantMarker: 1},
 		{name: "TTL unavailable", ttlErr: errors.New("TTL unavailable")},
 	} {
 		t.Run(input.name, func(t *testing.T) {
@@ -53,7 +55,7 @@ func TestManagerLoginChecksDeferSessionAndRenewalReads(t *testing.T) {
 				managerGetCountingStorage: &managerGetCountingStorage{Storage: &managerFixedRenewTTLStorage{
 					Storage: mgr.storage, key: mgr.getTokenKey(token), ttl: input.ttl,
 				}},
-				tokenKey: mgr.getTokenKey(token), renewKey: mgr.getRenewKey(token), ttlErr: input.ttlErr,
+				tokenKey: mgr.getTokenKey(token), renewKey: mgr.getRenewKey(token), ttlErr: input.ttlErr, markerErr: input.markerErr,
 			}
 			codec := &managerValidationCountingCodec{Codec: mgr.serializer}
 			mgr.storage, mgr.serializer = storage, codec
@@ -113,30 +115,28 @@ func TestManagerLoginChecksDeferSessionAndRenewalReads(t *testing.T) {
 // managerValidationCountingStorage separates renewal metadata reads from credential reads. managerValidationCountingStorage 分别统计续期元数据和凭据读取。
 type managerValidationCountingStorage struct {
 	*managerGetCountingStorage
-	tokenKey string
-	renewKey string
-	ttlErr   error
-	ttls     atomic.Int64
-	markers  atomic.Int64
+	tokenKey  string
+	renewKey  string
+	ttlErr    error
+	markerErr error
+	ttls      atomic.Int64
+	markers   atomic.Int64
 }
 
-// TTL counts token eligibility reads and can simulate their failure. TTL 统计 Token 续期资格读取，并可模拟故障。
+// TTL tracks token and interval lookups separately and can fail either one. TTL 分别统计 Token 与间隔标记查询，并可单独模拟故障。
 func (s *managerValidationCountingStorage) TTL(ctx context.Context, key string) (time.Duration, error) {
 	if key == s.tokenKey {
 		s.ttls.Add(1)
 		if s.ttlErr != nil {
 			return 0, s.ttlErr
 		}
+	} else if key == s.renewKey {
+		s.markers.Add(1)
+		if s.markerErr != nil {
+			return adapter.TTLNotFound, s.markerErr
+		}
 	}
 	return s.Storage.TTL(ctx, key)
-}
-
-// Exists counts renewal throttle lookups. Exists 统计续期间隔查询。
-func (s *managerValidationCountingStorage) Exists(ctx context.Context, key string) bool {
-	if key == s.renewKey {
-		s.markers.Add(1)
-	}
-	return s.Storage.Exists(ctx, key)
 }
 
 // managerValidationCountingCodec tracks decoded records without changing their representation. managerValidationCountingCodec 统计解码记录，保留原有数据表示。

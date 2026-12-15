@@ -213,4 +213,8 @@ func GetDisableDeviceAndDeviceIDTTL(ctx context.Context, loginID, device, device
 | `CloseAll() / DeleteAllManager()` | Close all current registrations |
 | `DeleteManager(authType...)` | Remove and close the selected Manager, reporting lookup errors |
 
+`GetManager`, `GetEventManager`, and `DeleteManager` accept at most one name. Omitting the name or passing a blank name selects the default. Multiple names return `ErrInvalidParam` and leave all registrations unchanged.
+
+Omit `Builder.AuthType` to build the default system. An explicitly blank name fails configuration validation. When using `New(mgr)`, obtain the Manager from a built Auth. Wrapping an uninitialized `Manager{}` makes `Auth.Manager()` return nil and both `CheckLogin` and `SetAuth` return `ErrManagerInvalidType`.
+
 Drain requests before closing or replacing engines. Registered and returned instances share an engine; declare shared components caller-owned with WithComponentOwnership. See [API and lifecycle](../design/api-lifecycle.md). Nonce, OAuth2, Ticket, and ShortKey use their own [services](../guide/security/advanced-features.md), rather than root auth methods.

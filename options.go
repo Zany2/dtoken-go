@@ -15,7 +15,7 @@ type LoginOptions struct {
 	Device string
 	// DeviceID stores the concrete device id. DeviceID 存储具体设备 ID。
 	DeviceID string
-	// Timeout stores custom token timeout. Timeout 存储自定义 Token 过期时间。
+	// Timeout overrides the initial lifetime when positive; renewal uses stored whole seconds rounded up. Timeout 为正时覆盖首次有效期，否则沿用全局配置；续期使用向上取整的存储秒数。
 	Timeout time.Duration
 	// ActiveTimeout requires DynamicActiveTimeout for nonzero overrides; zero inherits config and negative values disable inactivity expiry. ActiveTimeout 非零覆盖要求开启 DynamicActiveTimeout；零继承配置，负数禁用不活跃过期。
 	ActiveTimeout time.Duration
@@ -27,7 +27,7 @@ type LoginOptions struct {
 	TerminalExtra map[string]any
 	// IsConcurrent overrides concurrent login switch. IsConcurrent 覆盖并发登录开关。
 	IsConcurrent *bool
-	// IsShare overrides shared token switch. IsShare 覆盖共享 Token 开关。
+	// IsShare overrides reuse for concurrent login; only supplied device fields filter candidates. IsShare 覆盖并发登录的共享开关，仅按已提供的设备字段筛选候选终端。
 	IsShare *bool
 	// MaxLoginCount overrides max login count. MaxLoginCount 覆盖最大登录数量。
 	MaxLoginCount *int64
@@ -106,7 +106,7 @@ type PermissionOptions struct {
 	Token string
 	// Permission stores one permission. Permission 存储单个权限。
 	Permission string
-	// Permissions stores multiple permissions. Permissions 存储多个权限。
+	// Permissions adds requirements for batch operations only. Permissions 仅用于批量操作，可与 Permission 合并。
 	Permissions []string
 }
 
@@ -118,6 +118,16 @@ type RoleOptions struct {
 	Token string
 	// Role stores one role. Role 存储单个角色。
 	Role string
-	// Roles stores multiple roles. Roles 存储多个角色。
+	// Roles adds requirements for batch operations only. Roles 仅用于批量操作，可与 Role 合并。
 	Roles []string
+}
+
+// mergeAccessValues prepends a single grant without modifying the caller's list. mergeAccessValues 将单个权限或角色放在列表前，不修改调用方的切片。
+func mergeAccessValues(single string, values []string) []string {
+	if single == "" {
+		return values
+	}
+	merged := make([]string, 1, len(values)+1)
+	merged[0] = single
+	return append(merged, values...)
 }

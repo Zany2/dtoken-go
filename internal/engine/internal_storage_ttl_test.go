@@ -35,7 +35,15 @@ func TestManagerSessionTTLFailurePreservesOtherTerminals(t *testing.T) {
 				t.Fatal(err)
 			}
 			key := mgr.getSessionKey(id)
-			before := captureTerminalLifecycle(t, mgr, ctx, []string{key})
+			keys := []string{key}
+			if operation == "manual renewal" {
+				record, err := mgr.getTokenRecord(ctx, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				keys = append(keys, mgr.getTokenKey(token), mgr.getTokenDetailKey(record.AccessID))
+			}
+			before := captureTerminalLifecycle(t, mgr, ctx, keys)
 			storage := &managerSaveTTLStorage{Storage: mgr.storage, key: key, ttlErr: errors.New("TTL unavailable")}
 			mgr.storage = storage
 			pool := &managerQueuedMaintenancePool{}
@@ -49,7 +57,7 @@ func TestManagerSessionTTLFailurePreservesOtherTerminals(t *testing.T) {
 			case "shared login":
 				_, err = mgr.Login(ctx, id, "web")
 			case "manual renewal":
-				err = mgr.RenewTimeout(ctx, token, time.Minute)
+				err = mgr.RenewTimeout(ctx, token, 2*time.Minute)
 			case "automatic renewal":
 				err = mgr.CheckLogin(ctx, token)
 			case "forced renewal":

@@ -176,6 +176,37 @@ func TestPreparedExtraPublicationFailureCleansCandidate(t *testing.T) {
 	}
 }
 
+// TestLoginReportsCleanupFailures preserves both errors when publication and its cleanup fail. TestLoginReportsCleanupFailures 验证发布与清理同时失败时保留两项错误。
+func TestLoginReportsCleanupFailures(t *testing.T) {
+	ctx := context.Background()
+	for _, stage := range []string{"detail", "reverse index"} {
+		t.Run(stage, func(t *testing.T) {
+			m := newTestManager(t, nil)
+			const token, accessID = "cleanup-candidate", "cleanup-access"
+			store := &retirementCostStorage{Storage: m.storage, gets: make(map[string]int)}
+			primary, secondary := "injected state write failure", "injected cleanup failure"
+			if stage == "detail" {
+				store.failSetKey = m.getTokenDetailKey(accessID)
+				store.failDeleteKey = m.getTokenExtraKey(accessID)
+			} else {
+				store.failDeleteKey = m.getTokenRefreshKey(token)
+				store.failGetKey = m.getTokenKey(token)
+				primary, secondary = "injected cleanup failure", "injected read failure"
+			}
+			m.storage = store
+			events := registerTerminalLifecycleEvents(m)
+			opts := LoginOptions{LoginID: "cleanup-errors", Token: token, Extra: map[string]any{"key": "value"}}
+			got, err := m.loginWithOptionsInternal(ctx, opts, loginInternalOptions{accessID: accessID})
+			if got != "" || !errors.Is(err, derror.ErrStorageUnavailable) || !strings.Contains(err.Error(), primary) || !strings.Contains(err.Error(), secondary) {
+				t.Fatalf("publication result = %q, %v; want both errors", got, err)
+			}
+			if len(events()) != 0 || store.Exists(ctx, m.getSessionKey(opts.LoginID)) {
+				t.Fatal("failed publication reported success or retained a new Session")
+			}
+		})
+	}
+}
+
 // loginExtraEncodingCodec uses a custom wire prefix and reuses the buffer for standalone map encodings. loginExtraEncodingCodec 使用自定义数据前缀，并在独立映射编码间复用缓冲区。
 type loginExtraEncodingCodec struct {
 	adapter.Codec

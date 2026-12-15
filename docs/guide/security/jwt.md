@@ -8,20 +8,14 @@ Here dt names the root, adapter contract, and dgenerator generator/dgenerator. B
 
 The current project supports switching the token generation style to `JWT` through:
 
-- `dt.NewBuilder().TokenStyle(TokenStyleJWT)`
-- `dt.NewBuilder().JwtSecretKey(...)`
-- `dt.NewBuilder().JwtSecret(...)`
+- `dt.NewBuilder().TokenStyle(adapter.TokenStyleJWT).JwtSecretKey(key)`
+- `dt.NewBuilder().JwtSecret(key)` sets both the style and the key
 
 ## Important Note
 
 In the current implementation, JWT only changes the token format. It does not make the whole system fully stateless.
 
-These items are still stored on the server side after login:
-
-- `TokenInfo`
-- `Session`
-- auto-renew markers
-- activity timeout markers
+The server stores a primary token record, details and a Session, adding Extra, throttle and activity records as needed. Regular `CheckLogin` uses [server-side login state](../core/authentication.md). Calling `ValidateJWT` alone cannot detect a server-side logout or kickout.
 
 That means:
 
@@ -44,7 +38,7 @@ The current generator writes claims like:
 }
 ```
 
-Each independent issuance includes a random `jti` to distinguish tokens generated within the same second. Older tokens without `jti` remain readable.
+The built-in generator includes `loginId`, `device`, `deviceId` and `iat`, adding `exp` only for a positive global `Timeout`. Each independent issuance includes a random `jti` to distinguish tokens generated within the same second. Older tokens without `jti` remain readable.
 
 ## Basic Usage
 
@@ -65,6 +59,7 @@ func initDToken() {
         TokenStyle(adapter.TokenStyleJWT).
         JwtSecretKey("your-very-strong-secret-key").
         Timeout(2 * 60 * 60).
+        RenewMaxRefresh(3600).
         Build()
     if err != nil {
         panic(err)
@@ -88,6 +83,7 @@ auth, err := dt.NewBuilder().
     Storage(memory.NewStorage()).
     JwtSecret("your-very-strong-secret-key").
     Timeout(2 * 60 * 60).
+    RenewMaxRefresh(3600).
     Build()
 if err != nil {
     panic(err)
@@ -127,10 +123,10 @@ loginID, device, deviceID, err := generator.GetLoginInfoFromJWT(token)
 
 | Option | Description |
 |------|------|
-| `TokenStyle(TokenStyleJWT)` | enable JWT style |
+| `TokenStyle(adapter.TokenStyleJWT)` | enable JWT style |
 | `JwtSecretKey(key)` | set the JWT secret |
 | `JwtSecret(key)` | enable JWT and set the secret in one step |
-| `Timeout(seconds)` | controls both `exp` and server-side TTL |
+| `Timeout(seconds)` | Sets the lifetime used for `exp` by the built-in generator and the default server TTL. Per-login `LoginOptions.Timeout` overrides only the server TTL |
 | `AutoRenew(true)` | controls server-side renew behavior |
 
 `exp` is fixed at issuance. Server-side renewal does not rewrite the signed token, so `ParseJWT` / `ValidateJWT` still check its original expiration claim. Issue a new token when the JWT claim lifetime must be extended.

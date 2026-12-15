@@ -78,7 +78,7 @@ func TestCheckRejectsUnavailableManager(t *testing.T) {
 	if got, err := ResolveManagerFromContext(active.GetConfig().AuthType, managerSource{manager: closed}, dtoken.GetManager); err != nil || got != active {
 		t.Fatalf("explicit auth type manager = %v, error = %v", got, err)
 	}
-	for _, mgr := range []*manager.Manager{nil, closed} {
+	for _, mgr := range []*manager.Manager{nil, {}, closed} {
 		for _, req := range []Request{
 			{TokenValue: token, CheckLogin: true},
 			{TokenValue: token, CheckDisable: true},

@@ -21,17 +21,32 @@ The default permission matcher compares segments directly without allocating the
 package main
 
 import (
-    dt "github.com/Zany2/dtoken-go"
+    "context"
+    "log"
 
-    "github.com/Zany2/dtoken-go/storage/memory"
+    dt "github.com/Zany2/dtoken-go"
 )
 
-func initDToken() {
-    _, err := dt.NewBuilder().
-        Storage(memory.NewStorage()).
-        Build()
+func main() {
+    auth, err := dt.NewBuilder().Build()
     if err != nil {
-        panic(err)
+        log.Print(err)
+        return
+    }
+    defer auth.Close()
+
+    ctx := context.Background()
+    token, err := auth.LoginID(ctx, "10001")
+    if err != nil {
+        log.Print(err)
+        return
+    }
+    if err := auth.AddPermissionsByToken(ctx, token, []string{"user:read"}); err != nil {
+        log.Print(err)
+        return
+    }
+    if err := auth.CheckPermission(ctx, dt.PermissionOptions{Token: token, Permission: "user:read"}); err != nil {
+        log.Print(err)
     }
 }
 ```
@@ -40,7 +55,9 @@ func initDToken() {
 
 Token-based permission and role additions/removals validate credentials even when the list is `nil`, empty, or contains only empty strings. Invalid, retired, or inactive tokens return the corresponding error; reversible device restrictions require explicit checks at the access point. For valid credentials, an empty change does not write the session, emit change events, or schedule renewal or activity maintenance.
 
-Permission and role removal filters the stored list once using a set sized to the requested values, without building a second set of all existing account values. Remaining entries keep their original order; change events contain each actually removed value once, in first-request order. No-match removals reuse the unchanged list and skip Session writes and change events. These are local processing improvements; storage reads and authentication checks are unchanged.
+Token-based permission and role changes normally read the Token details and Session once each. Before saving a change, the manager reads the primary record again to verify the account, login instance (`AccessID`), and revocation status. If the original login has expired, been revoked, or been replaced, the operation returns `ErrInvalidToken` without updating the Session, emitting a change event, or scheduling maintenance for that request. The recheck and the write are separate storage operations.
+
+Adding an existing value or removing an absent value skips the final recheck, Session write, and change event. Nonempty token-based requests still count toward configured activity tracking and automatic renewal. Bulk removal preserves the order of remaining entries and reports each removed value once, in the order it first appeared in the request.
 
 ### Add Permissions
 
@@ -134,11 +151,6 @@ Wildcard matching supports `*` and works segment by segment:
 | `user:*:view` | matches three-part permissions | `user:profile:view` |
 | `admin/*` | `/` is also supported as a separator | `admin/read` |
 
-Two important implementation details:
-
-1. The separator is detected automatically, defaulting to `:` and switching to `/` when the pattern contains `/`
-2. Segment counts must be equal, which prevents overly broad matches
-
 ```go
 ctx := context.Background()
 
@@ -178,6 +190,8 @@ err = dt.CheckRoleAnd(ctx, "10001", []string{"admin", "editor"})
 
 ## Disable APIs
 
+Permission and role checks do not automatically check service restrictions. Check the relevant service at the business entry point. See [restrictions](disable.md) for the scope and lifetime of each type.
+
 ### Account Disable
 
 ```go
@@ -194,11 +208,7 @@ ttl, err := dt.GetDisableTTL(ctx, "10001")
 _ = dt.Untie(ctx, "10001")
 ```
 
-`GetDisableTTL()` returns:
-
-- `-2`: not disabled
-- `-1`: permanently disabled
-- `>0`: remaining seconds
+`GetDisableTTL` returns whole seconds and can report `0` for less than one second remaining. See [disable status and TTL](disable.md) for all return values.
 
 ### Service-Level Disable
 
@@ -213,7 +223,8 @@ _ = dt.DisableServiceLevelWithReason(ctx, "10001", "comment", 3, 30*time.Minute,
 serviceDisabled := dt.IsDisableService(ctx, "10001", "comment")
 levelDisabled := dt.IsDisableServiceLevel(ctx, "10001", "comment", 2)
 
-err := dt.CheckDisableService(ctx, "10001", []string{"comment", "post"})
+services := []string{"comment", "post"}
+err := dt.CheckDisableService(ctx, "10001", services...)
 err = dt.CheckDisableServiceLevel(ctx, "10001", "comment", 2)
 
 serviceInfo, err := dt.GetDisableServiceInfo(ctx, "10001", "comment")

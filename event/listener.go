@@ -4,6 +4,7 @@ package event
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	adapter "github.com/Zany2/dtoken-go/contract"
@@ -165,7 +166,7 @@ func NewManager(loggers ...adapter.Log) *Manager {
 
 	// panicHandler binds initialized logger panicHandler 绑定已初始化 logger。
 	m.panicHandler = func(event Event, data *EventData, recovered any) {
-		logger.Errorf(
+		logDiagnostic(logger.Errorf,
 			"listener.Manager: event callback panic recovered, event=%s, panic=%v",
 			event, recovered,
 		)
@@ -467,25 +468,28 @@ func (m *Manager) hasListenerIDLocked(listenerID string) bool {
 
 // Trigger dispatches on the caller; accepted pool listeners are not awaited, while rejected listeners execute inline. Trigger 在调用方分发，已被池接收的监听器不等待，拒绝的监听器内联执行。
 func (m *Manager) Trigger(data *EventData) {
-	if data == nil || !m.NeedsDispatch(data.Event) {
-		return
-	}
-	m.trigger(cloneEventData(data), false)
+	m.trigger(data, false, false)
 }
 
-// trigger dispatches one owned snapshot and optionally forces inline listeners. trigger 分发独立快照，并按需强制内联执行监听器。
-func (m *Manager) trigger(data *EventData, synchronous bool) {
+// trigger takes one dispatch snapshot and reuses payloads already owned by TriggerAsync. trigger 一次取得分发快照，并复用 TriggerAsync 已持有的载荷。
+func (m *Manager) trigger(data *EventData, synchronous, owned bool) {
 	if data == nil {
 		return
-	}
-
-	if data.Timestamp == 0 {
-		data.Timestamp = time.Now().Unix()
 	}
 
 	listenersToCall, filters, enableStats, logger, enabled := m.snapshot(data.Event)
 	if !enabled {
 		return
+	}
+
+	// Only callbacks need a mutable payload. Statistics and diagnostics use scalar fields. 仅回调需要可变载荷，统计和诊断只使用标量字段。
+	if len(filters) != 0 || len(listenersToCall) != 0 {
+		if !owned {
+			data = cloneEventData(data)
+		}
+		if data.Timestamp == 0 {
+			data.Timestamp = time.Now().Unix()
+		}
 	}
 
 	for _, filter := range filters {
@@ -499,11 +503,15 @@ func (m *Manager) trigger(data *EventData, synchronous bool) {
 	}
 
 	if logger != nil {
-		logger.Infof(
+		timestamp := data.Timestamp
+		if timestamp == 0 {
+			timestamp = time.Now().Unix()
+		}
+		logDiagnostic(logger.Infof,
 			"listener.Manager.Trigger: event triggered, event=%s, authType=%s, timestamp=%d, listeners=%d",
 			data.Event,
 			data.AuthType,
-			data.Timestamp,
+			timestamp,
 			len(listenersToCall),
 		)
 	}
@@ -577,20 +585,15 @@ func (m *Manager) TriggerAsync(data *EventData) {
 	}
 
 	m.startAsync(func() {
-		m.trigger(snapshot, false)
+		m.trigger(snapshot, false, true)
 	}, func() {
-		m.trigger(snapshot, true)
+		m.trigger(snapshot, true, true)
 	})
 }
 
 // TriggerSync executes direct listeners synchronously in priority order without submitting or waiting on pool workers. TriggerSync 按优先级同步执行直接监听器，不提交或等待池任务。
 func (m *Manager) TriggerSync(data *EventData) {
-	if data == nil || !m.NeedsDispatch(data.Event) {
-		return
-	}
-	snapshot := cloneEventData(data)
-
-	m.trigger(snapshot, true)
+	m.trigger(data, true, false)
 }
 
 // startAsync tracks pool execution or a synchronous fallback without creating goroutines. startAsync 跟踪池执行或同步回退，不创建 goroutine。
@@ -606,7 +609,21 @@ func (m *Manager) startAsync(task, fallback func()) {
 	}
 
 	if pool != nil {
-		if err := pool.Submit(func() { run(task) }); err == nil {
+		// A submission panic falls back only if the worker has not started. 提交异常时仅在工作线程尚未领取任务的情况下回退。
+		var claimed atomic.Bool
+		accepted := func() (ok bool) {
+			defer func() {
+				if recover() != nil {
+					ok = false
+				}
+			}()
+			return pool.Submit(func() {
+				if !claimed.Swap(true) {
+					run(task)
+				}
+			}) == nil
+		}()
+		if accepted || claimed.Swap(true) {
 			return
 		}
 	}
@@ -636,10 +653,15 @@ func (m *Manager) safeFilter(filter EventFilter, data *EventData) (allowed bool)
 		return true
 	}
 
+	// Filters may enrich the payload, but routing was fixed when the listener snapshot was taken. 过滤器可补充载荷，但事件类型在取得监听器快照时已确定。
+	event := data.Event
 	defer func() {
+		if data.Event != event {
+			data.Event = event
+		}
 		if recovered := recover(); recovered != nil {
 			allowed = false
-			m.handlePanic(data.Event, data, recovered)
+			m.handlePanic(event, data, recovered)
 		}
 	}()
 
@@ -652,9 +674,11 @@ func (m *Manager) safeCall(listener Listener, data *EventData) {
 		return
 	}
 
+	event := data.Event
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			m.handlePanic(data.Event, data, recovered)
+			data.Event = event
+			m.handlePanic(event, data, recovered)
 		}
 	}()
 
@@ -673,7 +697,7 @@ func (m *Manager) handlePanic(event Event, data *EventData, recovered any) {
 
 	defer func() {
 		if handlerPanic := recover(); handlerPanic != nil && logger != nil {
-			logger.Errorf(
+			logDiagnostic(logger.Errorf,
 				"listener.Manager: panic handler panic recovered, event=%s, panic=%v",
 				event, handlerPanic,
 			)
@@ -681,6 +705,12 @@ func (m *Manager) handlePanic(event Event, data *EventData, recovered any) {
 	}()
 
 	handler(event, data, recovered)
+}
+
+// logDiagnostic prevents a failing logger from interrupting listeners or panic handling. logDiagnostic 避免日志器故障中断监听器或异常处理。
+func logDiagnostic(write func(string, ...any), format string, args ...any) {
+	defer func() { _ = recover() }()
+	write(format, args...)
 }
 
 // Wait waits until the manager has no accepted asynchronous tasks. Wait 等待 Manager 已接收的异步任务全部完成。

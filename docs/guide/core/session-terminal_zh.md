@@ -39,7 +39,9 @@ value, exists, err := dt.GetSessionValueByToken(ctx, token, "theme")
 err = dt.DeleteSessionValueByToken(ctx, token, "theme")
 ```
 
-按 Token 设置或删除数据时，先读取主映射及详情定位账号，再在账号锁内复核同一生命周期并加载一次 Session，避免等待锁期间 Token 被注销或复用后继续写入。正常路径读取两次主映射及对应详情、一次 Session，Session 只解码一次；启用不活跃超时时另读活跃记录，不读取 Token Extra。按 Token 查询数据读取主映射、详情及 Session。基础登录校验使用独立轻量入口，不承担这些详情读取。
+按 Token 设置或删除数据时，先读取主记录定位账号，再在账号锁内复核登录批次、读取详情并加载 Session。实际写入前，框架再次核对主记录中的账号、`AccessID` 和撤销状态。如果读取 Session 期间 Token 已过期、被撤销或被新登录复用，旧请求会停止写入。复核与写入是两个独立的存储操作。
+
+正常写入读取三次主记录、一次详情和一次 Session。删除不存在的字段只读取两次主记录。按 Token 查询数据时，主记录、详情和 Session 各读取一次。启用不活跃超时时另读活跃记录，以上操作均不读取 Token Extra。
 
 按账号调用 `SetSessionValue`、`GetSessionValue`、`DeleteSessionValue` 直接访问该账号的 Session，不校验 Token。数据写入保留已有 Session TTL，删除不存在的字段不编码或写回；这些数据接口不触发自动续期或活跃刷新。按 Token 操作仍拒绝缺失、损坏或属于其他认证体系的 Session，不活跃超时的清理事件在释放账号锁后发布。以上读取次数针对正常路径，超时清理和失败路径另有开销。
 
@@ -76,6 +78,8 @@ terminals, err := dt.GetTerminalListByLoginID(ctx, "10001")
 terminals, err = dt.GetTerminalListByLoginIDAndDevice(ctx, "10001", "web")
 ```
 
+Session 不存在或没有匹配设备时，终端列表均返回空切片，编码为 JSON 时为 `[]`。有效 Token 列表、在线计数和最新 Token 查询会先跳过账号与 Session 不一致的终端索引，不读取这些条目的凭据。
+
 ## 获取最新 Token
 
 Manager 的 `GetTerminalListByLoginID` 和 `GetTokenValueByLoginID` 最多接受一个可选设备类型，多余参数返回错误。
@@ -89,7 +93,7 @@ token, err = dt.GetTokenValueByLoginIDAndDevice(ctx, "10001", "web")
 
 ```go
 err := dt.ForEachTerminal(ctx, "10001", func(info dt.TerminalInfo) bool {
-    fmt.Println(info.Device, info.DeviceID, info.Token)
+    fmt.Println(info.Device, info.DeviceID)
     return true
 })
 
@@ -99,6 +103,8 @@ err = dt.ForEachTerminalByDevice(ctx, "10001", "web", func(info dt.TerminalInfo)
 ```
 
 回调返回 `false` 时会停止遍历。
+
+## 终端快照与按需清理
 
 终端列表、遍历及未开启 `checkAlive` 的 Token 列表返回存储快照，可能包含过期或陈旧条目；查询不会删除这些记录。Session 数据中的“键存在且值为 nil”与“键不存在”由 `GetSessionValue` / `GetSessionValueByToken` 的布尔返回值区分。
 
@@ -114,7 +120,7 @@ err = dt.ForEachTerminalByDevice(ctx, "10001", "web", func(info dt.TerminalInfo)
 
 鉴权或刷新发现不活跃超时时，仍保留下线前的生命周期复核，并将复核结果用于状态和 Extra 清理。整理仅修改内存中的终端列表，Session 保存由登录流程统一完成；清理中途失败不会提前写回不完整列表，也不回滚此前已经完成的凭据下线。
 
-未触发整理时，新登录保留仍存在的 Session 及其账号数据；自然过期条目不会触发即时下线事件。高频登录、无限终端数且 Session 长期存活时，索引可能持续增长；Session 读取和序列化仍随列表大小增加。本轮不增加后台全库清理器。
+未触发整理时，新登录保留仍存在的 Session 及其账号数据；自然过期条目不会触发即时下线事件。高频登录、无限终端数且 Session 长期存活时，索引可能持续增长；Session 读取和序列化仍随列表大小增加。框架不会在后台扫描全库清理终端。
 
 实际执行整理但没有删除条目时，直接保留原终端切片，不构建候选列表。首次删除时才复制此前保留的条目，并按顺序收集后续存活条目；原底层数组不变，后续读取失败时也保持原内存列表，成功后才替换列表并交由调用方保存。这项优化减少临时列表分配，不减少凭据读取，不改变严格生命周期校验或 Session 存储格式。
 
@@ -125,7 +131,9 @@ tokens, err := dt.SearchTokenValue(ctx, "keyword", 0, 20)
 sessions, err := dt.SearchSessionId(ctx, "keyword", 0, 20)
 ```
 
-这些能力依赖存储实现支持 key 扫描。内置内存存储和 Redis 存储均支持。
+两个方法需要存储实现 `ScannerStorage`，内置内存和 Redis 存储均支持。搜索仅检查当前认证体系下对应类型的键，按字面子串匹配关键词，忽略空标识，按字符串升序排序并去重后分页。空关键词匹配所有非空标识。搜索不会读取记录内容或校验登录状态，因此结果可能包含仍保留下线标记的 Token。
+
+`start` 从 0 开始，负数按 0 处理。`size` 为 `-1` 时返回从 `start` 开始的全部结果，为 `0` 时直接返回空页，小于 `-1` 时返回 `ErrInvalidParam`。分页只限制返回条数，非空页查询仍需扫描匹配的键。扫描取消或超时时不返回部分结果，可用 `errors.Is` 判断 `context.Canceled` 或 `context.DeadlineExceeded`。
 
 ## logout、kickout、replace 区别
 

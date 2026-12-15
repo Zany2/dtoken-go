@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
 
@@ -181,6 +182,12 @@ func (s *Storage) Keys(ctx context.Context, pattern string) ([]string, error) {
 	if pattern == "" {
 		pattern = "*"
 	}
+
+	// Recognize prefix* and prefix*keyword* once per scan. Escapes and complex globs retain the general matcher. 每次扫描只识别一次前缀和关键词模式，转义及复杂通配符沿用通用匹配器。
+	literal, trailingStar := strings.CutSuffix(pattern, "*")
+	prefix, keyword, _ := strings.Cut(literal, "*")
+	simple := trailingStar && !strings.ContainsAny(literal, "?[\\") && !strings.Contains(keyword, "*")
+
 	items := s.c.Items()
 	now := time.Now().UnixNano()
 	keys := make([]string, 0, len(items))
@@ -195,9 +202,16 @@ func (s *Storage) Keys(ctx context.Context, pattern string) ([]string, error) {
 			// A snapshot cannot authorize deleting a concurrently replaced value. 快照不能用于删除可能已被并发替换的值。
 			continue
 		}
-		if matchPattern(k, pattern) {
+		if simple {
+			if suffix, ok := strings.CutPrefix(k, prefix); ok && strings.Contains(suffix, keyword) {
+				keys = append(keys, k)
+			}
+		} else if matchPattern(k, pattern) {
 			keys = append(keys, k)
 		}
+	}
+	if err := checkContext(ctx); err != nil {
+		return nil, err
 	}
 	return keys, nil
 }

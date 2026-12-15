@@ -184,6 +184,7 @@ func TestManagerTTLConversions(t *testing.T) {
 		{name: "not found", ttl: adapter.TTLNotFound, seconds: -2},
 		{name: "no expire", ttl: adapter.TTLNoExpire, seconds: -1},
 		{name: "positive", ttl: 91 * time.Second, seconds: 91},
+		{name: "large fractional", ttl: 9_000_000_000*time.Second - time.Nanosecond, seconds: 8_999_999_999},
 		{name: "zero", ttl: 0, seconds: 0},
 		{name: "other negative", ttl: -3 * time.Second, seconds: 0},
 	} {
@@ -284,8 +285,8 @@ func TestManagerTokenStateHelpers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = manager.applyLogoutModeToToken(ctx, token, record, tt.mode); err != nil {
-				t.Fatalf("applyLogoutModeToToken() error = %v", err)
+			if retired, err := manager.applyLogoutModeToToken(ctx, token, record, tt.mode); err != nil || !retired {
+				t.Fatalf("applyLogoutModeToToken() = %v, %v", retired, err)
 			}
 			if err = manager.CheckLogin(ctx, token); !errors.Is(err, tt.want) {
 				t.Fatalf("CheckLogin() error = %v, want %v", err, tt.want)
@@ -294,11 +295,11 @@ func TestManagerTokenStateHelpers(t *testing.T) {
 	}
 
 	manager := newTestManager(t, nil)
-	if err := manager.applyLogoutModeToToken(ctx, "missing", nil, config.LogoutMode("invalid")); !errors.Is(err, derror.ErrInvalidParam) {
-		t.Fatalf("applyLogoutModeToToken(invalid) error = %v, want ErrInvalidParam", err)
+	if retired, err := manager.applyLogoutModeToToken(ctx, "missing", nil, config.LogoutMode("invalid")); retired || !errors.Is(err, derror.ErrInvalidParam) {
+		t.Fatalf("applyLogoutModeToToken(invalid) = %v, %v, want false, ErrInvalidParam", retired, err)
 	}
-	if err := manager.setTokenStateWithRecord(ctx, "state-only", nil, TokenStateKickOut, time.Minute); err != nil {
-		t.Fatalf("setTokenStateWithRecord() error = %v", err)
+	if written, err := manager.setTokenStateWithRecord(ctx, "state-only", nil, TokenStateKickOut, time.Minute); err != nil || !written {
+		t.Fatalf("setTokenStateWithRecord() = %v, %v", written, err)
 	}
 	value, err := requireManagerTestStorage(t, manager).Get(ctx, manager.getTokenKey("state-only"))
 	if err != nil {
@@ -359,8 +360,8 @@ func TestManagerStorageHelpers(t *testing.T) {
 	if err != nil || stored {
 		t.Fatalf("non-atomic saveToStorageIfAbsent(second) = %v, %v, want false, nil", stored, err)
 	}
-	if _, err = manager.searchKeys(ctx, "*", 0, -1); !errors.Is(err, derror.ErrStorageUnavailable) {
-		t.Fatalf("searchKeys(non-scanner) = %v, want ErrStorageUnavailable", err)
+	if _, err = manager.searchValues(ctx, "", "", 0, -1); !errors.Is(err, derror.ErrStorageUnavailable) {
+		t.Fatalf("searchValues(non-scanner) = %v, want ErrStorageUnavailable", err)
 	}
 
 	manager = newTestManager(t, nil)
@@ -369,33 +370,36 @@ func TestManagerStorageHelpers(t *testing.T) {
 			t.Fatalf("Set(%s) error = %v", key, err)
 		}
 	}
-	keys, err := manager.searchKeys(ctx, "search/*", -1, 2)
+	keys, err := manager.searchValues(ctx, "", "search/", -1, 2)
 	if err != nil || !reflect.DeepEqual(keys, []string{"search/a", "search/b"}) {
-		t.Fatalf("searchKeys(first page) = %v, %v, want [search/a search/b], nil", keys, err)
+		t.Fatalf("searchValues(first page) = %v, %v, want [search/a search/b], nil", keys, err)
 	}
-	keys, err = manager.searchKeys(ctx, "search/*", 1, 0)
+	keys, err = manager.searchValues(ctx, "", "search/", 1, 0)
 	if err != nil || len(keys) != 0 {
-		t.Fatalf("searchKeys(size zero) = %v, %v, want empty, nil", keys, err)
+		t.Fatalf("searchValues(size zero) = %v, %v, want empty, nil", keys, err)
 	}
-	keys, err = manager.searchKeys(ctx, "search/*", 0, -1)
+	keys, err = manager.searchValues(ctx, "", "search/", 0, -1)
 	if err != nil || !reflect.DeepEqual(keys, []string{"search/a", "search/b", "search/c"}) {
-		t.Fatalf("searchKeys(all) = %v, %v, want all keys, nil", keys, err)
+		t.Fatalf("searchValues(all) = %v, %v, want all keys, nil", keys, err)
 	}
-	if _, err = manager.searchKeys(ctx, "search/*", 0, -2); !errors.Is(err, derror.ErrInvalidParam) {
-		t.Fatalf("searchKeys(invalid size) error = %v, want ErrInvalidParam", err)
+	if _, err = manager.searchValues(ctx, "", "search/", 0, -2); !errors.Is(err, derror.ErrInvalidParam) {
+		t.Fatalf("searchValues(invalid size) error = %v, want ErrInvalidParam", err)
 	}
-	keys, err = manager.searchKeys(ctx, "search/*", 99, 2)
+	keys, err = manager.searchValues(ctx, "", "search/", 99, 2)
 	if err != nil || len(keys) != 0 {
-		t.Fatalf("searchKeys(out of range) = %v, %v, want empty, nil", keys, err)
+		t.Fatalf("searchValues(out of range) = %v, %v, want empty, nil", keys, err)
 	}
-	values, err := manager.searchValues(ctx, "search/*", "search/", 0, -1)
+	values, err := manager.searchValues(ctx, "search/", "", 0, -1)
 	if err != nil || !reflect.DeepEqual(values, []string{"a", "b", "c"}) {
 		t.Fatalf("searchValues() = %v, %v, want [a b c], nil", values, err)
 	}
 
 	manager.storage = &managerScannerErrorStorage{managerTestStorage: newManagerTestStorage()}
-	if _, err = manager.searchKeys(ctx, "*", 0, -1); !errors.Is(err, derror.ErrStorageUnavailable) {
-		t.Fatalf("searchKeys(scanner error) = %v, want ErrStorageUnavailable", err)
+	if empty, err := manager.searchValues(ctx, "", "", 0, 0); err != nil || empty == nil || len(empty) != 0 {
+		t.Fatalf("zero-size page reached scanner: keys=%v error=%v", empty, err)
+	}
+	if _, err = manager.searchValues(ctx, "", "", 0, -1); !errors.Is(err, derror.ErrStorageUnavailable) {
+		t.Fatalf("searchValues(scanner error) = %v, want ErrStorageUnavailable", err)
 	}
 }
 
@@ -544,22 +548,29 @@ func TestManagerLoginWriteLockSerializesAndCleans(t *testing.T) {
 		t.Fatal("lockLoginWrite(empty) returned nil unlock")
 	}
 
-	firstUnlock := manager.lockLoginWrite("lock-user")
-	started := make(chan struct{})
 	acquired := make(chan struct{})
-	go func() {
-		close(started)
-		secondUnlock := manager.lockLoginWrite("lock-user")
-		close(acquired)
-		secondUnlock()
+	func() {
+		firstUnlock := manager.lockLoginWrite("lock-user")
+		defer firstUnlock()
+		go func() {
+			secondUnlock := manager.lockLoginWrite("lock-user")
+			close(acquired)
+			secondUnlock()
+		}()
+
+		// Observe the queued writer before checking exclusion. 确认第二个写入者已登记，再检查互斥性。
+		waitForManagerTest(t, time.Second, func() bool {
+			manager.loginLocksMu.Lock()
+			defer manager.loginLocksMu.Unlock()
+			entry := manager.loginLocks["lock-user"]
+			return entry != nil && entry.refs == 2
+		})
+		select {
+		case <-acquired:
+			t.Fatal("second lock acquired before first unlock")
+		default:
+		}
 	}()
-	<-started
-	select {
-	case <-acquired:
-		t.Fatal("second lock acquired before first unlock")
-	case <-time.After(20 * time.Millisecond):
-	}
-	firstUnlock()
 	select {
 	case <-acquired:
 	case <-time.After(time.Second):
@@ -658,3 +669,25 @@ func (managerSubmitErrorPool) Stats() (int, int, float64) { return 0, 0, 0 }
 
 var _ adapter.Storage = (*managerStorageOnly)(nil)
 var _ adapter.ScannerStorage = (*managerScannerErrorStorage)(nil)
+
+// TestTerminalRemovalOrderAndOwnership checks stable filtering and detached results. TestTerminalRemovalOrderAndOwnership 验证稳定筛选和独立的移除结果。
+func TestTerminalRemovalOrderAndOwnership(t *testing.T) {
+	entries := []TerminalInfo{{Token: "a", Device: "web"}, {Token: "b", Device: "mobile"}, {Token: "c", Device: "web"}, {Token: "d", Device: "mobile"}}
+	sess := &Session{TerminalInfos: entries}
+	if removed := sessionRemoveTerminalByDevice(sess, "tablet"); len(removed) != 0 || &entries[0] != &sess.TerminalInfos[0] {
+		t.Fatal("unmatched scope copied or changed the terminal list")
+	}
+	removed := sessionRemoveTerminalByDevice(sess, "web")
+	if len(removed) != 2 || removed[0].Token != "a" || removed[1].Token != "c" ||
+		len(sess.TerminalInfos) != 2 || sess.TerminalInfos[0].Token != "b" || sess.TerminalInfos[1].Token != "d" {
+		t.Fatalf("removed=%+v kept=%+v", removed, sess.TerminalInfos)
+	}
+	if entries[2].Token != "" || entries[3].Token != "" {
+		t.Fatal("unused slots retained terminal references")
+	}
+	all := sessionRemoveAllTerminals(sess)
+	sess.TerminalInfos = append(sess.TerminalInfos, TerminalInfo{Token: "new"})
+	if all[0].Token != "b" || all[1].Token != "d" {
+		t.Fatal("new terminal overwrote detached entries")
+	}
+}

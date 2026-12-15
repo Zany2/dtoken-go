@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
@@ -48,13 +49,9 @@ func TestManagerRefreshOperationCosts(t *testing.T) {
 					if err != nil || events != 1 {
 						t.Fatalf("operation = %v, events=%d", err, events)
 					}
-					wantGets, wantDecodes := 2, 2
-					if mode == "atomic" {
-						if operation == "revoke" {
-							wantGets = 1
-						} else {
-							wantDecodes = 3
-						}
+					wantGets, wantDecodes := 2, 1
+					if mode == "atomic" && operation == "revoke" {
+						wantGets = 1
 					}
 					if storage.refreshGets != wantGets || codec.refreshDecodes != wantDecodes || storage.consumes != 1 {
 						t.Fatalf("refresh GETs/decodes/consumes = %d/%d/%d, want %d/%d/1", storage.refreshGets, codec.refreshDecodes, storage.consumes, wantGets, wantDecodes)
@@ -83,6 +80,23 @@ func TestManagerRefreshOperationCosts(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// TestRefreshSnapshotStorageValues checks that switching representations preserves byte identity. TestRefreshSnapshotStorageValues 验证存储表示变化不影响相同字节的匹配。
+func TestRefreshSnapshotStorageValues(t *testing.T) {
+	const original = "refresh\x00\xff"
+	for _, tc := range []struct {
+		value any
+		want  error
+	}{
+		{original, nil}, {[]byte(original), nil},
+		{original + "x", derror.ErrInvalidRefreshToken}, {[]byte("refresh"), derror.ErrInvalidRefreshToken},
+		{nil, derror.ErrInvalidRefreshToken}, {struct{}{}, derror.ErrTypeConvert},
+	} {
+		if err := verifyRefreshSnapshot(tc.value, original); !errors.Is(err, tc.want) {
+			t.Fatalf("snapshot comparison for %T = %v, want %v", tc.value, err, tc.want)
 		}
 	}
 }
@@ -139,11 +153,75 @@ func TestManagerRefreshConsumptionFailures(t *testing.T) {
 	}
 }
 
+// TestRefreshAccessStateBoundary distinguishes natural expiry from retirement and incomplete access records. TestRefreshAccessStateBoundary 区分自然到期、明确下线和访问记录不完整。
+func TestRefreshAccessStateBoundary(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"basic", "atomic"} {
+		for _, state := range []TokenState{"missing detail", "corrupt primary", TokenStateLogout, TokenStateKickOut, TokenStateReplaced, TokenStateActiveTimeout, "later login"} {
+			t.Run(mode+"/"+string(state), func(t *testing.T) {
+				m := newTestManager(t, func(cfg *config.Config) { cfg.MaxLoginCount = config.NoLimit })
+				pair, err := m.LoginWithRefreshToken(ctx, "refresh-state", "web")
+				if err != nil {
+					t.Fatal(err)
+				}
+				record, err := m.getTokenRecord(ctx, pair.AccessToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := m.getTokenKey(pair.AccessToken)
+				reverse := m.getTokenRefreshKey(pair.AccessToken)
+				switch state {
+				case "missing detail":
+					err = m.storage.Delete(ctx, m.getTokenDetailKey(record.AccessID))
+				case "corrupt primary":
+					err = m.storage.Set(ctx, key, "invalid", time.Minute)
+				case "later login":
+					if err = m.storage.Delete(ctx, key); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = m.LoginWithOptions(ctx, LoginOptions{LoginID: "other-account", Token: pair.AccessToken}); err != nil {
+						t.Fatal(err)
+					}
+					err = m.Kickout(ctx, pair.AccessToken)
+				default:
+					_, err = m.setTokenStateWithRecord(ctx, pair.AccessToken, record, state, time.Minute)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				storage, _ := instrumentRefreshOperation(m, pair, mode)
+				events := registerTerminalLifecycleEvents(m)
+				next, err := m.RefreshToken(ctx, pair.RefreshToken)
+				if state == "later login" {
+					if err != nil || next == nil || next.LoginID != pair.LoginID {
+						t.Fatalf("independent refresh failed: %v", err)
+					}
+					if err = m.CheckLogin(ctx, pair.AccessToken); !errors.Is(err, derror.ErrTokenKickout) {
+						t.Fatalf("later login marker changed: %v", err)
+					}
+					return
+				}
+				damaged := state == "missing detail" || state == "corrupt primary"
+				want := derror.ErrInvalidRefreshToken
+				if damaged {
+					want = derror.ErrInvalidToken
+				}
+				if next != nil || !errors.Is(err, want) || len(events()) != 0 {
+					t.Fatalf("refresh error = %v, want %v, events = %d", err, want, len(events()))
+				}
+				if m.storage.Exists(ctx, storage.refreshKey) != damaged || m.storage.Exists(ctx, reverse) != damaged {
+					t.Fatal("unexpected refresh credential or reverse binding state")
+				}
+			})
+		}
+	}
+}
+
 // TestManagerRefreshAtomicConsumptionChecksIdentity keeps access cleanup bound to the preflight identity. TestManagerRefreshAtomicConsumptionChecksIdentity 验证访问清理仍绑定预检身份。
 func TestManagerRefreshAtomicConsumptionChecksIdentity(t *testing.T) {
 	ctx := context.Background()
 	for _, operation := range []string{"rotate", "revoke"} {
-		for _, field := range []string{"account", "access token", "access identity", "creation time"} {
+		for _, field := range []string{"account", "access token", "access identity", "creation time", "device", "activity policy", "extension"} {
 			t.Run(operation+"/"+field, func(t *testing.T) {
 				mgr := newTestManager(t, func(cfg *config.Config) { cfg.AutoRenew = false })
 				pair, err := mgr.LoginWithRefreshToken(ctx, "refresh-owner", "web")
@@ -163,6 +241,12 @@ func TestManagerRefreshAtomicConsumptionChecksIdentity(t *testing.T) {
 					record.AccessID += "-changed"
 				case "creation time":
 					record.CreateTime++
+				case "device":
+					record.DeviceID += "-changed"
+				case "activity policy":
+					record.ActiveTTL = 45
+				case "extension":
+					record.Extra = map[string]any{"changed": true}
 				}
 				encoded, err := mgr.serializer.Encode(record)
 				if err != nil {

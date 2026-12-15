@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Zany2/dtoken-go/config"
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
@@ -239,16 +238,15 @@ func (m *Manager) GetTerminalInfoByToken(ctx context.Context, tokenValue string)
 		return nil, err
 	}
 
-	// Search terminal info 查找终端信息。
-	for _, ti := range sess.TerminalInfos {
-		if ti.Token == tokenValue && terminalMatchesTokenRecord(sess.LoginID, ti, record) {
-			// Only successful terminal queries count as activity. 仅成功的终端查询触发活跃维护。
-			m.submitLoginMaintenance(tokenValue, record.loginIdentity(), m.resolveActiveTimeoutFromSeconds(record.ActiveTimeout))
-			return &ti, nil
-		}
+	ti := findTokenTerminal(sess, tokenValue, record)
+	if ti == nil {
+		return nil, derror.ErrInvalidToken
 	}
 
-	return nil, derror.ErrInvalidToken
+	// Only successful terminal queries count as activity. 仅成功的终端查询触发活跃维护。
+	m.submitLoginMaintenance(tokenValue, record.loginIdentity(), m.resolveActiveTimeoutFromSeconds(record.ActiveTimeout))
+	result := *ti
+	return &result, nil
 }
 
 // GetTokenValueByLoginID retrieves the latest token for a login ID, optionally filtered by device. GetTokenValueByLoginID 获取指定登录 ID 的最新 Token，可选按设备类型过滤。
@@ -291,7 +289,7 @@ func (m *Manager) GetTokenValueByLoginID(ctx context.Context, loginID string, de
 		if targetDevice != "" && terminal.Device != targetDevice {
 			continue
 		}
-		alive, err := m.checkTerminalEntryAlive(ctx, *terminal, sess, cache)
+		alive, err := m.checkTerminalEntryAlive(ctx, terminal, sess, cache)
 		if err != nil {
 			return "", err
 		}
@@ -309,10 +307,7 @@ func (m *Manager) SearchTokenValue(ctx context.Context, keyword string, start, s
 		return nil, derror.ErrManagerNotFound
 	}
 
-	// Treat both the namespace and keyword as literals in the scan pattern. 扫描模式中的命名空间和关键词均按字面量处理。
-	prefix := m.storageNamespace() + config.TokenKeyPrefix
-	pattern := escapeSearchKeyword(prefix) + "*" + escapeSearchKeyword(keyword) + "*"
-	return m.searchValues(ctx, pattern, prefix, start, size)
+	return m.searchValues(ctx, m.getTokenKey(""), keyword, start, size)
 }
 
 // SearchSessionId searches session IDs by keyword with pagination. SearchSessionId 按关键词分页搜索 Session ID，size 为 -1 时返回全部。
@@ -321,10 +316,7 @@ func (m *Manager) SearchSessionId(ctx context.Context, keyword string, start, si
 		return nil, derror.ErrManagerNotFound
 	}
 
-	// Treat both the namespace and keyword as literals in the scan pattern. 扫描模式中的命名空间和关键词均按字面量处理。
-	prefix := m.storageNamespace() + SessionKeyPrefix
-	pattern := escapeSearchKeyword(prefix) + "*" + escapeSearchKeyword(keyword) + "*"
-	return m.searchValues(ctx, pattern, prefix, start, size)
+	return m.searchValues(ctx, m.getSessionKey(""), keyword, start, size)
 }
 
 // escapeSearchKeyword escapes literal text embedded in a storage scan pattern. escapeSearchKeyword 转义嵌入存储扫描模式的字面量文本。
@@ -475,7 +467,7 @@ func (m *Manager) filterTokens(ctx context.Context, sess *Session, checkAlive bo
 			continue
 		}
 		if checkAlive {
-			alive, err := m.checkTerminalEntryAlive(ctx, *ti, sess, cache)
+			alive, err := m.checkTerminalEntryAlive(ctx, ti, sess, cache)
 			if err != nil {
 				return nil, err
 			}
@@ -497,7 +489,7 @@ func (m *Manager) countAliveTokens(ctx context.Context, sess *Session, device, d
 		if device != "" && ti.Device != device || deviceID != "" && ti.DeviceID != deviceID {
 			continue
 		}
-		alive, err := m.checkTerminalEntryAlive(ctx, *ti, sess, cache)
+		alive, err := m.checkTerminalEntryAlive(ctx, ti, sess, cache)
 		if err != nil {
 			return 0, err
 		}

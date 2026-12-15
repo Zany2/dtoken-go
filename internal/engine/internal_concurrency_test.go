@@ -123,8 +123,8 @@ func TestManagerSharedLoginUsesSessionKeyOwner(t *testing.T) {
 // TestManagerGetTokenAndShareHandlesNilSession verifies the internal sharing helper safely handles a missing session. TestManagerGetTokenAndShareHandlesNilSession 验证内部共享辅助方法可安全处理空 Session。
 func TestManagerGetTokenAndShareHandlesNilSession(t *testing.T) {
 	mgr := newTestManager(t, nil)
-	token, err := mgr.getTokenAndShare(context.Background(), nil, "web", "browser")
-	if err != nil || token != "" {
-		t.Fatalf("getTokenAndShare(nil) = %q, %v, want empty token and nil error", token, err)
+	shared, err := mgr.getTokenAndShare(context.Background(), nil, "web", "browser", nil)
+	if err != nil || shared.Token != "" {
+		t.Fatalf("getTokenAndShare(nil) = %q, %v, want empty token and nil error", shared.Token, err)
 	}
 }

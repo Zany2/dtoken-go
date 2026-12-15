@@ -62,11 +62,11 @@ func (m *Manager) Disable(ctx context.Context, loginID string, duration time.Dur
 		if err = m.retireDisabledTerminals(ctx, sess); err != nil {
 			return err
 		}
-	}
 
-	// Delete the session only after its credentials have been retired. 凭证失效处理完成后再删除 Session。
-	if err = m.storage.Delete(ctx, m.getSessionKey(loginID)); err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		// Delete only the session whose terminals were processed. 只删除已完成终端清理的会话。
+		if err = m.storage.Delete(ctx, m.getSessionKey(loginID)); err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		}
 	}
 
 	// Release lock before events 触发事件前释放锁。
@@ -127,17 +127,7 @@ func (m *Manager) Untie(ctx context.Context, loginID string) error {
 
 // IsDisable checks if an account is disabled. IsDisable 检查账号是否被封禁。
 func (m *Manager) IsDisable(ctx context.Context, loginID string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return false
-	}
-
-	// Check account disable marker 检查账号封禁标记。
-	return m.isDisable(ctx, loginID)
+	return errors.Is(m.CheckDisable(ctx, loginID), derror.ErrAccountDisabled)
 }
 
 // GetDisableInfo retrieves disable information for an account. GetDisableInfo 获取账号的封禁信息。
@@ -311,42 +301,21 @@ func (m *Manager) UntieService(ctx context.Context, loginID, service string) err
 
 // IsDisableService checks if a specific service is disabled for an account. IsDisableService 检查账号的指定服务是否被封禁。
 func (m *Manager) IsDisableService(ctx context.Context, loginID, service string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Normalize service name 规范化服务名称。
-	service = strings.TrimSpace(service)
-
-	// Validate required parameters 校验必要参数。
-	if loginID == "" || service == "" {
-		return false
-	}
-
-	// Validate the canonical marker's owner and scope. 核对规范标记的账号和作用域。
-	record, err := m.loadServiceDisableRecord(ctx, loginID, service)
-	return err == nil && record != nil
+	return m.IsDisableServiceLevel(ctx, loginID, service, 0)
 }
 
 // IsDisableServiceLevel checks if a specific service is disabled at or above the given level. IsDisableServiceLevel 检查账号的指定服务是否达到指定封禁等级。
 func (m *Manager) IsDisableServiceLevel(ctx context.Context, loginID, service string, level int) bool {
-	if m.IsClosed() {
+	if m.IsClosed() || loginID == "" || level < 0 {
+		return false
+	}
+	service = strings.TrimSpace(service)
+	if service == "" {
 		return false
 	}
 
-	// Reject invalid service level 拒绝非法服务封禁等级。
-	if level < 0 {
-		return false
-	}
-
-	// Load service disable info 加载服务封禁信息。
-	info, err := m.GetDisableServiceInfo(ctx, loginID, service)
-	if err != nil {
-		return false
-	}
-
-	// Compare disable level 比较封禁等级。
-	return info.Level >= level
+	record, err := m.loadServiceDisableRecord(ctx, loginID, service)
+	return err == nil && record != nil && record.marker.Level >= level
 }
 
 // CheckDisableService checks if any of the specified services are disabled, returns error if disabled. CheckDisableService 校验账号的指定服务是否被封禁，被封禁则返回 error。
@@ -360,21 +329,29 @@ func (m *Manager) CheckDisableService(ctx context.Context, loginID string, servi
 		return derror.ErrIDIsEmpty
 	}
 
-	// Check each service 逐个校验服务。
+	// Read each normalized service once and preserve the first rejection or storage error. 每个规范化服务只读取一次，保持首个拒绝或存储错误的顺序。
+	var seen map[string]struct{}
+	if len(services) > 1 {
+		seen = make(map[string]struct{})
+	}
 	for _, service := range services {
-		// Normalize service name 规范化服务名称。
 		service = strings.TrimSpace(service)
-
-		// Validate service name 校验服务名称。
 		if service == "" {
 			return derror.ErrInvalidParam
 		}
+		if seen != nil {
+			if _, ok := seen[service]; ok {
+				continue
+			}
+			seen[service] = struct{}{}
+		}
 
-		// Load service disable info to propagate storage errors 加载服务封禁信息以传递存储错误。
-		if _, err := m.GetDisableServiceInfo(ctx, loginID, service); err == nil {
-			return fmt.Errorf("%w: service=%s", derror.ErrServiceDisabled, service)
-		} else if !errors.Is(err, derror.ErrServiceNotDisabled) {
+		record, err := m.loadServiceDisableRecord(ctx, loginID, service)
+		if err != nil {
 			return err
+		}
+		if record != nil {
+			return fmt.Errorf("%w: service=%s", derror.ErrServiceDisabled, service)
 		}
 	}
 
@@ -405,17 +382,11 @@ func (m *Manager) CheckDisableServiceLevel(ctx context.Context, loginID, service
 		return derror.ErrInvalidParam
 	}
 
-	// Load service disable info to propagate storage errors 加载服务封禁信息以传播存储错误，避免存储异常时静默放。
-	info, err := m.GetDisableServiceInfo(ctx, loginID, service)
+	record, err := m.loadServiceDisableRecord(ctx, loginID, service)
 	if err != nil {
-		if errors.Is(err, derror.ErrServiceNotDisabled) {
-			return nil
-		}
 		return err
 	}
-
-	// Reject disabled service level 拒绝达到等级的封禁服务。
-	if info.Level >= level {
+	if record != nil && record.marker.Level >= level {
 		return fmt.Errorf("%w: service=%s, level=%d", derror.ErrServiceDisabled, service, level)
 	}
 	return nil
@@ -521,68 +492,16 @@ func (m *Manager) getDisableTTL(ctx context.Context, key string) (int64, error) 
 
 // DisableDevice disables a device type for an account. DisableDevice 封禁账号的指定设备类型。
 func (m *Manager) DisableDevice(ctx context.Context, loginID, device string, duration time.Duration, reason ...string) error {
-	if m.IsClosed() {
-		return derror.ErrManagerNotFound
-	}
-
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return derror.ErrIDIsEmpty
-	}
-
-	// Normalize device type 规范化设备类型。
-	device = strings.TrimSpace(device)
-
-	// Validate device type 校验设备类型。
-	if device == "" {
-		return derror.ErrInvalidParam
-	}
-
-	// Validate disable duration 校验封禁时长。
-	if duration < 0 {
-		return derror.ErrInvalidParam
-	}
-
-	// Serialize device disable writes with login and untie operations. 与登录及解封操作串行化设备封禁写入。
-	unlock := m.lockLoginWrite(loginID)
-	defer func() { unlock() }()
-
-	// Build device disable info 构建设备封禁信息。
-	info := DeviceDisableInfo{
-		Device:      device,
-		DisableTime: time.Now().Unix(),
-	}
-
-	// Fill disable reason 填充封禁原因。
-	if len(reason) > 0 && reason[0] != "" {
-		info.DisableReason = reason[0]
-	}
-
-	// Persist the complete device identity with its account owner. 保存完整设备身份及所属账号。
-	marker := disableMarker{
-		DisableInfo: DisableInfo{DisableTime: info.DisableTime, DisableReason: info.DisableReason},
-		LoginID:     loginID, Kind: "device", Device: info.Device, DeviceID: info.DeviceID,
-	}
-	key := m.getDisableDeviceKey(loginID, device)
-	if err := m.saveDisableMarker(ctx, key, marker, duration); err != nil {
-		return err
-	}
-
-	// Release the account lock before dispatching lifecycle events. 触发生命周期事件前释放账号锁。
-	unlock()
-	unlock = func() {}
-
-	// Trigger device disable event 触发设备封禁事件。
-	m.triggerEvent(listener.EventDisableDevice, loginID, device, "", "", map[string]any{
-		"reason":   info.DisableReason,
-		"duration": duration.Seconds(),
-	})
-
-	return nil
+	return m.disableDeviceScope(ctx, loginID, device, "", false, duration, reason)
 }
 
 // DisableDeviceAndDeviceID disables a concrete device for an account. DisableDeviceAndDeviceID 封禁账号的具体设备。
 func (m *Manager) DisableDeviceAndDeviceID(ctx context.Context, loginID, device, deviceID string, duration time.Duration, reason ...string) error {
+	return m.disableDeviceScope(ctx, loginID, device, deviceID, true, duration, reason)
+}
+
+// disableDeviceScope preserves explicit device-ID validation before selecting a scope. disableDeviceScope 在选择范围前校验显式传入的设备 ID。
+func (m *Manager) disableDeviceScope(ctx context.Context, loginID, device, deviceID string, concrete bool, duration time.Duration, reason []string) error {
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
@@ -597,7 +516,7 @@ func (m *Manager) DisableDeviceAndDeviceID(ctx context.Context, loginID, device,
 	deviceID = strings.TrimSpace(deviceID)
 
 	// Validate device fields 校验设备字段。
-	if device == "" || deviceID == "" {
+	if device == "" || concrete && deviceID == "" {
 		return derror.ErrInvalidParam
 	}
 
@@ -606,93 +525,48 @@ func (m *Manager) DisableDeviceAndDeviceID(ctx context.Context, loginID, device,
 		return derror.ErrInvalidParam
 	}
 
-	// Serialize concrete device disable writes with login and untie operations. 与登录及解封操作串行化具体设备封禁写入。
+	// Serialize device changes with login for this account. 与同账号登录串行处理设备变更。
 	unlock := m.lockLoginWrite(loginID)
 	defer func() { unlock() }()
 
-	// Build concrete device disable info 构建具体设备封禁信息。
-	info := DeviceDisableInfo{
-		Device:      device,
-		DeviceID:    deviceID,
-		DisableTime: time.Now().Unix(),
-	}
-
-	// Fill disable reason 填充封禁原因。
-	if len(reason) > 0 && reason[0] != "" {
-		info.DisableReason = reason[0]
-	}
-
-	// Persist the complete device identity with its account owner. 保存完整设备身份及所属账号。
 	marker := disableMarker{
-		DisableInfo: DisableInfo{DisableTime: info.DisableTime, DisableReason: info.DisableReason},
-		LoginID:     loginID, Kind: "device", Device: info.Device, DeviceID: info.DeviceID,
+		LoginID: loginID, Kind: "device", Device: device, DeviceID: deviceID,
+		DisableInfo: DisableInfo{DisableTime: time.Now().Unix()},
 	}
-	key := m.getDisableDeviceAndDeviceIDKey(loginID, device, deviceID)
+	if len(reason) > 0 {
+		marker.DisableReason = reason[0]
+	}
+	var key string
+	if concrete {
+		key = m.getDisableDeviceAndDeviceIDKey(loginID, device, deviceID)
+	} else {
+		key = m.getDisableDeviceKey(loginID, device)
+	}
 	if err := m.saveDisableMarker(ctx, key, marker, duration); err != nil {
 		return err
 	}
 
-	// Release the account lock before dispatching lifecycle events. 触发生命周期事件前释放账号锁。
 	unlock()
 	unlock = func() {}
-
-	// Trigger device disable event 触发设备封禁事件。
 	m.triggerEvent(listener.EventDisableDevice, loginID, device, deviceID, "", map[string]any{
-		"reason":   info.DisableReason,
+		"reason":   marker.DisableReason,
 		"duration": duration.Seconds(),
 	})
-
 	return nil
 }
 
 // UntieDevice removes device type disable state. UntieDevice 解除设备类型封禁状态。
 func (m *Manager) UntieDevice(ctx context.Context, loginID, device string) error {
-	if m.IsClosed() {
-		return derror.ErrManagerNotFound
-	}
-
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return derror.ErrIDIsEmpty
-	}
-
-	// Normalize device type 规范化设备类型。
-	device = strings.TrimSpace(device)
-
-	// Validate device type 校验设备类型。
-	if device == "" {
-		return derror.ErrInvalidParam
-	}
-
-	// Serialize device untie writes with login and disable operations. 与登录及封禁操作串行化设备解封写入。
-	unlock := m.lockLoginWrite(loginID)
-	defer func() { unlock() }()
-
-	// Resolve only markers whose embedded device identity matches the request. 仅解析内嵌设备身份与请求一致的封禁标记。
-	record, err := m.loadDeviceDisableRecord(ctx, loginID, device, "")
-	if err != nil {
-		return err
-	}
-	changed, err := m.deleteDisableRecord(ctx, record)
-	if err != nil {
-		return err
-	}
-	if !changed {
-		return nil
-	}
-
-	// Release the account lock before dispatching lifecycle events. 触发生命周期事件前释放账号锁。
-	unlock()
-	unlock = func() {}
-
-	// Trigger device untie event 触发设备解封事件。
-	m.triggerEvent(listener.EventUntieDevice, loginID, device, "", "", nil)
-
-	return nil
+	return m.untieDeviceScope(ctx, loginID, device, "", false)
 }
 
 // UntieDeviceAndDeviceID removes concrete device disable state. UntieDeviceAndDeviceID 解除具体设备封禁状态。
 func (m *Manager) UntieDeviceAndDeviceID(ctx context.Context, loginID, device, deviceID string) error {
+	return m.untieDeviceScope(ctx, loginID, device, deviceID, true)
+}
+
+// untieDeviceScope preserves explicit device-ID validation before selecting a scope. untieDeviceScope 在选择范围前校验显式传入的设备 ID。
+func (m *Manager) untieDeviceScope(ctx context.Context, loginID, device, deviceID string, concrete bool) error {
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
@@ -707,11 +581,11 @@ func (m *Manager) UntieDeviceAndDeviceID(ctx context.Context, loginID, device, d
 	deviceID = strings.TrimSpace(deviceID)
 
 	// Validate device fields 校验设备字段。
-	if device == "" || deviceID == "" {
+	if device == "" || concrete && deviceID == "" {
 		return derror.ErrInvalidParam
 	}
 
-	// Serialize concrete device untie writes with login and disable operations. 与登录及封禁操作串行化具体设备解封写入。
+	// Serialize device changes with login for this account. 与同账号登录串行处理设备变更。
 	unlock := m.lockLoginWrite(loginID)
 	defer func() { unlock() }()
 
@@ -740,21 +614,7 @@ func (m *Manager) UntieDeviceAndDeviceID(ctx context.Context, loginID, device, d
 
 // IsDisableDevice checks device type disable state. IsDisableDevice 检查设备类型封禁状态。
 func (m *Manager) IsDisableDevice(ctx context.Context, loginID, device string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Normalize device type 规范化设备类型。
-	device = strings.TrimSpace(device)
-
-	// Validate required parameters 校验必要参数。
-	if loginID == "" || device == "" {
-		return false
-	}
-
-	// Validate the canonical marker's owner and scope. 核对规范标记的账号和作用域。
-	record, err := m.loadDeviceDisableRecord(ctx, loginID, device, "")
-	return err == nil && record != nil
+	return errors.Is(m.CheckDisableDevice(ctx, loginID, device), derror.ErrDeviceDisabled)
 }
 
 // IsDisableDeviceAndDeviceID checks concrete device disable state. IsDisableDeviceAndDeviceID 检查具体设备封禁状态。
@@ -772,8 +632,12 @@ func (m *Manager) IsDisableDeviceAndDeviceID(ctx context.Context, loginID, devic
 		return false
 	}
 
-	// Match both device type and concrete device disable rules 同时匹配设备类型与具体设备封禁规则。
-	return m.isDisableDeviceMatch(ctx, loginID, device, deviceID)
+	// Either independently confirmed restriction is sufficient for the boolean query. 布尔查询只需确认任一层级已封禁。
+	if record, err := m.loadDeviceDisableRecord(ctx, loginID, device, ""); err == nil && record != nil {
+		return true
+	}
+	record, err := m.loadDeviceDisableRecord(ctx, loginID, device, deviceID)
+	return err == nil && record != nil
 }
 
 // CheckDisableDevice validates device type disable state. CheckDisableDevice 校验设备类型封禁状态。
@@ -1010,42 +874,4 @@ func (m *Manager) checkLoginDisableState(ctx context.Context, loginID, device, d
 		return nil
 	}
 	return m.checkDeviceDisableState(ctx, loginID, device, deviceID)
-}
-
-// isDisable checks if an account is disabled. isDisable 检查账号是否被封禁。
-func (m *Manager) isDisable(ctx context.Context, loginID string) bool {
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return false
-	}
-
-	// Do not treat a colliding service or device marker as an account ban. 不将冲突的服务或设备记录视为账号封禁。
-	record, err := m.loadAccountDisableRecord(ctx, loginID)
-	return err == nil && record != nil
-}
-
-// isDisableDeviceMatch checks device disable state. isDisableDeviceMatch 检查设备封禁状态。
-func (m *Manager) isDisableDeviceMatch(ctx context.Context, loginID, device, deviceID string) bool {
-	// Normalize device fields 规范化设备字段。
-	device = strings.TrimSpace(device)
-	deviceID = strings.TrimSpace(deviceID)
-
-	// Validate required parameters 校验必要参数。
-	if loginID == "" || device == "" {
-		return false
-	}
-
-	// Match device type disable 匹配设备类型封禁。
-	if m.IsDisableDevice(ctx, loginID, device) {
-		return true
-	}
-
-	// Match concrete device disable 匹配具体设备封禁。
-	if deviceID == "" {
-		return false
-	}
-
-	// Validate the canonical marker's owner and scope. 核对规范标记的账号和作用域。
-	concreteRecord, err := m.loadDeviceDisableRecord(ctx, loginID, device, deviceID)
-	return err == nil && concreteRecord != nil
 }

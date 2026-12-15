@@ -21,17 +21,8 @@ func New(mgr *Manager) *Auth {
 
 // Manager exposes the shared engine for custom integrations, or nil once unavailable; applications should prefer Auth methods or WithAuth. Manager 暴露用于自定义集成的共享引擎，不可用时返回 nil；应用优先使用 Auth 方法或 WithAuth。
 func (a *Auth) Manager() *Manager {
-	if a == nil {
-		return nil
-	}
-	if a.authType != "" {
-		mgr, _ := GetManager(a.authType)
-		return mgr
-	}
-	if a.manager.IsClosed() {
-		return nil
-	}
-	return a.manager
+	mgr, _ := a.requireManager()
+	return mgr
 }
 
 // IsClosed reports whether the fixed or currently selected engine is unavailable. IsClosed 判断固定引擎或当前选择的引擎是否不可用。
@@ -64,14 +55,20 @@ func (a *Auth) Close() {
 
 // requireManager returns the underlying manager or an explicit error. requireManager 返回底层管理器或明确错误。
 func (a *Auth) requireManager() (*manager.Manager, error) {
-	if a != nil && a.authType != "" {
-		return GetManager(a.authType)
-	}
-	mgr := a.Manager()
-	if mgr == nil {
+	if a == nil {
 		return nil, derror.ErrManagerNotFound
 	}
-	return mgr, nil
+	if a.authType != "" {
+		// Selectors keep a normalized name and resolve the current engine on each call. 选择器保存规范化名称，每次调用解析当前引擎。
+		return loadManager(a.authType)
+	}
+	if a.manager.IsClosed() {
+		return nil, derror.ErrManagerNotFound
+	}
+	if manager.RuntimeConfig(a.manager) == nil {
+		return nil, derror.ErrManagerInvalidType
+	}
+	return a.manager, nil
 }
 
 // Emit publishes an extension event through this instance lifecycle. Emit 通过当前实例生命周期发布扩展事件。

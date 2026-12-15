@@ -39,7 +39,9 @@ value, exists, err := dt.GetSessionValueByToken(ctx, token, "theme")
 err = dt.DeleteSessionValueByToken(ctx, token, "theme")
 ```
 
-Token-based setters and deleters load the primary mapping and its details to locate the account, then recheck that lifecycle and load the Session once under the account lock. The normal path reads mapping and details twice and decodes the Session once. Inactivity adds activity reads; Token Extra is not loaded. Token-based data queries read mapping, details, and Session. Basic login validation uses a separate lightweight path without these detail reads.
+Token-based setters and deleters read the primary record to select the account lock. Under the lock, the engine validates the login, reads the details and loads the Session. Before writing, it checks the account, `AccessID` and revocation state again. If the token expired, was revoked or was reused during the Session read, the engine skips the write and returns an error. The final check and the write are separate storage operations.
+
+A normal write reads the primary record three times, the details once and the Session once. Deleting a missing field needs only two primary reads. A token-based data query reads each record once. Inactivity tracking adds an activity read. These operations skip the Token Extra payload.
 
 The account-based `SetSessionValue`, `GetSessionValue` and `DeleteSessionValue` access the account Session directly without validating a token. Writes preserve the existing Session TTL; deleting a missing field skips encoding and persistence. These data APIs do not schedule automatic renewal or activity refresh. Token-based operations still reject missing, malformed or foreign-namespace Sessions, and inactivity cleanup events run after releasing the account lock. The read counts above cover normal operations; timeout cleanup and failure paths incur additional costs.
 
@@ -67,6 +69,8 @@ tokens, err = dt.GetTokenValueListByDeviceAndDeviceID(ctx, "10001", "web", "brow
 
 The last boolean parameter controls whether only alive tokens should be returned.
 
+Manager token-list methods accept at most one optional `checkAlive` value. The root token-list functions shown here require an explicit boolean; select the namespace through dt.AuthType(name). Live lists, online counts, latest-token queries, and token-based terminal details match account, device, creation time, and lifecycle sequence against the token record, ignoring stale entries.
+
 ## Query Terminal Lists
 
 ```go
@@ -74,11 +78,33 @@ terminals, err := dt.GetTerminalListByLoginID(ctx, "10001")
 terminals, err = dt.GetTerminalListByLoginIDAndDevice(ctx, "10001", "web")
 ```
 
+When the Session is missing or no device matches, the terminal list is an empty slice that encodes as `[]` in JSON. Live token lists, online counts and latest-token queries skip entries whose account differs from the Session before reading their credentials.
+
 ## Get Latest Token
 
 Manager's `GetTerminalListByLoginID` and `GetTokenValueByLoginID` accept at most one optional device type; extra arguments return an error.
 
-Manager token-list methods accept at most one optional `checkAlive` value. The root token-list functions shown here require an explicit boolean; select the namespace through dt.AuthType(name). Live lists, online counts, latest-token queries, and token-based terminal details match account, device, creation time, and lifecycle sequence against the token record, ignoring stale entries.
+```go
+token, err := dt.GetTokenValueByLoginID(ctx, "10001")
+token, err = dt.GetTokenValueByLoginIDAndDevice(ctx, "10001", "web")
+```
+
+## Iterate Terminals
+
+```go
+err := dt.ForEachTerminal(ctx, "10001", func(info dt.TerminalInfo) bool {
+    fmt.Println(info.Device, info.DeviceID)
+    return true
+})
+
+err = dt.ForEachTerminalByDevice(ctx, "10001", "web", func(info dt.TerminalInfo) bool {
+    return true
+})
+```
+
+Returning `false` stops iteration.
+
+## Terminal snapshots and on-demand pruning
 
 Raw terminal lists, visitors, and token lists with `checkAlive` disabled return stored snapshots that may include expired or stale entries; queries do not delete them. The boolean returned by `GetSessionValue` / `GetSessionValueByToken` distinguishes a stored nil value from a missing key.
 
@@ -94,29 +120,9 @@ On-demand pruning reads the primary record once for each selected nonempty token
 
 Inactivity detected during authentication or refresh retains the lifecycle recheck before retirement and reuses its result for state and Extra cleanup. Pruning changes the terminal list in memory; the login boundary persists the Session. A cleanup failure does not persist an incomplete list and does not roll back credentials already retired.
 
-When pruning is unnecessary, new login retains the existing Session and account data. Natural expiration does not emit an immediate logout event. Frequent login with unlimited terminals and a long-lived Session can grow the index; Session reads and serialization still scale with its size. No background full-store sweeper is introduced.
+When pruning is unnecessary, new login retains the existing Session and account data. Natural expiration does not emit an immediate logout event. Frequent login with unlimited terminals and a long-lived Session can grow the index; Session reads and serialization still scale with its size. The framework does not scan the entire store in the background to prune terminals.
 
 When pruning runs but removes no entries, it retains the original terminal slice without building a candidate list. On the first removal, it copies the retained prefix and collects later survivors in order. The original backing array remains unchanged, including when a later read fails; successful cleanup assigns the new list for the caller to save. This reduces temporary list allocation, without reducing credential reads or changing strict lifecycle checks and the stored Session format.
-
-```go
-token, err := dt.GetTokenValueByLoginID(ctx, "10001")
-token, err = dt.GetTokenValueByLoginIDAndDevice(ctx, "10001", "web")
-```
-
-## Iterate Terminals
-
-```go
-err := dt.ForEachTerminal(ctx, "10001", func(info dt.TerminalInfo) bool {
-    fmt.Println(info.Device, info.DeviceID, info.Token)
-    return true
-})
-
-err = dt.ForEachTerminalByDevice(ctx, "10001", "web", func(info dt.TerminalInfo) bool {
-    return true
-})
-```
-
-Returning `false` stops iteration.
 
 ## Search
 
@@ -125,7 +131,9 @@ tokens, err := dt.SearchTokenValue(ctx, "keyword", 0, 20)
 sessions, err := dt.SearchSessionId(ctx, "keyword", 0, 20)
 ```
 
-These APIs require key scanning support from the storage implementation. The built-in memory and Redis storage adapters both support scanning.
+Both methods require `ScannerStorage`, implemented by the built-in memory and Redis adapters. They search keys of the requested type in the current namespace using a literal substring, skip empty identifiers, then sort in ascending string order and remove duplicates before paging. An empty keyword matches all nonempty identifiers. Search reads no record values and performs no login checks, so results can include tokens with retained logout or eviction markers.
+
+`start` is zero-based and negative offsets count as zero. A `size` of `-1` returns all results from `start`, `0` returns an empty page without scanning, and values below `-1` return `ErrInvalidParam`. Pagination limits the returned results. Any nonzero page size still requires scanning the matching keys. Canceled or timed-out scans return no partial results. Use `errors.Is` to check for `context.Canceled` or `context.DeadlineExceeded`.
 
 ## Logout, Kickout, And Replace
 

@@ -103,6 +103,23 @@ func (m *Manager) decodeStoredTokenRecord(ctx context.Context, value any) (*toke
 	if err != nil {
 		return nil, err
 	}
+	return m.getTokenRecordByMapping(ctx, mapping)
+}
+
+// getTokenRecordByMapping checks the details against an already loaded primary record. getTokenRecordByMapping 根据已读取的主记录核对凭据详情。
+func (m *Manager) getTokenRecordByMapping(ctx context.Context, mapping tokenMapping) (*tokenRecord, error) {
+	record, err := m.loadOwnedTokenDetail(ctx, mapping)
+	if err != nil {
+		return nil, err
+	}
+	if record.Revoked != mapping.revoked {
+		return nil, derror.ErrInvalidToken
+	}
+	return record, nil
+}
+
+// loadOwnedTokenDetail verifies identity independently of the two revocation flags. loadOwnedTokenDetail 独立核对凭据归属，由调用方处理两处撤销标记。
+func (m *Manager) loadOwnedTokenDetail(ctx context.Context, mapping tokenMapping) (*tokenRecord, error) {
 	data, err := m.storage.Get(ctx, m.getTokenDetailKey(mapping.accessID))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
@@ -115,7 +132,7 @@ func (m *Manager) decodeStoredTokenRecord(ctx context.Context, value any) (*toke
 	if err != nil {
 		return nil, err
 	}
-	if record.AuthType != m.config.AuthType || record.AccessID != mapping.accessID || record.LoginID != mapping.loginID || strings.Contains(record.AccessID, "\n") || record.Revoked != mapping.revoked {
+	if record.AuthType != m.config.AuthType || record.AccessID != mapping.accessID || record.LoginID != mapping.loginID || strings.Contains(record.AccessID, "\n") {
 		return nil, derror.ErrInvalidToken
 	}
 	return record, nil
@@ -139,6 +156,17 @@ func terminalMatchesTokenRecord(sessionLoginID string, terminal TerminalInfo, re
 	return true
 }
 
+// findTokenTerminal returns the entry belonging to the current login, skipping stale entries with the same token. findTokenTerminal 跳过同值 Token 的陈旧条目，返回当前登录对应的终端。
+func findTokenTerminal(sess *Session, token string, record *tokenRecord) *TerminalInfo {
+	for i := range sess.TerminalInfos {
+		ti := &sess.TerminalInfos[i]
+		if ti.Token == token && terminalMatchesTokenRecord(sess.LoginID, *ti, record) {
+			return ti
+		}
+	}
+	return nil
+}
+
 // tokenRecordsMatchLifecycle compares persisted identities without depending on mutable timeout metadata. tokenRecordsMatchLifecycle 比较持久化生命周期标识，不依赖可变的超时元数据。
 func tokenRecordsMatchLifecycle(expected, current *tokenRecord) bool {
 	if expected == nil || current == nil || expected.LoginID == "" || expected.LoginID != current.LoginID {
@@ -148,41 +176,73 @@ func tokenRecordsMatchLifecycle(expected, current *tokenRecord) bool {
 	return expected.AccessID != "" && expected.AccessID == current.AccessID
 }
 
-// tokenRecordStillMatches reloads a token before lifecycle side effects. tokenRecordStillMatches 在产生生命周期副作用前重新加载并核对 Token。
+// tokenRecordStillMatches rechecks primary ownership after Session I/O without loading details again. tokenRecordStillMatches 在读取 Session 后复核主记录归属，不再加载详情。
 func (m *Manager) tokenRecordStillMatches(ctx context.Context, tokenValue string, expected *tokenRecord) (bool, error) {
-	current, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		if isTokenInactiveError(err) {
-			return false, nil
-		}
-		return false, err
+	err := m.checkTokenRecordMapping(ctx, tokenValue, expected)
+	if err != nil && isTokenInactiveError(err) {
+		return false, nil
 	}
-	return tokenRecordsMatchLifecycle(expected, current), nil
+	return err == nil, err
+}
+
+// checkTokenRecordMapping preserves retirement reasons while checking the original login against the primary record. checkTokenRecordMapping 复核主记录是否仍对应原登录，并保留下线原因。
+func (m *Manager) checkTokenRecordMapping(ctx context.Context, tokenValue string, expected *tokenRecord) error {
+	current, err := m.getTokenMapping(ctx, tokenValue)
+	if err != nil {
+		return err
+	}
+	if expected == nil || current.loginID != expected.LoginID || current.accessID != expected.AccessID || current.revoked != expected.Revoked {
+		return derror.ErrInvalidToken
+	}
+	return nil
 }
 
 // loadTerminalCleanupRecord returns the checked credential for reuse during the same locked cleanup; nil means an inactive mapping. loadTerminalCleanupRecord 返回可在同次锁内清理中复用的已核对凭据，nil 表示映射已失效。
 func (m *Manager) loadTerminalCleanupRecord(ctx context.Context, sessionLoginID string, terminal TerminalInfo) (*tokenRecord, bool, error) {
-	if terminal.Token == "" {
+	record, mapping, allowed, err := m.loadTerminalForRevocation(ctx, sessionLoginID, terminal)
+	if record != nil && record.Revoked != mapping.revoked {
 		return nil, false, nil
+	}
+	return record, allowed, err
+}
+
+// loadTerminalForRevocation keeps both flags so Disable can finish an interrupted write for a verified terminal. loadTerminalForRevocation 保留两处撤销标记，供 Disable 对已核实的终端补完中断的写入。
+func (m *Manager) loadTerminalForRevocation(ctx context.Context, sessionLoginID string, terminal TerminalInfo) (*tokenRecord, tokenMapping, bool, error) {
+	if terminal.Token == "" {
+		return nil, tokenMapping{}, false, nil
 	}
 	data, err := m.storage.Get(ctx, m.getTokenKey(terminal.Token))
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return nil, tokenMapping{}, false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
-	current, err := m.decodeStoredTokenRecord(ctx, data)
+	mapping, err := readTokenMapping(data)
 	if err == nil {
-		return current, terminalMatchesTokenRecord(sessionLoginID, terminal, current), nil
+		// A foreign primary already rules out cleanup, even if its detail is unavailable. 主记录已属于其他账号时，无需再读取该账号的凭据详情。
+		if mapping.loginID != sessionLoginID || terminal.LoginID != sessionLoginID {
+			return nil, mapping, false, nil
+		}
+		current, detailErr := m.loadOwnedTokenDetail(ctx, mapping)
+		if errors.Is(detailErr, derror.ErrInvalidToken) {
+			return nil, mapping, false, nil
+		}
+		return current, mapping, detailErr == nil && terminalMatchesTokenRecord(sessionLoginID, terminal, current), detailErr
 	}
 	if !isTokenInactiveError(err) {
-		return nil, false, err
+		return nil, mapping, false, err
 	}
 
 	// Invalid tokens may be foreign namespace records rather than missing mappings. 无效 Token 可能是其他认证命名空间的记录，而非不存在的映射。
-	if errors.Is(err, derror.ErrInvalidToken) && data != nil {
-		return nil, false, nil
+	if errors.Is(err, derror.ErrInvalidToken) && data != nil && !isStoredLogoutMarker(data) {
+		return nil, mapping, false, nil
 	}
 	allowed, err := m.inactiveTerminalCleanupAllowed(ctx, sessionLoginID, terminal.Token)
-	return nil, allowed, err
+	return nil, mapping, allowed, err
+}
+
+// isStoredLogoutMarker distinguishes an explicit logout from other invalid records. isStoredLogoutMarker 区分明确的注销标记和其他无效记录。
+func isStoredLogoutMarker(data any) bool {
+	value, err := storedTokenString(data)
+	return err == nil && value == string(TokenStateLogout)
 }
 
 // inactiveTerminalCleanupAllowed checks refresh ownership after the caller has established an inactive primary mapping. inactiveTerminalCleanupAllowed 在调用方已确认主映射失效后核对刷新归属。
@@ -220,14 +280,6 @@ func (m *Manager) checkLoginAndGetContextNoRenew(ctx context.Context, tokenValue
 	return m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{})
 }
 
-// checkLoginAndGetContextNoRenewLocked validates the captured token lifecycle while its account lock is held. checkLoginAndGetContextNoRenewLocked 在持有账号锁时校验已捕获的 Token 生命周期。
-func (m *Manager) checkLoginAndGetContextNoRenewLocked(ctx context.Context, tokenValue string, expectedRecord *tokenRecord) (*Session, *TokenInfo, error) {
-	if expectedRecord == nil || expectedRecord.LoginID == "" {
-		return nil, nil, derror.ErrInvalidToken
-	}
-	return m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{expectedRecord: expectedRecord, lockHeld: true})
-}
-
 // checkLoginOptions controls login-state validation side effects. checkLoginOptions 控制登录态校验副作用。
 type checkLoginOptions struct {
 	checkDisable bool // checkDisable enforces account and device restrictions only for explicit access checks. checkDisable 仅为显式访问检查执行账号与设备限制。
@@ -236,8 +288,7 @@ type checkLoginOptions struct {
 	// expectedRecord identifies the lifecycle captured before acquiring its account lock. expectedRecord 标识获取账号锁前捕获的生命周期。
 	expectedRecord *tokenRecord
 	// lockHeld indicates the expected lifecycle's account lock is already held. lockHeld 表示已持有预期生命周期的账号锁。
-	lockHeld  bool
-	loadExtra bool // loadExtra requests extensions only for complete-detail operations. loadExtra 仅为完整详情操作请求扩展数据。
+	lockHeld bool
 }
 
 // checkLoginAndGetContextWithOptions validates login state with optional side effects. checkLoginAndGetContextWithOptions 按选项校验登录态。
@@ -251,10 +302,16 @@ func (m *Manager) checkLoginAndGetContextWithOptions(ctx context.Context, tokenV
 
 // checkLoginAndGetRecordContext retains the validated lifecycle for callers that also need terminal ownership. checkLoginAndGetRecordContext 保留已校验的生命周期，供需要终端归属信息的调用方复用。
 func (m *Manager) checkLoginAndGetRecordContext(ctx context.Context, tokenValue string, opts checkLoginOptions) (*Session, *tokenRecord, error) {
+	sess, record, _, err := m.checkLoginContextWithTimeout(ctx, tokenValue, opts)
+	return sess, record, err
+}
+
+// checkLoginContextWithTimeout returns the effective inactivity policy from the successful check. checkLoginContextWithTimeout 返回本次校验实际使用的不活跃超时策略。
+func (m *Manager) checkLoginContextWithTimeout(ctx context.Context, tokenValue string, opts checkLoginOptions) (*Session, *tokenRecord, int64, error) {
 	// Inspect token mapping before loading the account session. 加载账号 Session 前检查 Token 映射。
 	record, activeTimeout, activeExpired, err := m.inspectLoginToken(ctx, tokenValue, opts.expectedRecord, opts.checkDisable)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	tokenInfo := &record.TokenInfo
 
@@ -264,12 +321,12 @@ func (m *Manager) checkLoginAndGetRecordContext(ctx context.Context, tokenValue 
 		sess, err = m.getSession(ctx, tokenInfo.LoginID)
 		if err != nil {
 			if errors.Is(err, derror.ErrSessionNotFound) {
-				return nil, nil, derror.ErrInvalidToken
+				return nil, nil, 0, derror.ErrInvalidToken
 			}
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
 		if sess == nil {
-			return nil, nil, derror.ErrInvalidToken
+			return nil, nil, 0, derror.ErrInvalidToken
 		}
 	}
 
@@ -279,17 +336,17 @@ func (m *Manager) checkLoginAndGetRecordContext(ctx context.Context, tokenValue 
 			// Mark active timeout without reentering the same login lock. 已持锁时不重复进入同一登录锁。
 			attached, transitioned, timeoutErr := m.markActiveTimeoutLocked(ctx, tokenInfo.LoginID, tokenValue, sess, record)
 			if timeoutErr != nil {
-				return nil, nil, timeoutErr
+				return nil, nil, 0, timeoutErr
 			}
 			if !transitioned {
-				return nil, nil, derror.ErrActiveTimeout
+				return nil, nil, 0, derror.ErrActiveTimeout
 			}
 
 			// Only a changed session participates in timeout lifecycle events. 只有实际变更的 Session 才参与超时生命周期事件。
 			if !attached {
-				return nil, record, derror.ErrActiveTimeout
+				return nil, record, 0, derror.ErrActiveTimeout
 			}
-			return sess, record, derror.ErrActiveTimeout
+			return sess, record, 0, derror.ErrActiveTimeout
 		}
 
 		// Recheck activity and lifecycle under the account lock before retiring a token observed as expired. 对锁外判定超时的 Token，在账号锁内重新检查活跃状态与生命周期后再下线。
@@ -297,20 +354,16 @@ func (m *Manager) checkLoginAndGetRecordContext(ctx context.Context, tokenValue 
 			unlock := m.lockLoginWrite(record.LoginID)
 			defer unlock()
 			recheck := opts
-			recheck.expectedRecord, recheck.lockHeld, recheck.allowRenew, recheck.loadExtra = record, true, false, false
-			sess, record, err = m.checkLoginAndGetRecordContext(ctx, tokenValue, recheck)
+			recheck.expectedRecord, recheck.lockHeld, recheck.allowRenew = record, true, false
+			sess, record, activeTimeout, err = m.checkLoginContextWithTimeout(ctx, tokenValue, recheck)
 		}()
 		if err != nil {
 			// Publish only a completed timeout transition, after releasing the account lock. 释放账号锁后，仅发布已完成的超时状态变更。
 			if errors.Is(err, derror.ErrActiveTimeout) && record != nil {
 				m.triggerActiveTimeoutEvents(record.LoginID, record.Device, record.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
 			}
-			return nil, nil, err
+			return nil, nil, 0, err
 		}
-
-		// A completed activity refresh makes the current request valid again; use the freshly loaded context. 已完成的活跃刷新使当前请求恢复有效，继续使用重新加载的上下文。
-		tokenInfo = &record.TokenInfo
-		activeTimeout = m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout)
 	}
 
 	// Keep optional maintenance outside the synchronous validation path. 将可选维护移出同步校验路径。
@@ -318,14 +371,7 @@ func (m *Manager) checkLoginAndGetRecordContext(ctx context.Context, tokenValue 
 		m.submitLoginMaintenance(tokenValue, record.loginIdentity(), activeTimeout)
 	}
 
-	// Return checked context 返回已校验上下文。
-	if opts.loadExtra {
-		if err = m.loadTokenExtra(ctx, record); err != nil {
-			return nil, nil, err
-		}
-		tokenInfo.Extra = record.Extra
-	}
-	return sess, record, nil
+	return sess, record, activeTimeout, nil
 }
 
 // inspectLoginToken checks token validity and, when provided, its captured lifecycle before any cleanup. inspectLoginToken 校验 Token 有效性，并在提供捕获记录时先核对生命周期，再执行清理。
@@ -388,7 +434,7 @@ func (m *Manager) markActiveTimeoutLocked(ctx context.Context, loginID, tokenVal
 	if sess != nil {
 		attached = len(terminalRemovalForTokenRecord(tokenValue, expected)(sess)) > 0
 	}
-	if err := m.setTokenStateWithRecord(ctx, tokenValue, current, TokenStateActiveTimeout, m.tokenStateExpiration(ctx, tokenValue, current)); err != nil {
+	if _, err := m.setTokenStateWithRecord(ctx, tokenValue, current, TokenStateActiveTimeout, m.tokenStateExpiration(ctx, tokenValue, current)); err != nil {
 		return false, false, err
 	}
 	if err := m.cleanTokenMetadata(ctx, []string{tokenValue}); err != nil {
@@ -457,17 +503,8 @@ func (m *Manager) pruneExpiredTerminals(ctx context.Context, sess *Session, matc
 					continue
 				}
 
-				// Logout markers share ErrInvalidToken with unidentified values, so recognize only the exact stored marker. 注销标记与无法识别的值共用 ErrInvalidToken，仅识别精确的已存储注销标记。
-				logoutMarker := false
-				switch value := data.(type) {
-				case string:
-					logoutMarker = value == string(TokenStateLogout)
-				case []byte:
-					logoutMarker = string(value) == string(TokenStateLogout)
-				}
-
 				// Unidentified values may belong to another namespace; detach only their stale Session entry. 无法识别的值可能属于其他命名空间，仅移除陈旧 Session 条目。
-				if logoutMarker || !errors.Is(err, derror.ErrInvalidToken) {
+				if !errors.Is(err, derror.ErrInvalidToken) || isStoredLogoutMarker(data) {
 					allowed, checkErr := m.inactiveTerminalCleanupAllowed(ctx, sess.LoginID, ti.Token)
 					if checkErr != nil {
 						return false, activeTimeoutTerminals, checkErr
@@ -500,7 +537,7 @@ func (m *Manager) pruneExpiredTerminals(ctx context.Context, sess *Session, matc
 			return false, activeTimeoutTerminals, activeErr
 		}
 		if activeErr != nil {
-			if deleteErr := m.applyLogoutModeToToken(ctx, ti.Token, record, config.LogoutModeLogout); deleteErr != nil {
+			if _, deleteErr := m.applyLogoutModeToToken(ctx, ti.Token, record, config.LogoutModeLogout); deleteErr != nil {
 				return false, activeTimeoutTerminals, deleteErr
 			}
 			if cleanErr := m.cleanTokenMetadata(ctx, []string{ti.Token}); cleanErr != nil {
@@ -511,7 +548,7 @@ func (m *Manager) pruneExpiredTerminals(ctx context.Context, sess *Session, matc
 		}
 
 		if expired {
-			if stateErr := m.setTokenStateWithRecord(ctx, ti.Token, record, TokenStateActiveTimeout, m.tokenStateExpiration(ctx, ti.Token, record)); stateErr != nil {
+			if _, stateErr := m.setTokenStateWithRecord(ctx, ti.Token, record, TokenStateActiveTimeout, m.tokenStateExpiration(ctx, ti.Token, record)); stateErr != nil {
 				return false, activeTimeoutTerminals, stateErr
 			}
 			if cleanErr := m.cleanTokenMetadata(ctx, []string{ti.Token}); cleanErr != nil {

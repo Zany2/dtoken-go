@@ -70,11 +70,11 @@ func (m *Manager) activeTimeoutToSeconds(activeTimeout time.Duration) int64 {
 	return 0
 }
 
-// setTokenStateWithRecord reuses the extension owner checked by the caller under the account lock. setTokenStateWithRecord 复用调用方在账号锁内核对的扩展数据归属。
-func (m *Manager) setTokenStateWithRecord(ctx context.Context, tokenValue string, record *tokenRecord, state TokenState, expiration time.Duration) error {
+// setTokenStateWithRecord reports whether the primary state was written, independently of detail cleanup. setTokenStateWithRecord 单独报告主状态是否已写入，不受后续详情清理结果影响。
+func (m *Manager) setTokenStateWithRecord(ctx context.Context, tokenValue string, record *tokenRecord, state TokenState, expiration time.Duration) (bool, error) {
 	// Save logical token state 保存 Token 逻辑状态。
 	if err := m.storage.Set(ctx, m.getTokenKey(tokenValue), string(state), expiration); err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 
 	if record != nil {
@@ -83,12 +83,12 @@ func (m *Manager) setTokenStateWithRecord(ctx context.Context, tokenValue string
 			keys = append(keys, m.getTokenExtraKey(record.AccessID))
 		}
 		if err := m.storage.Delete(ctx, keys...); err != nil {
-			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+			return true, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
 	}
 
 	// Return state save success 返回状态保存成功。
-	return nil
+	return true, nil
 }
 
 // tokenStateExpiration prefers current TTL and optionally reuses a checked record; an explicit nil means the mapping is inactive. tokenStateExpiration 优先使用当前 TTL，可复用已核对记录，显式 nil 表示映射已失效。
@@ -122,8 +122,8 @@ func (m *Manager) tokenStateExpiration(ctx context.Context, tokenValue string, k
 	return m.resolveTokenExpiration(&record.TokenInfo)
 }
 
-// applyLogoutModeToToken applies a logout mode using ownership checked under the account lock. applyLogoutModeToToken 复用账号锁内已核对的归属，按下线模式处理 Token 映射。
-func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string, record *tokenRecord, mode config.LogoutMode) error {
+// applyLogoutModeToToken reports a confirmed primary deletion or state change even when later cleanup fails. applyLogoutModeToToken 即使后续清理失败也会报告已确认的主记录删除或状态变更。
+func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string, record *tokenRecord, mode config.LogoutMode) (bool, error) {
 	// Apply mode by logout type 按下线模式处理。
 	switch mode {
 	case config.LogoutModeLogout:
@@ -136,7 +136,7 @@ func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string,
 			keys = append(keys, m.getTokenExtraKey(record.AccessID))
 		}
 		if err := m.storage.Delete(ctx, keys...); err != nil {
-			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+			return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
 	case config.LogoutModeKickout:
 		// Mark token as kicked out 标记 Token 为踢下线。
@@ -145,11 +145,11 @@ func (m *Manager) applyLogoutModeToToken(ctx context.Context, tokenValue string,
 		// Mark token as replaced 标记 Token 为顶下线。
 		return m.setTokenStateWithRecord(ctx, tokenValue, record, TokenStateReplaced, m.tokenStateExpiration(ctx, tokenValue, record))
 	default:
-		return derror.ErrInvalidParam
+		return false, derror.ErrInvalidParam
 	}
 
 	// Return mode application success 返回模式处理成功。
-	return nil
+	return true, nil
 }
 
 // hasActiveTerminal checks occupied slots with an optional exact device filter, including temporarily disabled devices. hasActiveTerminal 检查登录名额占用，可精确筛选设备类型，包括临时封禁设备。
@@ -184,14 +184,13 @@ func (m *Manager) checkTerminalTokenAliveWithContext(ctx context.Context, tokenV
 	return m.checkTerminalTokenAliveWithCache(ctx, tokenValue, record, sess, nil)
 }
 
-// checkTerminalTokenStructurallyAliveWithContext checks token validity without applying reversible disable rules. checkTerminalTokenStructurallyAliveWithContext 检查 Token 结构性有效性，但不应用可逆封禁规则。
-func (m *Manager) checkTerminalTokenStructurallyAliveWithContext(ctx context.Context, tokenValue string, record *tokenRecord, sess *Session) (bool, error) {
-	return m.checkTerminalTokenAliveWithOptions(ctx, tokenValue, record, sess, nil, false, nil)
-}
-
 // checkTerminalEntryAlive validates a queried terminal against its current token lifecycle. checkTerminalEntryAlive 将被查询终端与当前 Token 生命周期核对后判断存活。
-func (m *Manager) checkTerminalEntryAlive(ctx context.Context, terminal TerminalInfo, sess *Session, cache *terminalAliveCheckCache) (bool, error) {
-	return m.checkTerminalTokenAliveWithOptions(ctx, terminal.Token, nil, sess, cache, true, &terminal)
+func (m *Manager) checkTerminalEntryAlive(ctx context.Context, terminal *TerminalInfo, sess *Session, cache *terminalAliveCheckCache) (bool, error) {
+	// A foreign index entry cannot match this account, regardless of the stored credential. 索引账号不一致时无需读取凭据即可排除该终端。
+	if sess == nil || terminal.LoginID != sess.LoginID {
+		return false, nil
+	}
+	return m.checkTerminalTokenAliveWithOptions(ctx, terminal.Token, nil, sess, cache, true, terminal)
 }
 
 // checkTerminalTokenAliveWithCache checks token validity and reuses disable-state lookups. checkTerminalTokenAliveWithCache 检查 Token 有效性并复用封禁状态查询。
@@ -260,6 +259,11 @@ func (m *Manager) checkTerminalTokenAliveWithOptions(ctx context.Context, tokenV
 		return false, err
 	}
 
+	return m.checkTerminalActivity(ctx, tokenValue, record)
+}
+
+// checkTerminalActivity treats missing or invalid activity as offline for a verified terminal. checkTerminalActivity 将已核对归属但活跃记录缺失或无效的终端视为离线。
+func (m *Manager) checkTerminalActivity(ctx context.Context, tokenValue string, record *tokenRecord) (bool, error) {
 	_, expired, err := m.checkLoginActivity(ctx, tokenValue, record.loginIdentity())
 	if errors.Is(err, derror.ErrInvalidToken) {
 		return false, nil

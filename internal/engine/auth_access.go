@@ -94,16 +94,5 @@ func (m *Manager) loadAccessSession(ctx context.Context, cached **Session, subje
 
 // normalizeProviderAccessValues normalizes provider values while preserving non-nil empty meaning. normalizeProviderAccessValues 规范化提供器返回值，并保留非 nil 空列表语义。
 func normalizeProviderAccessValues(values []string) []string {
-	// Preserve nil as fallback signal 保留 nil 作为回退信号。
-	if values == nil {
-		return nil
-	}
-
-	// Normalize non-nil provider values 规范化非 nil 提供器返回值。
-	normalized := normalizeAccessValues(values)
-	if normalized == nil {
-		return []string{}
-	}
-
-	return normalized
+	return normalizeAccessValues(values)
 }

@@ -131,6 +131,43 @@ func TestManagerRenewMarkerBoundarySemantics(t *testing.T) {
 	}
 }
 
+// TestLoginFractionalLifetime checks exact initial writes and whole-second policy reuse. TestLoginFractionalLifetime 验证首次写入使用原始时长，后续复用向上取整的秒级策略。
+func TestLoginFractionalLifetime(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, func(cfg *config.Config) {
+		cfg.IsConcurrent, cfg.IsShare = true, true
+		cfg.RenewInterval = 300
+	})
+	observed := &managerRenewIntervalStorage{Storage: m.storage, expirations: make(map[string]time.Duration)}
+	m.storage = observed
+	pool := &managerQueuedMaintenancePool{}
+	m.pool = pool
+	t.Cleanup(pool.runAll)
+	const initial = 10500 * time.Millisecond
+	token, err := m.LoginWithTimeout(ctx, "fractional", initial, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, marker := m.getTokenKey(token), m.getRenewKey(token)
+	check := func(want time.Duration) {
+		t.Helper()
+		if observed.expirations[key] != want || observed.expirations[marker] != want/2 {
+			t.Fatalf("lifetime/marker = %v/%v, want %v/%v", observed.expirations[key], observed.expirations[marker], want, want/2)
+		}
+		clear(observed.expirations)
+	}
+	check(initial)
+	if shared, err := m.Login(ctx, "fractional", "web"); err != nil || shared != token {
+		t.Fatalf("shared login = %q, %v", shared, err)
+	}
+	check(11 * time.Second)
+	if err := m.LoginByToken(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	pool.runAll()
+	check(11 * time.Second)
+}
+
 // managerRenewIntervalStorage records exact expiration durations without wall-clock assertions. managerRenewIntervalStorage 记录精确过期时长，避免依赖墙上时钟进行断言。
 type managerRenewIntervalStorage struct {
 	adapter.Storage
@@ -140,6 +177,15 @@ type managerRenewIntervalStorage struct {
 // Set records successful expiration writes. Set 记录成功写入的过期时长。
 func (s *managerRenewIntervalStorage) Set(ctx context.Context, key string, value any, expiration time.Duration) error {
 	if err := s.Storage.Set(ctx, key, value, expiration); err != nil {
+		return err
+	}
+	s.expirations[key] = expiration
+	return nil
+}
+
+// Expire records successful lifetime changes without rewriting values. Expire 记录不改写值的有效期更新。
+func (s *managerRenewIntervalStorage) Expire(ctx context.Context, key string, expiration time.Duration) error {
+	if err := s.Storage.Expire(ctx, key, expiration); err != nil {
 		return err
 	}
 	s.expirations[key] = expiration

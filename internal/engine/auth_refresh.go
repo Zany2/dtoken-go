@@ -151,7 +151,7 @@ func (m *Manager) loginWithRefreshTokenOptionsInternal(ctx context.Context, opts
 	}
 
 	// Keep token-pair creation all-or-nothing for callers. 对调用方保持令牌对创建的整体一致性。
-	pair, err := m.issueRefreshToken(ctx, &expected, opts.RefreshTimeout, opts.TerminalExtra)
+	pair, err := m.issueRefreshToken(ctx, &expected, opts.RefreshTimeout)
 	if err != nil {
 		_ = m.removeRefreshAccessToken(ctx, &expected)
 		return nil, err
@@ -166,7 +166,7 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 	}
 
 	// Load refresh metadata once to resolve the account lock. 先加载刷新令牌元数据以确定账号锁。
-	info, err := m.getRefreshTokenInfo(ctx, refreshToken)
+	info, snapshot, err := m.getRefreshTokenSnapshot(ctx, refreshToken)
 	if err != nil {
 		return nil, err
 	}
@@ -181,14 +181,15 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 	unlock := m.lockLoginWrite(loginID)
 	defer func() { unlock() }()
 
-	// Reload under the account lock so stale metadata cannot drive rotation. 在账号锁内重新加载，避免陈旧元数据驱动轮换。
-	info, err = m.getRefreshTokenInfo(ctx, refreshToken)
+	// Compare the complete issuance before checking policy or changing access state. 检查策略或变更访问状态前核对完整的签发记录。
+	current, err := m.getRefreshTokenData(ctx, refreshToken)
 	if err != nil {
 		return nil, err
 	}
-	if info.LoginID != loginID || info.AccessToken == "" {
-		return nil, derror.ErrInvalidRefreshToken
+	if err = verifyRefreshSnapshot(current, snapshot); err != nil {
+		return nil, err
 	}
+
 	// Reject incompatible policy before consuming the refresh credential. 消费刷新凭据前拒绝不兼容的策略配置。
 	if info.ActiveTTL != 0 && !m.config.DynamicActiveTimeout {
 		return nil, fmt.Errorf("%w: refresh ActiveTTL requires DynamicActiveTimeout", derror.ErrInvalidParam)
@@ -200,11 +201,11 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 	}
 
 	// Natural access expiry permits refresh, but inactivity of the original lifecycle must use the same retirement path as authentication. 访问令牌自然到期允许刷新，但原生命周期不活跃超时须沿用鉴权的下线流程。
-	access, accessErr := m.getTokenRecord(ctx, info.AccessToken)
-	if accessErr != nil && !isTokenInactiveError(accessErr) {
-		return nil, accessErr
+	access, retired, err := m.getRefreshAccessRecord(ctx, info)
+	if err != nil {
+		return nil, err
 	}
-	if accessErr == nil && refreshMatchesAccessRecord(info, access) {
+	if access != nil {
 		_, _, expired, inspectErr := m.inspectLoginTokenRecord(ctx, info.AccessToken, access, false)
 		if inspectErr != nil {
 			return nil, inspectErr
@@ -233,12 +234,16 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 	}
 
 	// Reuse the locked snapshot for basic storage; atomic consumption verifies the returned lifecycle. 基础存储复用锁内快照；原子消费核对返回的生命周期。
-	info, err = m.consumeRefreshToken(ctx, refreshToken, info)
+	if err = m.consumeRefreshToken(ctx, refreshToken, snapshot); err != nil {
+		return nil, err
+	}
+	bound, err := m.removeRefreshTokenReverseLookup(ctx, info.AccessToken, refreshToken)
 	if err != nil {
 		return nil, err
 	}
-	if err = m.removeRefreshTokenReverseLookup(ctx, info.AccessToken, refreshToken); err != nil {
-		return nil, err
+	// Markers carry no AccessID. Only a matching reverse lookup ties one to this refresh credential. 下线标记不含 AccessID，仅反向索引匹配时才能确认属于当前刷新凭据。
+	if retired && bound {
+		return nil, derror.ErrInvalidRefreshToken
 	}
 
 	// Release the account lock before the replacement login acquires it. 替换登录再次获取账号锁前先释放当前锁。
@@ -283,7 +288,7 @@ func (m *Manager) RevokeRefreshToken(ctx context.Context, refreshToken string) e
 	}
 
 	// Load refresh metadata and ignore already-invalid tokens. 加载刷新元数据，并忽略已失效的令牌。
-	info, err := m.getRefreshTokenInfo(ctx, refreshToken)
+	info, snapshot, err := m.getRefreshTokenSnapshot(ctx, refreshToken)
 	if err != nil {
 		if errors.Is(err, derror.ErrInvalidRefreshToken) {
 			return nil
@@ -298,19 +303,18 @@ func (m *Manager) RevokeRefreshToken(ctx context.Context, refreshToken string) e
 
 	// Atomic consumption supplies the current record; only basic storage needs a locked read before deletion. 原子消费返回当前记录；仅基础存储需要在删除前进行锁内读取。
 	if _, atomic := m.storage.(adapter.AtomicStorage); !atomic {
-		info, err = m.getRefreshTokenInfo(ctx, refreshToken)
+		current, err := m.getRefreshTokenData(ctx, refreshToken)
 		if err != nil {
 			if errors.Is(err, derror.ErrInvalidRefreshToken) {
 				return nil
 			}
 			return err
 		}
-		if info.LoginID != loginID {
-			return derror.ErrInvalidRefreshToken
+		if err = verifyRefreshSnapshot(current, snapshot); err != nil {
+			return err
 		}
 	}
-	info, err = m.consumeRefreshToken(ctx, refreshToken, info)
-	if err != nil {
+	if err = m.consumeRefreshToken(ctx, refreshToken, snapshot); err != nil {
 		if errors.Is(err, derror.ErrInvalidRefreshToken) {
 			return nil
 		}
@@ -318,7 +322,7 @@ func (m *Manager) RevokeRefreshToken(ctx context.Context, refreshToken string) e
 	}
 
 	// Delete only the reverse lookup still owned by the consumed refresh token. 仅删除仍属于已消费刷新令牌的反向索引。
-	if err = m.removeRefreshTokenReverseLookup(ctx, info.AccessToken, refreshToken); err != nil {
+	if _, err = m.removeRefreshTokenReverseLookup(ctx, info.AccessToken, refreshToken); err != nil {
 		return err
 	}
 
@@ -356,7 +360,7 @@ func (m *Manager) GetRefreshTokenTTL(ctx context.Context, refreshToken string) (
 }
 
 // issueRefreshToken creates a refresh token for an existing access token. issueRefreshToken 为已有访问令牌创建刷新令牌。
-func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenRecord, refreshTimeout time.Duration, terminalExtra map[string]any) (*RefreshTokenPair, error) {
+func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenRecord, refreshTimeout time.Duration) (*RefreshTokenPair, error) {
 	// Serialize binding checks and issuance with account lifecycle writes. 将绑定校验、签发与账号生命周期写入串行化。
 	unlock := m.lockLoginWrite(expected.LoginID)
 	defer unlock()
@@ -378,7 +382,20 @@ func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenR
 	if tokenInfo.Revoked {
 		return nil, derror.ErrInvalidToken
 	}
-	alive, err := m.checkTerminalTokenStructurallyAliveWithContext(ctx, accessToken, tokenInfo, nil)
+
+	// Use the persisted terminal snapshot even if a login callback changed the caller's map. 即使登录回调修改了调用方的映射，也使用已持久化的终端快照。
+	sess, err := m.getSession(ctx, tokenInfo.LoginID)
+	if errors.Is(err, derror.ErrSessionNotFound) {
+		return nil, derror.ErrInvalidToken
+	}
+	if err != nil {
+		return nil, err
+	}
+	terminal := findTokenTerminal(sess, accessToken, tokenInfo)
+	if terminal == nil {
+		return nil, derror.ErrInvalidToken
+	}
+	alive, err := m.checkTerminalActivity(ctx, accessToken, tokenInfo)
 	if err != nil {
 		return nil, err
 	}
@@ -389,11 +406,6 @@ func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenR
 		return nil, err
 	}
 
-	// Only a verified original login may remove its stale reverse mapping. 只有确认原登录身份后才能清理其陈旧反向映射。
-	if err = m.cleanRefreshTokenByAccessToken(ctx, accessToken); err != nil {
-		return nil, err
-	}
-
 	// Read access token TTL for response payload. 读取访问 Token TTL 用于响应载荷。
 	accessTTL, err := m.GetTokenTTL(ctx, accessToken)
 	if err != nil {
@@ -401,6 +413,15 @@ func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenR
 	}
 
 	if accessTTL == -2 {
+		return nil, derror.ErrInvalidToken
+	}
+
+	// Login already detached the old reverse lookup. Recheck ownership after Session and TTL reads before binding. 登录已解除旧反向索引，读取 Session 和 TTL 后在绑定前复核归属。
+	matched, err := m.tokenRecordStillMatches(ctx, accessToken, tokenInfo)
+	if err != nil {
+		return nil, err
+	}
+	if !matched {
 		return nil, derror.ErrInvalidToken
 	}
 
@@ -426,7 +447,7 @@ func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenR
 	}
 
 	// Persist terminal data with the refresh lifetime instead of relying on the shorter-lived session. 按刷新令牌生命周期保存终端数据，不依赖有效期较短的 Session。
-	record := refreshTokenRecord{RefreshTokenInfo: info, TerminalExtra: terminalExtra, AccessID: tokenInfo.AccessID}
+	record := refreshTokenRecord{RefreshTokenInfo: info, TerminalExtra: terminal.Extra, AccessID: tokenInfo.AccessID}
 	saved, err := m.saveToStorageIfAbsent(ctx, m.getRefreshTokenKey(refreshToken), record, expiration)
 	if err != nil {
 		return nil, err
@@ -461,8 +482,8 @@ func (m *Manager) issueRefreshToken(ctx context.Context, expected *refreshTokenR
 	}, nil
 }
 
-// getRefreshTokenInfo loads refresh token metadata. getRefreshTokenInfo 加载刷新令牌元数据。
-func (m *Manager) getRefreshTokenInfo(ctx context.Context, refreshToken string) (*refreshTokenRecord, error) {
+// getRefreshTokenData reads the stored representation without decoding extension data. getRefreshTokenData 读取存储内容，不解码扩展数据。
+func (m *Manager) getRefreshTokenData(ctx context.Context, refreshToken string) (any, error) {
 	if refreshToken == "" {
 		return nil, derror.ErrInvalidRefreshToken
 	}
@@ -473,41 +494,67 @@ func (m *Manager) getRefreshTokenInfo(ctx context.Context, refreshToken string) 
 	if data == nil {
 		return nil, derror.ErrInvalidRefreshToken
 	}
-	return m.decodeRefreshTokenInfo(data)
+	return data, nil
 }
 
-// consumeRefreshToken consumes the expected lifecycle under the account lock; basic storage requires a locked snapshot. consumeRefreshToken 在账号锁内消费预期生命周期；基础存储要求传入锁内快照。
-func (m *Manager) consumeRefreshToken(ctx context.Context, refreshToken string, expected *refreshTokenRecord) (*refreshTokenRecord, error) {
-	if refreshToken == "" || expected == nil {
-		return nil, derror.ErrInvalidRefreshToken
+// getRefreshTokenSnapshot freezes the original bytes before decoding for subsequent comparisons. getRefreshTokenSnapshot 在解码前保留不可变的原始内容，供后续复核。
+func (m *Manager) getRefreshTokenSnapshot(ctx context.Context, refreshToken string) (*refreshTokenRecord, string, error) {
+	raw, err := m.getRefreshTokenData(ctx, refreshToken)
+	if err != nil {
+		return nil, "", err
 	}
+	snapshot, err := storedTokenString(raw)
+	if err != nil {
+		return nil, "", err
+	}
+	info, err := m.decodeRefreshTokenInfo(raw)
+	return info, snapshot, err
+}
 
-	// Use storage-native atomic consumption when available. 存储支持时使用原子消费。
+// verifyRefreshSnapshot compares Redis strings and in-memory bytes without decoding or re-encoding the record. verifyRefreshSnapshot 直接比较 Redis 字符串或内存字节，不重复解码或编码记录。
+func verifyRefreshSnapshot(data any, snapshot string) error {
+	switch value := data.(type) {
+	case string:
+		if value == snapshot {
+			return nil
+		}
+	case []byte:
+		if string(value) == snapshot {
+			return nil
+		}
+	case nil:
+		return derror.ErrInvalidRefreshToken
+	default:
+		return derror.ErrTypeConvert
+	}
+	return derror.ErrInvalidRefreshToken
+}
+
+// consumeRefreshToken checks the atomic result against the preflight snapshot. consumeRefreshToken 将原子消费返回值与预检快照核对。
+func (m *Manager) consumeRefreshToken(ctx context.Context, refreshToken, snapshot string) error {
 	key := m.getRefreshTokenKey(refreshToken)
 	if atomicStorage, ok := m.storage.(adapter.AtomicStorage); ok {
 		data, err := atomicStorage.GetAndDelete(ctx, key)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
-		if data == nil {
-			return nil, derror.ErrInvalidRefreshToken
-		}
-		current, err := m.decodeRefreshTokenInfo(data)
-		if err != nil {
-			return nil, err
-		}
-		if current.LoginID != expected.LoginID || current.AccessToken != expected.AccessToken ||
-			current.AccessID != expected.AccessID || current.CreateTime != expected.CreateTime {
-			return nil, derror.ErrInvalidRefreshToken
-		}
-		return current, nil
+		return verifyRefreshSnapshot(data, snapshot)
 	}
 
-	// Reuse the record loaded under this lock instead of reading and decoding it a third time. 复用本次锁内已加载的记录，避免第三次读取和解码。
+	// Basic storage uses the caller's lock-held comparison. 普通存储复用调用方在账号锁内的复核结果。
 	if err := m.storage.Delete(ctx, key); err != nil {
-		return nil, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
-	return expected, nil
+	return nil
+}
+
+// getRefreshTokenInfo loads metadata for a single read without retaining a snapshot. getRefreshTokenInfo 单次读取元数据时无需保留快照。
+func (m *Manager) getRefreshTokenInfo(ctx context.Context, refreshToken string) (*refreshTokenRecord, error) {
+	raw, err := m.getRefreshTokenData(ctx, refreshToken)
+	if err != nil {
+		return nil, err
+	}
+	return m.decodeRefreshTokenInfo(raw)
 }
 
 // decodeRefreshTokenInfo decodes stored refresh metadata. decodeRefreshTokenInfo 解码存储中的刷新令牌元数据。
@@ -571,28 +618,53 @@ func (m *Manager) cleanRefreshTokenByAccessToken(ctx context.Context, accessToke
 	return nil
 }
 
-// removeRefreshTokenReverseLookup deletes a matching reverse binding while the caller holds the account lock. removeRefreshTokenReverseLookup 在调用方持有账号锁时删除匹配的反向绑定。
-func (m *Manager) removeRefreshTokenReverseLookup(ctx context.Context, accessToken, refreshToken string) error {
+// removeRefreshTokenReverseLookup reports whether it removed this credential's reverse binding. removeRefreshTokenReverseLookup 返回是否移除了当前凭据的反向绑定。
+func (m *Manager) removeRefreshTokenReverseLookup(ctx context.Context, accessToken, refreshToken string) (bool, error) {
 	if accessToken == "" {
-		return nil
+		return false, nil
 	}
 	key := m.getTokenRefreshKey(accessToken)
 	data, err := m.storage.Get(ctx, key)
 	if err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 	if data == nil {
-		return nil
+		return false, nil
 	}
 	value, err := utils.ToBytes(data)
 	if err != nil || string(value) != refreshToken {
 		// Unverifiable or newer bindings do not belong to this cleanup. 无法确认或较新的绑定不属于本次清理。
-		return nil
+		return false, nil
 	}
 	if err = m.storage.Delete(ctx, key); err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
-	return nil
+	return true, nil
+}
+
+// getRefreshAccessRecord distinguishes an absent or reused token from retirement markers and damaged records. getRefreshAccessRecord 区分主记录缺失、Token 复用、明确下线和记录损坏。
+func (m *Manager) getRefreshAccessRecord(ctx context.Context, info *refreshTokenRecord) (*tokenRecord, bool, error) {
+	value, err := m.storage.Get(ctx, m.getTokenKey(info.AccessToken))
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+	}
+	if value == nil {
+		return nil, false, nil
+	}
+	mapping, err := readTokenMapping(value)
+	if err != nil {
+		if isTokenInactiveError(err) && (!errors.Is(err, derror.ErrInvalidToken) || isStoredLogoutMarker(value)) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+
+	// A later login owns its details and activity independently. 后续登录的详情和活跃记录独立于本次刷新。
+	if mapping.loginID != info.LoginID || mapping.accessID != info.AccessID {
+		return nil, false, nil
+	}
+	record, err := m.getTokenRecordByMapping(ctx, mapping)
+	return record, false, err
 }
 
 // refreshMatchesAccessRecord matches refresh metadata to its original access lifecycle, including legacy records. refreshMatchesAccessRecord 将刷新元数据与原访问生命周期匹配，并兼容旧记录。
@@ -610,24 +682,9 @@ func (m *Manager) removeRefreshAccessToken(ctx context.Context, info *refreshTok
 		return nil
 	}
 
-	// Capture the verified access record for exact terminal removal after the binding check. 绑定校验后保留已确认的访问记录，用于精确移除终端。
-	var expected *tokenRecord
-	return m.logoutTerminalsIf(ctx, info.LoginID, func() (bool, error) {
-		current, err := m.getTokenRecord(ctx, info.AccessToken)
-		if err != nil {
-			if isTokenInactiveError(err) {
-				return false, nil
-			}
-			return false, err
-		}
-		if !refreshMatchesAccessRecord(info, current) {
-			return false, nil
-		}
-		expected = current
-		return true, nil
-	}, func(sess *Session) []TerminalInfo {
-		return terminalRemovalForTokenRecord(info.AccessToken, expected)(sess)
-	}, TerminalInfo{Token: info.AccessToken, LoginID: info.LoginID, Device: info.Device, DeviceID: info.DeviceID})
+	return m.processTerminalsIf(ctx, info.LoginID, info.AccessToken, func(current *tokenRecord) bool {
+		return refreshMatchesAccessRecord(info, current)
+	}, nil, TokenStateLogout)
 }
 
 // logoutRotatedAccessToken logs out old access token after rotation. logoutRotatedAccessToken 在轮换后登出旧访问令牌。

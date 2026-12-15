@@ -89,6 +89,8 @@ func TestExtractBearerToken(t *testing.T) {
 		{name: "bearer", auth: "Bearer abc", want: "abc"},
 		{name: "case insensitive", auth: "bearer abc", want: "abc"},
 		{name: "bearer tab separator", auth: "Bearer\tabc", want: "abc"},
+		{name: "unicode whitespace", auth: "  BeArEr\u2003abc\u00a0", want: "abc"},
+		{name: "extra field", auth: "Bearer abc\u2003def", want: ""},
 		{name: "empty bearer", auth: "Bearer", want: ""},
 		{name: "empty bearer with spaces", auth: "Bearer   ", want: ""},
 		{name: "bearer payload with spaces", auth: "Bearer abc def", want: ""},

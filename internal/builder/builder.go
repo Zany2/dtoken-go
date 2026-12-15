@@ -6,6 +6,7 @@ import (
 
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
+	derror "github.com/Zany2/dtoken-go/errors"
 	"github.com/Zany2/dtoken-go/internal/banner"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
 	"github.com/Zany2/dtoken-go/internal/utils"
@@ -76,114 +77,82 @@ func Build(cfg *config.Config, components Components, factories ComponentFactori
 		return nil, fmt.Errorf("build manager failed: access provider contains nil")
 	}
 
-	// Resolve components per build so later config changes do not reuse stale factory products 每次构建独立装配组件，避免后续配置变化继续复用旧工厂产物
-	var createdStorage adapter.Storage
-	var createdLogger adapter.Log
-	var createdPool adapter.Pool
-	cleanup := func() {
-		// Stop factory-created pools before closing their dependent storage. 先停止工厂创建的协程池，再关闭其依赖的存储。
-		if !utils.IsNil(createdPool) {
-			createdPool.Stop()
-			createdPool = nil
+	// Until assembly succeeds only factory results belong to this build, including partial results returned with an error. 装配完成前仅清理本次工厂产物，包括随错误返回的非空组件。
+	var candidate *manager.Manager
+	var created manager.ComponentOwnership
+	assembled := false
+	defer func() {
+		if assembled {
+			return
 		}
-
-		// Close factory-created storage only; explicit components remain caller-owned on failed builds. 仅关闭工厂创建的存储，构建失败时显式组件仍由调用方持有。
-		if storageCloser, ok := createdStorage.(interface{ Close() error }); ok && !utils.IsNil(createdStorage) {
-			_ = storageCloser.Close()
-		}
-		createdStorage = nil
-
-		// Flush and close factory-created loggers when they expose lifecycle control. 工厂创建的日志器支持生命周期控制时先刷新再关闭。
-		if logControl, ok := createdLogger.(adapter.LogControl); ok && !utils.IsNil(createdLogger) {
-			logControl.Flush()
-			logControl.Close()
-		}
-		createdLogger = nil
-	}
-
-	// Resolve token generator 解析 Token 生成器
-	if components.Generator == nil {
-		if factories.Generator != nil {
-			generator, err := factories.Generator(cfg.Clone())
-			if err != nil {
-				cleanup()
-				return nil, fmt.Errorf("build manager failed: create token generator failed: %w", err)
+		if candidate != nil {
+			// Drain work started by options before releasing factory resources. 释放工厂资源前等待选项启动的任务退出。
+			if !candidate.IsClosed() {
+				manager.WithComponentOwnership(created)(candidate)
 			}
-			components.Generator = generator
+			candidate.CloseManager()
+			return
+		}
+		if !created.Logger {
+			components.Log = nil
+		}
+		manager.ReleaseComponents(created, components.Pool, components.Storage, components.Log)
+	}()
+
+	var err error
+	if components.Generator == nil && factories.Generator != nil {
+		components.Generator, err = factories.Generator(cfg.Clone())
+		if err != nil {
+			return nil, fmt.Errorf("build manager failed: create token generator failed: %w", err)
 		}
 	}
 	if utils.IsNil(components.Generator) {
-		cleanup()
 		return nil, fmt.Errorf("build manager failed: token generator is missing, call SetGenerator or SetGeneratorFactory")
 	}
 
-	// Resolve storage adapter 解析存储适配器
-	if components.Storage == nil {
-		if factories.Storage != nil {
-			storage, err := factories.Storage(cfg.Clone())
-			if err != nil {
-				cleanup()
-				return nil, fmt.Errorf("build manager failed: create storage adapter failed: %w", err)
-			}
-			components.Storage = storage
-			createdStorage = storage
+	if components.Storage == nil && factories.Storage != nil {
+		components.Storage, err = factories.Storage(cfg.Clone())
+		created.Storage = !utils.IsNil(components.Storage)
+		if err != nil {
+			return nil, fmt.Errorf("build manager failed: create storage adapter failed: %w", err)
 		}
 	}
 	if utils.IsNil(components.Storage) {
-		cleanup()
 		return nil, fmt.Errorf("build manager failed: storage adapter is missing, call SetStorage or SetStorageFactory")
 	}
 
-	// Resolve codec adapter 解析编解码适配器
-	if components.Codec == nil {
-		if factories.Codec != nil {
-			codec, err := factories.Codec(cfg.Clone())
-			if err != nil {
-				cleanup()
-				return nil, fmt.Errorf("build manager failed: create codec adapter failed: %w", err)
-			}
-			components.Codec = codec
+	if components.Codec == nil && factories.Codec != nil {
+		components.Codec, err = factories.Codec(cfg.Clone())
+		if err != nil {
+			return nil, fmt.Errorf("build manager failed: create codec adapter failed: %w", err)
 		}
 	}
 	if utils.IsNil(components.Codec) {
-		cleanup()
 		return nil, fmt.Errorf("build manager failed: codec adapter is missing, call SetCodec or SetCodecFactory")
 	}
 
-	// Resolve logger adapter 解析日志适配器
-	if cfg.IsLog {
-		if components.Log == nil {
-			if factories.Log != nil {
-				logger, err := factories.Log(cfg.Clone())
-				if err != nil {
-					cleanup()
-					return nil, fmt.Errorf("build manager failed: create log adapter failed: %w", err)
-				}
-				components.Log = logger
-				createdLogger = logger
-			}
-		}
-		if utils.IsNil(components.Log) {
-			cleanup()
-			return nil, fmt.Errorf("build manager failed: log adapter is missing, call SetLog or SetLogFactory")
-		}
-	} else {
-		// Use no-op logger when logging is disabled 日志关闭时使用空日志器
+	if !cfg.IsLog {
 		components.Log = adapter.NewNopLogger()
+	} else if components.Log == nil && factories.Log != nil {
+		components.Log, err = factories.Log(cfg.Clone())
+		created.Logger = !utils.IsNil(components.Log)
+		if err != nil {
+			return nil, fmt.Errorf("build manager failed: create log adapter failed: %w", err)
+		}
+	}
+	if utils.IsNil(components.Log) {
+		return nil, fmt.Errorf("build manager failed: log adapter is missing, call SetLog or SetLogFactory")
 	}
 
-	// Resolve optional renew pool 解析可选续期任务池
+	// Explicit pools also serve events and activity maintenance when auto-renew is disabled. 自动续期关闭时，显式传入的池仍可用于事件和活跃维护。
 	if cfg.AutoRenew && components.Pool == nil && factories.Pool != nil {
-		pool, err := factories.Pool(cfg.Clone())
+		components.Pool, err = factories.Pool(cfg.Clone())
+		created.Pool = !utils.IsNil(components.Pool)
 		if err != nil {
-			cleanup()
 			return nil, fmt.Errorf("build manager failed: create renew task pool failed: %w", err)
 		}
-		components.Pool = pool
-		createdPool = pool
 	}
 	if components.Pool != nil && utils.IsNil(components.Pool) {
-		cleanup()
 		return nil, fmt.Errorf("build manager failed: renew task pool contains nil")
 	}
 
@@ -193,7 +162,7 @@ func Build(cfg *config.Config, components Components, factories ComponentFactori
 	}
 
 	// Assemble manager with resolved components 使用解析后的组件装配 Manager
-	mgr := manager.NewManager(
+	candidate = manager.NewManager(
 		cfg,
 		components.Generator,
 		components.Storage,
@@ -201,8 +170,12 @@ func Build(cfg *config.Config, components Components, factories ComponentFactori
 		components.Log,
 		components.Pool,
 		accessProvider,
-		options...,
 	)
+	manager.ApplyOptions(candidate, options...)
+	if candidate.IsClosed() {
+		return nil, derror.ErrManagerNotFound
+	}
 
-	return mgr, nil
+	assembled = true
+	return candidate, nil
 }

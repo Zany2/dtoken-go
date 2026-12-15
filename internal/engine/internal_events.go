@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"slices"
 	"time"
 
 	listener "github.com/Zany2/dtoken-go/event"
@@ -38,12 +39,13 @@ func (m *Manager) triggerEventWithDispatch(event listener.Event, loginID, device
 		Device:    device,
 		DeviceID:  deviceID,
 		Token:     token,
-		Extra:     cloneEventExtra(extra),
+		Extra:     extra,
 		Timestamp: time.Now().Unix(),
 	}
 
 	if async {
-		// Dispatch event asynchronously 异步分发事件
+		// Only queued dispatch needs an early snapshot. Trigger takes its own copy before calling filters or listeners. 只有排队分发需要提前快照，Trigger 在执行过滤器或监听器前会自行复制。
+		eventData.Extra = cloneEventExtra(extra)
 		m.submitAsync("triggerEvent", func() {
 			// Trigger event in async task 在异步任务中触发事件。
 			m.eventManager.Trigger(eventData)
@@ -58,16 +60,10 @@ func (m *Manager) triggerEventWithDispatch(event listener.Event, loginID, device
 }
 
 // triggerSharedLoginEvent reports the reused terminal identity instead of optional request filters. triggerSharedLoginEvent 使用复用终端的身份发布事件，而非请求中的可选筛选字段。
-func (m *Manager) triggerSharedLoginEvent(sess *Session, token string) {
-	for i := len(sess.TerminalInfos) - 1; i >= 0; i-- {
-		terminal := sess.TerminalInfos[i]
-		if terminal.Token == token {
-			m.triggerEvent(listener.EventLogin, sess.LoginID, terminal.Device, terminal.DeviceID, token, map[string]any{
-				listener.ExtraKeyShared: true,
-			})
-			return
-		}
-	}
+func (m *Manager) triggerSharedLoginEvent(terminal TerminalInfo) {
+	m.triggerEvent(listener.EventLogin, terminal.LoginID, terminal.Device, terminal.DeviceID, terminal.Token, map[string]any{
+		listener.ExtraKeyShared: true,
+	})
 }
 
 // cloneEventExtra snapshots mutable built-in event payloads before async submission. cloneEventExtra 在异步提交前快照内置的可变事件载荷。
@@ -79,13 +75,7 @@ func cloneEventExtra(extra map[string]any) map[string]any {
 	cloned := make(map[string]any, len(extra))
 	for key, value := range extra {
 		if values, ok := value.([]string); ok {
-			if values == nil {
-				cloned[key] = []string(nil)
-				continue
-			}
-			copied := make([]string, len(values))
-			copy(copied, values)
-			cloned[key] = copied
+			cloned[key] = slices.Clone(values)
 			continue
 		}
 		cloned[key] = value
@@ -93,20 +83,26 @@ func cloneEventExtra(extra map[string]any) map[string]any {
 	return cloned
 }
 
+// terminalEvent maps each retirement cause to the same event for direct and login-triggered operations. terminalEvent 为直接下线和登录触发的下线统一映射事件。
+func terminalEvent(state TokenState) listener.Event {
+	switch state {
+	case TokenStateLogout:
+		return listener.EventLogout
+	case TokenStateKickOut:
+		return listener.EventKickout
+	case TokenStateReplaced:
+		return listener.EventReplace
+	case TokenStateActiveTimeout:
+		return listener.EventActiveTimeout
+	default:
+		return ""
+	}
+}
+
 // triggerTerminalLifecycleEvents emits terminal events after account writes are unlocked. triggerTerminalLifecycleEvents 在账号写锁释放后触发终端生命周期事件。
 func (m *Manager) triggerTerminalLifecycleEvents(loginID string, events []terminalLifecycleEvent) {
 	for _, lifecycleEvent := range events {
-		var event listener.Event
-		switch lifecycleEvent.state {
-		case TokenStateLogout:
-			event = listener.EventLogout
-		case TokenStateKickOut:
-			event = listener.EventKickout
-		case TokenStateReplaced:
-			event = listener.EventReplace
-		case TokenStateActiveTimeout:
-			event = listener.EventActiveTimeout
-		}
+		event := terminalEvent(lifecycleEvent.state)
 		if event == "" {
 			continue
 		}

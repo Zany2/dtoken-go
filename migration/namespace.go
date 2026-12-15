@@ -91,14 +91,15 @@ func Prepare(ctx context.Context, storage adapter.Storage, opts Options) (*Plan,
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasPrefix(source, target) || strings.HasPrefix(target, source) {
-		return nil, fmt.Errorf("%w: source and target namespaces must not overlap", derror.ErrInvalidParam)
-	}
 	return prepareNamespaces(ctx, storage, source, target, "")
 }
 
 // prepareNamespaces captures source keys while optionally excluding an already-versioned subtree. prepareNamespaces 捕获源键，并可排除已有版本空间的子树。
 func prepareNamespaces(ctx context.Context, storage adapter.Storage, source, target, excluded string) (*Plan, error) {
+	// Only the explicitly excluded version subtree can be a same-prefix upgrade target. 仅显式排除的版本子树可作为同前缀升级目标。
+	if target != excluded && (strings.HasPrefix(source, target) || strings.HasPrefix(target, source)) {
+		return nil, fmt.Errorf("%w: source and target namespaces must not overlap", derror.ErrInvalidParam)
+	}
 	if utils.IsNil(storage) {
 		return nil, fmt.Errorf("%w: storage is required", derror.ErrInvalidParam)
 	}
@@ -115,18 +116,23 @@ func prepareNamespaces(ctx context.Context, storage adapter.Storage, source, tar
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	plan := &Plan{storage: storage, scanner: scanner, summary: Summary{SourceNamespace: source, TargetNamespace: target}}
+	var sourceKeys []string
 	for _, key := range keys {
 		if strings.HasPrefix(key, target) {
 			return nil, ErrDestinationNotEmpty
 		}
-	}
-	for _, key := range keys {
-		if !strings.HasPrefix(key, source) || excluded != "" && strings.HasPrefix(key, excluded) {
-			continue
+		if strings.HasPrefix(key, source) && (excluded == "" || !strings.HasPrefix(key, excluded)) {
+			sourceKeys = append(sourceKeys, key)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Sort only our own selection, leaving scanner-owned buffers intact. 仅排序自行筛选的源键，保留扫描器原始缓冲区。
+	slices.Sort(sourceKeys)
+	plan := &Plan{storage: storage, scanner: scanner, summary: Summary{SourceNamespace: source, TargetNamespace: target}}
+	for _, key := range slices.Compact(sourceKeys) {
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -135,6 +141,9 @@ func prepareNamespaces(ctx context.Context, storage adapter.Storage, source, tar
 		started := time.Now()
 		ttl, err := storage.TTL(ctx, key)
 		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		if ttl != adapter.TTLNoExpire && ttl <= 0 {
@@ -166,6 +175,9 @@ func prepareNamespaces(ctx context.Context, storage adapter.Storage, source, tar
 		} else {
 			plan.summary.Expiring++
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	plan.summary.Records = len(plan.records)
 	return plan, nil
@@ -201,6 +213,9 @@ func (p *Plan) Apply(ctx context.Context) (Result, error) {
 			return result, ErrDestinationNotEmpty
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	atomicStorage, atomic := p.storage.(adapter.AtomicStorage)
 	for i, entry := range p.records {
 		if err = ctx.Err(); err != nil {
@@ -210,6 +225,9 @@ func (p *Plan) Apply(ctx context.Context) (Result, error) {
 			value, readErr := p.storage.Get(ctx, entry.key)
 			if readErr != nil {
 				return result, readErr
+			}
+			if err := ctx.Err(); err != nil {
+				return result, err
 			}
 			if value != nil {
 				return result, ErrDestinationNotEmpty

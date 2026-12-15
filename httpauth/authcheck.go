@@ -114,8 +114,8 @@ func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, err
 		return result, nil
 	}
 
-	if mgr == nil || mgr.IsClosed() {
-		return nil, derror.ErrManagerNotFound
+	if _, err := ResolveManager(mgr, ""); err != nil {
+		return nil, err
 	}
 
 	// Reject misspelled access logic instead of silently weakening it to OR. 拒绝错误的权限逻辑配置，避免静默放宽为 OR。

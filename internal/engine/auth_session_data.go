@@ -3,7 +3,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
@@ -25,7 +24,7 @@ func (m *Manager) SetSessionValue(ctx context.Context, loginID, key string, valu
 		return derror.ErrInvalidParam
 	}
 	unlock := m.lockLoginWrite(loginID)
-	defer func() { unlock() }()
+	defer unlock()
 
 	sess, err := m.getSession(ctx, loginID)
 	if err != nil {
@@ -57,9 +56,6 @@ func (m *Manager) GetSessionValue(ctx context.Context, loginID, key string) (any
 	if err != nil {
 		return nil, false, err
 	}
-	if sess.Data == nil {
-		return nil, false, nil
-	}
 	value, ok := sess.Data[key]
 	return value, ok, nil
 }
@@ -80,14 +76,11 @@ func (m *Manager) DeleteSessionValue(ctx context.Context, loginID, key string) e
 		return derror.ErrInvalidParam
 	}
 	unlock := m.lockLoginWrite(loginID)
-	defer func() { unlock() }()
+	defer unlock()
 
 	sess, err := m.getSession(ctx, loginID)
 	if err != nil {
 		return err
-	}
-	if sess.Data == nil {
-		return nil
 	}
 	if _, exists := sess.Data[key]; !exists {
 		return nil
@@ -98,44 +91,7 @@ func (m *Manager) DeleteSessionValue(ctx context.Context, loginID, key string) e
 
 // SetSessionValueByToken sets session data after validating a token. SetSessionValueByToken 校验 Token 后设置会话扩展数据。
 func (m *Manager) SetSessionValueByToken(ctx context.Context, tokenValue, key string, value any) error {
-	if m.IsClosed() {
-		return derror.ErrManagerNotFound
-	}
-
-	// Validate and normalize token data key. 校验并规范化 Token 与会话数据键。
-	if tokenValue == "" {
-		return derror.ErrInvalidToken
-	}
-	key = strings.TrimSpace(key)
-	if key == "" {
-		return derror.ErrInvalidParam
-	}
-
-	// Capture the token lifecycle before locking its account session. 锁定账号 Session 前捕获 Token 生命周期。
-	expectedRecord, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		return err
-	}
-
-	unlock := m.lockLoginWrite(expectedRecord.LoginID)
-	defer func() { unlock() }()
-
-	// Validate the captured lifecycle and load Session once under its account lock. 在账号锁内校验捕获的生命周期，并仅加载一次 Session。
-	sess, checkedInfo, err := m.checkLoginAndGetContextNoRenewLocked(ctx, tokenValue, expectedRecord)
-	if err != nil {
-		// Publish a timeout discovered during locked revalidation only after unlocking. 锁内复核发现超时时，仅在解锁后发布事件。
-		if errors.Is(err, derror.ErrActiveTimeout) && checkedInfo != nil {
-			unlock()
-			unlock = func() {}
-			m.triggerActiveTimeoutEvents(checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
-		}
-		return err
-	}
-	if sess.Data == nil {
-		sess.Data = make(map[string]any)
-	}
-	sess.Data[key] = value
-	return m.saveToStorage(ctx, m.getSessionKey(sess.LoginID), *sess)
+	return m.writeSessionValueByToken(ctx, tokenValue, key, value, false)
 }
 
 // GetSessionValueByToken gets session data after validating a token. GetSessionValueByToken 校验 Token 后获取会话扩展数据。
@@ -158,15 +114,17 @@ func (m *Manager) GetSessionValueByToken(ctx context.Context, tokenValue, key st
 	if err != nil {
 		return nil, false, err
 	}
-	if sess.Data == nil {
-		return nil, false, nil
-	}
 	value, ok := sess.Data[key]
 	return value, ok, nil
 }
 
 // DeleteSessionValueByToken deletes session data after validating a token. DeleteSessionValueByToken 校验 Token 后删除会话扩展数据。
 func (m *Manager) DeleteSessionValueByToken(ctx context.Context, tokenValue, key string) error {
+	return m.writeSessionValueByToken(ctx, tokenValue, key, nil, true)
+}
+
+// writeSessionValueByToken shares locked validation while distinguishing a stored nil from deletion. writeSessionValueByToken 复用锁内校验，区分写入 nil 和删除。
+func (m *Manager) writeSessionValueByToken(ctx context.Context, tokenValue, key string, value any, remove bool) error {
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
@@ -180,32 +138,30 @@ func (m *Manager) DeleteSessionValueByToken(ctx context.Context, tokenValue, key
 		return derror.ErrInvalidParam
 	}
 
-	// Capture the token lifecycle before locking its account session. 锁定账号 Session 前捕获 Token 生命周期。
-	expectedRecord, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		return err
-	}
-
-	unlock := m.lockLoginWrite(expectedRecord.LoginID)
-	defer func() { unlock() }()
-
-	// Validate the captured lifecycle and load Session once under its account lock. 在账号锁内校验捕获的生命周期，并仅加载一次 Session。
-	sess, checkedInfo, err := m.checkLoginAndGetContextNoRenewLocked(ctx, tokenValue, expectedRecord)
-	if err != nil {
-		// Publish a timeout discovered during locked revalidation only after unlocking. 锁内复核发现超时时，仅在解锁后发布事件。
-		if errors.Is(err, derror.ErrActiveTimeout) && checkedInfo != nil {
-			unlock()
-			unlock = func() {}
-			m.triggerActiveTimeoutEvents(checkedInfo.LoginID, checkedInfo.Device, checkedInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
+	return m.withLockedLoginContext(ctx, tokenValue, func(sess *Session, record *tokenRecord) error {
+		if remove {
+			if _, exists := sess.Data[key]; !exists {
+				return nil
+			}
 		}
-		return err
-	}
-	if sess.Data == nil {
-		return nil
-	}
-	if _, exists := sess.Data[key]; !exists {
-		return nil
-	}
-	delete(sess.Data, key)
-	return m.saveToStorage(ctx, m.getSessionKey(sess.LoginID), *sess)
+
+		// Another instance may have retired or replaced the token during the Session read. 读取 Session 期间其他实例可能已下线或替换该 Token。
+		matched, err := m.tokenRecordStillMatches(ctx, tokenValue, record)
+		if err != nil {
+			return err
+		}
+		if !matched {
+			return derror.ErrInvalidToken
+		}
+
+		if remove {
+			delete(sess.Data, key)
+		} else {
+			if sess.Data == nil {
+				sess.Data = make(map[string]any)
+			}
+			sess.Data[key] = value
+		}
+		return m.saveToStorage(ctx, m.getSessionKey(sess.LoginID), *sess)
+	})
 }

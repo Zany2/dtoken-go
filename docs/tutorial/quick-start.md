@@ -32,6 +32,7 @@ func main() {
     auth, err := dtoken.NewBuilder().
         TokenName("Authorization").
         Timeout(86400).
+        RenewMaxRefresh(3600).
         Build()
     if err != nil {
         panic(err)
@@ -63,6 +64,7 @@ auth, err := dtoken.NewBuilder().
     AuthType("user").
     TokenName("Authorization").
     Timeout(7200).
+    RenewMaxRefresh(3600).
     ActiveTimeout(1800).
     AutoRenew(true).
     IsReadHeader(true).

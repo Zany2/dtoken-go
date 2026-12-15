@@ -4,11 +4,14 @@ Fragment alias: dt = github.com/Zany2/dtoken-go. Build registers automatically. 
 
 ## Login Authentication
 
+Choose one check per request where possible. Use `IsLogin` for a boolean, `CheckLogin` for a failure reason, or `GetLoginID` when you need the account ID. `GetTokenInfo` reads metadata and `GetTokenTTL` reads the remaining lifetime. Neither alone establishes login state. See [authentication](../core/authentication.md).
+
 ```go
 token, err := dt.Login(ctx, dt.LoginOptions{LoginID: "user-1001"})
 token, err = dt.Login(ctx, dt.LoginOptions{LoginID: "user-1001", Device: "web", DeviceID: "browser-001"})
 
 isLogin := dt.IsLogin(ctx, token)
+err = dt.CheckLogin(ctx, token)
 loginID, err := dt.GetLoginID(ctx, token)
 tokenInfo, err := dt.GetTokenInfo(ctx, token)
 ttl, err := dt.GetTokenTTL(ctx, token)

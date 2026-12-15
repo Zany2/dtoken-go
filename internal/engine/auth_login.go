@@ -16,26 +16,7 @@ import (
 
 // Login authenticates a user and returns a token, accepting optional device type followed by device ID. Login 执行用户登录并返回 Token，可依次提供设备类型和设备 ID。
 func (m *Manager) Login(ctx context.Context, loginID string, deviceAndDeviceID ...string) (string, error) {
-	if m.IsClosed() {
-		return "", derror.ErrManagerNotFound
-	}
-
-	// Preserve empty-account error precedence before validating device arguments. 校验设备参数前保留空账号错误的优先级。
-	if loginID == "" {
-		return "", derror.ErrIDIsEmpty
-	}
-	if len(deviceAndDeviceID) > 2 {
-		return "", derror.ErrInvalidParam
-	}
-
-	// Delegate to default timeout login 委托默认过期时间登录。
-	device, deviceID := m.getDeviceAndDeviceID(deviceAndDeviceID...)
-
-	return m.LoginWithOptions(ctx, LoginOptions{
-		LoginID:  loginID,
-		Device:   device,
-		DeviceID: deviceID,
-	})
+	return m.LoginWithTimeout(ctx, loginID, 0, deviceAndDeviceID...)
 }
 
 // LoginWithTimeout logs in with a custom token timeout, using global settings for non-positive values and accepting optional device type followed by device ID. LoginWithTimeout 使用指定有效期登录并返回 Token，非正有效期沿用全局配置，可依次提供设备类型和设备 ID。
@@ -44,22 +25,23 @@ func (m *Manager) LoginWithTimeout(ctx context.Context, loginID string, timeout 
 		return "", derror.ErrManagerNotFound
 	}
 
-	// Preserve empty-account error precedence before validating device arguments. 校验设备参数前保留空账号错误的优先级。
-	if loginID == "" {
-		return "", derror.ErrIDIsEmpty
-	}
 	if len(deviceAndDeviceID) > 2 {
+		// Preserve empty-account error precedence for excess arguments. 设备参数过多时仍优先报告空账号。
+		if loginID == "" {
+			return "", derror.ErrIDIsEmpty
+		}
 		return "", derror.ErrInvalidParam
 	}
 
-	device, deviceID := m.getDeviceAndDeviceID(deviceAndDeviceID...)
-
-	return m.LoginWithOptions(ctx, LoginOptions{
-		LoginID:  loginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Timeout:  timeout,
-	})
+	// Leave normalization to the common login path. 设备字段由公共登录流程统一标准化。
+	opts := LoginOptions{LoginID: loginID, Timeout: timeout}
+	if len(deviceAndDeviceID) > 0 {
+		opts.Device = deviceAndDeviceID[0]
+	}
+	if len(deviceAndDeviceID) > 1 {
+		opts.DeviceID = deviceAndDeviceID[1]
+	}
+	return m.loginWithOptionsInternal(ctx, opts, loginInternalOptions{})
 }
 
 // LoginWithOptions performs user login with per-call options. LoginWithOptions 使用单次登录选项执行登录。
@@ -72,7 +54,7 @@ func (m *Manager) LoginWithOptions(ctx context.Context, opts LoginOptions) (stri
 }
 
 // loginWithOptionsInternal performs login with internal control flags. loginWithOptionsInternal 使用内部控制参数执行登录。
-func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOptions, internal loginInternalOptions) (_ string, resultErr error) {
+func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOptions, internal loginInternalOptions) (resultToken string, resultErr error) {
 	// Validate login ID 校验登录 ID。
 	if opts.LoginID == "" {
 		return "", derror.ErrIDIsEmpty
@@ -92,42 +74,53 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 	unlock := m.lockLoginWrite(opts.LoginID)
 	var concurrencyEvents []terminalLifecycleEvent
 	var pendingSession *Session
-	resetSession := false
-
-	// Flush completed cleanup on early return; successful new logins include it in their final save. 提前返回时保存已完成的清理；新登录成功时将其合并到最终保存。
-	flushCleanup := func() error {
-		if pendingSession == nil {
-			return nil
-		}
-		cleaned := pendingSession
-		pendingSession = nil
-		if resetSession {
-			if err := m.storage.Delete(ctx, m.getSessionKey(opts.LoginID)); err != nil {
-				return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
-			}
-			return nil
-		}
-		return m.saveToStorage(ctx, m.getSessionKey(opts.LoginID), *cleaned)
-	}
-
-	// Release lock and publish completed concurrency events on function exit. 函数退出时释放锁并发布已完成的并发终端事件。
-	defer func() {
-		if err := flushCleanup(); err != nil {
-			resultErr = errors.Join(resultErr, err)
-		}
-		unlock()
-		m.triggerTerminalLifecycleEvents(opts.LoginID, concurrencyEvents)
-	}()
-
-	// Parse device and token fields 解析设备和token字段。
+	var sharedTerminal TerminalInfo
+	var resetSession, destroyedSession, createdSession bool
 	device, deviceID, token := strings.TrimSpace(opts.Device), strings.TrimSpace(opts.DeviceID), strings.TrimSpace(opts.Token)
 	explicitToken := opts.Token != ""
 
-	// Reject disabled account or device 拒绝已封禁账号或设备。
+	// Release the lock even if a custom codec or storage panics during cleanup. 即使清理时自定义编解码器或存储发生 panic，也要释放账号锁。
+	finishWrite := func() error {
+		defer unlock()
+		if pendingSession == nil {
+			return nil
+		}
+		if !resetSession {
+			return m.saveToStorage(ctx, m.getSessionKey(opts.LoginID), *pendingSession)
+		}
+		if err := m.storage.Delete(ctx, m.getSessionKey(opts.LoginID)); err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		}
+		destroyedSession = true
+		return nil
+	}
+
+	// Publish only completed transitions after unlocking. 解锁后仅发布已完成的状态变更。
+	defer func() {
+		if err := finishWrite(); err != nil {
+			resultToken = ""
+			resultErr = errors.Join(resultErr, err)
+		}
+		m.triggerTerminalLifecycleEvents(opts.LoginID, concurrencyEvents)
+		if destroyedSession {
+			m.triggerEvent(listener.EventDestroySession, opts.LoginID, "", "", "", nil)
+		}
+		if resultToken == "" || resultErr != nil {
+			return
+		}
+		if sharedTerminal.Token != "" {
+			m.triggerSharedLoginEvent(sharedTerminal)
+			return
+		}
+		if createdSession {
+			m.triggerEvent(listener.EventCreateSession, opts.LoginID, "", "", "", nil)
+		}
+		m.triggerEvent(listener.EventLogin, opts.LoginID, device, deviceID, resultToken, nil)
+	}()
+
 	if err := m.checkLoginDisableState(ctx, opts.LoginID, device, deviceID); err != nil {
 		return "", err
 	}
-
 	if explicitToken && token == "" {
 		return "", derror.ErrInvalidToken
 	}
@@ -159,123 +152,55 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 		return "", err
 	}
 
-	// Try sharing before token generation so a generator failure cannot block a valid shared login. 在生成 Token 前尝试共享，避免生成器故障阻断有效的共享登录。
-	var policy loginPolicy
-	if sess != nil {
-		policy = m.resolveLoginPolicy(opts)
-
-		// Keep per-login token and terminal metadata independent instead of silently ignoring overrides on a shared token. 存在单次 Token 或终端元数据时保持独立登录，避免共享 Token 静默忽略覆盖项。
-		canShare := !explicitToken &&
-			opts.Timeout == 0 &&
-			opts.ActiveTimeout == 0 &&
-			opts.Extra == nil &&
-			opts.TerminalExtra == nil
-		if canShare && policy.isConcurrent && policy.isShare {
-			sharedToken, shareErr := m.getTokenAndShare(ctx, sess, device, deviceID)
-			if shareErr != nil {
-				return "", shareErr
-			}
-			if sharedToken != "" {
-				previousCount := len(sess.TerminalInfos)
-				result, limitErr := m.enforceSharedLoginLimit(ctx, sess, sharedToken, policy)
-				concurrencyEvents = append(concurrencyEvents, result.terminalEvents...)
-				if len(sess.TerminalInfos) != previousCount {
-					pendingSession, resetSession = sess, result.destroyedSession
-				}
-				if limitErr != nil {
-					return "", limitErr
-				}
-				if err := flushCleanup(); err != nil {
-					return "", err
-				}
-
-				unlock()
-				unlock = func() {}
-				m.triggerTerminalLifecycleEvents(opts.LoginID, concurrencyEvents)
-				concurrencyEvents = nil
-				m.triggerSharedLoginEvent(sess, sharedToken)
-				return sharedToken, nil
+	// Only existing terminals can be shared; never discard explicit login overrides. 仅已有终端可被共享，不忽略显式登录覆盖项。
+	policy := m.resolveLoginPolicy(opts)
+	if sess != nil && len(sess.TerminalInfos) > 0 && policy.isConcurrent && policy.isShare &&
+		!explicitToken && opts.Timeout == 0 && opts.ActiveTimeout == 0 && opts.Extra == nil && opts.TerminalExtra == nil {
+		// Seed only the exact scopes that passed the preflight check. 仅复用前置检查已通过的具体封禁范围。
+		checks := terminalAliveCheckCache{accountStates: map[string]error{opts.LoginID: nil}}
+		if device != "" {
+			checks.deviceStates = map[terminalDisableStateKey]error{{loginID: opts.LoginID, device: device}: nil}
+			if deviceID != "" {
+				checks.deviceStates[terminalDisableStateKey{loginID: opts.LoginID, device: device, deviceID: deviceID}] = nil
 			}
 		}
-	}
-
-	// Generate and validate the candidate token before concurrency side effects. 并发策略产生副作用前生成并校验候选 Token。
-	if token == "" {
-		if m.generator == nil {
-			return "", derror.ErrInvalidParam
-		}
-		generatedToken, err := m.generator.Generate(opts.LoginID, device, deviceID)
+		sharedTerminal, err = m.getTokenAndShare(ctx, sess, device, deviceID, &checks)
 		if err != nil {
 			return "", err
 		}
-		token = strings.TrimSpace(generatedToken)
-		if token == "" {
-			return "", derror.ErrInvalidToken
-		}
-	}
-
-	// Reject candidate collisions before concurrency side effects. 并发策略产生副作用前拒绝候选 Token 冲突。
-	if m.storage.Exists(ctx, m.getTokenKey(token)) {
-		return "", fmt.Errorf("%w: token already exists", derror.ErrInvalidParam)
-	}
-
-	// Track whether concurrency handling removed the whole session. 记录并发处理是否移除了整个会话。
-	destroyedSession := false
-
-	// Handle concurrency strategy 处理并发策略
-	skipConcurrencyControl := false
-	if sess != nil && internal.rotation != nil {
-		// Only replacing an attached original lifecycle may bypass ordinary login policy. 只有替换仍挂载的原生命周期时，才能跳过普通登录策略。
-		current, readErr := m.getTokenRecord(ctx, internal.rotation.AccessToken)
-		if readErr != nil && !isTokenInactiveError(readErr) {
-			return "", readErr
-		}
-		if readErr == nil && refreshMatchesAccessRecord(internal.rotation, current) {
-			for _, terminal := range sess.TerminalInfos {
-				if terminal.Token == internal.rotation.AccessToken && terminalMatchesTokenRecord(sess.LoginID, terminal, current) {
-					skipConcurrencyControl, err = m.checkTerminalTokenAliveWithOptions(ctx, internal.rotation.AccessToken, current, sess, nil, false, &terminal)
-					if err != nil {
-						return "", err
-					}
-					break
-				}
+		if sharedTerminal.Token != "" {
+			previousCount := len(sess.TerminalInfos)
+			result, limitErr := m.enforceLoginLimit(ctx, sess, sharedTerminal.Device, sharedTerminal.Token, policy)
+			concurrencyEvents = result.terminalEvents
+			if len(sess.TerminalInfos) != previousCount {
+				pendingSession, resetSession = sess, result.destroyedSession
 			}
+			if limitErr != nil {
+				return "", limitErr
+			}
+			return sharedTerminal.Token, nil
 		}
 	}
 
-	if sess != nil && !destroyedSession && !skipConcurrencyControl {
-		// Sharing was attempted before candidate generation; do not repeat it after the candidate is validated. 共享已在候选 Token 生成前尝试，候选校验后不再重复执行。
-		policy.isShare = false
+	// Validate the candidate before retiring any existing terminal. 下线已有终端之前先校验候选 Token。
+	token, err = m.prepareLoginToken(ctx, opts.LoginID, device, deviceID, token)
+	if err != nil {
+		return "", err
+	}
+
+	rotating, err := m.canReplaceRotationTerminal(ctx, sess, internal.rotation)
+	if err != nil {
+		return "", err
+	}
+	if sess != nil && !rotating {
 		previousCount := len(sess.TerminalInfos)
-		result, err := m.handleConcurrency(ctx, sess, opts.LoginID, device, deviceID, policy)
-		concurrencyEvents = append(concurrencyEvents, result.terminalEvents...)
+		result, err := m.handleConcurrency(ctx, sess, device, policy)
+		concurrencyEvents = result.terminalEvents
 		if len(sess.TerminalInfos) != previousCount {
 			pendingSession, resetSession = sess, result.destroyedSession
 		}
 		if err != nil {
 			return "", err
-		}
-
-		// Record session destroy result 记录会话销毁结果。
-		destroyedSession = result.destroyedSession
-		if result.handled {
-			// Return shared token when reused 复用时直接返回共享 Token。
-			if result.reuseToken != "" {
-				if err := flushCleanup(); err != nil {
-					return "", err
-				}
-				// Release lock before events 触发事件前释放锁。
-				unlock()
-				unlock = func() {}
-				m.triggerTerminalLifecycleEvents(opts.LoginID, concurrencyEvents)
-				concurrencyEvents = nil
-
-				// Trigger shared login event 触发共享 Token 登录事件。
-				m.triggerSharedLoginEvent(sess, result.reuseToken)
-
-				// Reuse the existing token. 复用已有 Token。
-				return result.reuseToken, nil
-			}
 		}
 	}
 
@@ -283,21 +208,12 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 	createTime := time.Now().Unix()
 
 	// Determine whether this login needs a fresh session object. 判断本次登录是否需要创建新的会话对象。
-	createdSession := sess == nil || destroyedSession
+	createdSession = sess == nil || resetSession
 	if createdSession {
-		// Initialize new session 初始化新会话。
-		sess = m.strategy.CreateSession(m.config.AuthType, opts.LoginID, createTime)
-		if sess == nil {
-			return "", fmt.Errorf("%w: session strategy returned nil", derror.ErrInvalidParam)
+		sess, err = m.createLoginSession(opts.LoginID, createTime)
+		if err != nil {
+			return "", err
 		}
-
-		// Keep custom session identity aligned with the token and its storage namespace. 保证自定义 Session 身份与 Token 及存储命名空间一致。
-		if (sess.AuthType != "" && sess.AuthType != m.config.AuthType) ||
-			(sess.LoginID != "" && sess.LoginID != opts.LoginID) {
-			return "", fmt.Errorf("%w: session strategy returned a different identity", derror.ErrInvalidParam)
-		}
-		sess.AuthType = m.config.AuthType
-		sess.LoginID = opts.LoginID
 	}
 
 	// Reused token text replaces its stale index entry without probing unrelated credentials. 复用 Token 文本时替换其陈旧索引条目，不探测无关凭据。
@@ -330,7 +246,7 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 	}
 
 	// A reset starts a fresh lifetime; otherwise preserve a longer existing TTL in the single final save. 重建会话使用新生命周期；其他情况在唯一最终保存中保留更长的已有 TTL。
-	if destroyedSession {
+	if resetSession {
 		err = m.saveToStorage(ctx, m.getSessionKey(opts.LoginID), *sess, expiration)
 	} else {
 		err = m.saveSessionWithMinTTL(ctx, m.getSessionKey(opts.LoginID), *sess, expiration)
@@ -342,6 +258,8 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 		return "", err
 	}
 	pendingSession = nil
+	// Overwriting the old Session completes its destruction even if token publication later fails. 覆盖旧 Session 即完成销毁，后续 Token 发布失败也不改变该事实。
+	destroyedSession = resetSession
 
 	// Build persisted token metadata from normalized login inputs. 根据规范化后的登录输入构建持久化 Token 元数据。
 	tokenInfo := TokenInfo{
@@ -374,25 +292,68 @@ func (m *Manager) loginWithOptionsInternal(ctx context.Context, opts LoginOption
 		return "", err
 	}
 
-	// Release lock before events 触发事件前释放锁。
-	unlock()
-	unlock = func() {}
-	m.triggerTerminalLifecycleEvents(opts.LoginID, concurrencyEvents)
-	concurrencyEvents = nil
-
-	if destroyedSession {
-		// Trigger session destroy event after lock release 释放账号写锁后触发销毁 Session 事件
-		m.triggerEvent(listener.EventDestroySession, opts.LoginID, "", "", "", nil)
-	}
-	if createdSession {
-		// Trigger session create event after successful persistence 持久化成功后触发创建 Session 事件
-		m.triggerEvent(listener.EventCreateSession, opts.LoginID, "", "", "", nil)
-	}
-
-	// Trigger login event 触发登录事件
-	m.triggerEvent(listener.EventLogin, opts.LoginID, device, deviceID, token, nil)
-
 	return token, nil
+}
+
+// prepareLoginToken generates a missing candidate and rejects collisions before concurrency handling. prepareLoginToken 按需生成候选 Token，并在并发处理前拒绝冲突。
+func (m *Manager) prepareLoginToken(ctx context.Context, loginID, device, deviceID, token string) (string, error) {
+	if token == "" {
+		if m.generator == nil {
+			return "", derror.ErrInvalidParam
+		}
+		generated, err := m.generator.Generate(loginID, device, deviceID)
+		if err != nil {
+			return "", err
+		}
+		token = strings.TrimSpace(generated)
+		if token == "" {
+			return "", derror.ErrInvalidToken
+		}
+	}
+	absent, err := m.storedKeyAbsent(ctx, m.getTokenKey(token))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+	}
+	if !absent {
+		return "", fmt.Errorf("%w: token already exists", derror.ErrInvalidParam)
+	}
+	return token, nil
+}
+
+// canReplaceRotationTerminal allows slot reuse only for the original attached login. canReplaceRotationTerminal 仅允许仍挂载的原登录复用名额。
+func (m *Manager) canReplaceRotationTerminal(ctx context.Context, sess *Session, rotation *refreshTokenRecord) (bool, error) {
+	if sess == nil || rotation == nil {
+		return false, nil
+	}
+	current, err := m.getTokenRecord(ctx, rotation.AccessToken)
+	if err != nil {
+		if isTokenInactiveError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !refreshMatchesAccessRecord(rotation, current) || current.Revoked {
+		return false, nil
+	}
+	if findTokenTerminal(sess, rotation.AccessToken, current) == nil {
+		return false, nil
+	}
+	return m.checkTerminalActivity(ctx, rotation.AccessToken, current)
+}
+
+// createLoginSession validates the strategy result before assigning missing identity fields. createLoginSession 校验策略结果后补齐缺失的身份字段。
+func (m *Manager) createLoginSession(loginID string, createTime int64) (*Session, error) {
+	sess := m.strategy.CreateSession(m.config.AuthType, loginID, createTime)
+	if sess == nil {
+		return nil, fmt.Errorf("%w: session strategy returned nil", derror.ErrInvalidParam)
+	}
+	if (sess.AuthType != "" && sess.AuthType != m.config.AuthType) ||
+		(sess.LoginID != "" && sess.LoginID != loginID) {
+		return nil, fmt.Errorf("%w: session strategy returned a different identity", derror.ErrInvalidParam)
+	}
+	sess.AuthType = m.config.AuthType
+	sess.LoginID = loginID
+	return sess, nil
 }
 
 // persistLoginToken saves token data and initializes token metadata. persistLoginToken 保存 Token 数据并初始化 Token 元数据。
@@ -420,8 +381,11 @@ func (m *Manager) persistLoginToken(
 
 	// Detach an earlier lifecycle's reverse index without revoking its independent refresh credential. 解除旧生命周期的反向索引，不撤销其独立有效的刷新凭据。
 	if err = m.storage.Delete(ctx, m.getTokenRefreshKey(token)); err != nil {
-		_ = m.deleteTokenRecords(ctx, token)
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		persistErr := fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		if rollbackErr := m.deleteTokenRecords(ctx, token); rollbackErr != nil {
+			return fmt.Errorf("%w (token rollback failed: %w)", persistErr, rollbackErr)
+		}
+		return persistErr
 	}
 
 	// Invalidate maintenance from an expired earlier lifecycle that reused the same token value. 使复用同一 Token 值的旧生命周期维护任务失效。
@@ -472,63 +436,60 @@ func (m *Manager) rollbackPersistedLoginToken(ctx context.Context, token string)
 	return rollbackErr
 }
 
-// LoginByToken schedules forced renewal, falling back inline when the pool rejects it. LoginByToken 调度强制续期，池拒绝时内联回退。
-func (m *Manager) LoginByToken(ctx context.Context, tokenValue string) error {
+// withLockedLoginContext validates the captured login and runs the operation under its account lock. withLockedLoginContext 在账号锁内复核已捕获的登录批次并执行操作。
+func (m *Manager) withLockedLoginContext(ctx context.Context, tokenValue string, apply func(*Session, *tokenRecord) error) error {
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
 
-	// Validate token value 校验 Token 值。
-	if tokenValue == "" {
-		return derror.ErrInvalidToken
-	}
-
-	// Capture the token lifecycle before choosing its account lock. 选择账号锁前捕获 Token 生命周期。
-	expectedRecord, err := m.getTokenRecord(ctx, tokenValue)
+	// Only identity is needed to select the lock. Load details once after acquiring it. 锁前只需身份选择账号锁，详情留到锁内读取一次。
+	mapping, err := m.getTokenMapping(ctx, tokenValue)
 	if err != nil {
 		return err
 	}
-
-	// Lock account writes 锁定账号写操作。
-	unlock := m.lockLoginWrite(expectedRecord.LoginID)
-
-	// Release lock on function exit 函数退出时释放锁。
-	defer func() { unlock() }()
-
-	// Validate login state without scheduling renew side effects. 校验登录态但不触发续期副作用。
-	checkedSession, checkedTokenInfo, checkErr := m.checkLoginAndGetContextNoRenewLocked(ctx, tokenValue, expectedRecord)
-	if checkErr != nil {
-		if errors.Is(checkErr, derror.ErrActiveTimeout) && checkedTokenInfo != nil {
-			unlock()
-			unlock = func() {}
-			m.triggerActiveTimeoutEvents(checkedTokenInfo.LoginID, checkedTokenInfo.Device, checkedTokenInfo.DeviceID, tokenValue, checkedSession != nil && len(checkedSession.TerminalInfos) == 0, m.config.AsyncEvent)
-		}
-		return checkErr
-	}
-	tokenInfo := checkedTokenInfo
-	if tokenInfo == nil {
+	if mapping.revoked {
 		return derror.ErrInvalidToken
 	}
-	activeTimeout := m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout)
-	activeAt := int64(0)
-	if activeTimeout > 0 {
-		activeAt = time.Now().Unix()
+
+	unlock := m.lockLoginWrite(mapping.loginID)
+	defer func() { unlock() }()
+	expected := tokenRecord{TokenInfo: TokenInfo{LoginID: mapping.loginID}, AccessID: mapping.accessID}
+	sess, record, err := m.checkLoginAndGetRecordContext(ctx, tokenValue, checkLoginOptions{expectedRecord: &expected, lockHeld: true})
+	if err != nil {
+		if errors.Is(err, derror.ErrActiveTimeout) && record != nil {
+			unlock()
+			unlock = func() {}
+			m.triggerActiveTimeoutEvents(record.LoginID, record.Device, record.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
+		}
+		return err
 	}
+	return apply(sess, record)
+}
 
-	// Atomically replace queued automatic maintenance with one forced renewal for this checked lifecycle. 用本次已校验生命周期的强制续期原子替换排队中的自动维护。
-	identity := expectedRecord.loginIdentity()
-	generation, reserved := m.beginLoginMaintenance(tokenValue, identity, activeAt, true)
+// LoginByToken schedules forced renewal, falling back inline when the pool rejects it. LoginByToken 调度强制续期，池拒绝时内联回退。
+func (m *Manager) LoginByToken(ctx context.Context, tokenValue string) error {
+	var identity loginIdentity
+	var generation uint64
+	var refreshActive, reserved bool
 
-	// Release the account lock before submission because rejection runs the fallback inline. 提交前释放账号锁，因为拒绝时会内联执行回退任务。
-	unlock()
-	unlock = func() {}
-	if !reserved {
+	// Replace queued automatic work under the lock, then submit after unlocking for inline fallback. 锁内替换排队的自动维护，解锁后再提交以支持内联回退。
+	err := m.withLockedLoginContext(ctx, tokenValue, func(_ *Session, record *tokenRecord) error {
+		identity = record.loginIdentity()
+		refreshActive = m.resolveActiveTimeoutFromSeconds(record.ActiveTimeout) > 0
+		var activeAt int64
+		if refreshActive {
+			activeAt = time.Now().Unix()
+		}
+		generation, reserved = m.beginLoginMaintenance(tokenValue, identity, activeAt, true)
 		return nil
+	})
+	if err != nil || !reserved {
+		return err
 	}
 
 	task := func() {
 		defer m.finishLoginMaintenance(tokenValue, generation)
-		m.runLoginMaintenance(tokenValue, identity, generation, renewalForced, activeTimeout > 0)
+		m.runLoginMaintenance(tokenValue, identity, generation, renewalForced, refreshActive)
 	}
 	accepted := m.submitAsync("LoginByToken", task, task)
 	if !accepted {
@@ -540,31 +501,18 @@ func (m *Manager) LoginByToken(ctx context.Context, tokenValue string) error {
 
 // IsLogin validates credentials without implicit account or device restriction checks. IsLogin 校验凭据有效性，不隐式检查账号或设备封禁。
 func (m *Manager) IsLogin(ctx context.Context, tokenValue string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Check login state 检查登录状态。
 	_, err := m.checkLogin(ctx, tokenValue)
 	return err == nil
 }
 
 // CheckLogin validates credentials and returns their failure cause; access restrictions require explicit checks. CheckLogin 校验凭据并返回失效原因；访问封禁需要显式检查。
 func (m *Manager) CheckLogin(ctx context.Context, tokenValue string) error {
-	if m.IsClosed() {
-		return derror.ErrManagerNotFound
-	}
-
-	// Check login state 检查登录状态。
 	_, err := m.checkLogin(ctx, tokenValue)
 	return err
 }
 
 // GetLoginID retrieves the login ID from a token. GetLoginID 根据 Token 获取登录 ID。
 func (m *Manager) GetLoginID(ctx context.Context, tokenValue string) (string, error) {
-	if m.IsClosed() {
-		return "", derror.ErrManagerNotFound
-	}
 	return m.checkLogin(ctx, tokenValue)
 }
 
@@ -659,17 +607,7 @@ func (m *Manager) GetTokenTTL(ctx context.Context, tokenValue string) (int64, er
 		return 0, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 
-	// Normalize TTL sentinel values 统一 TTL 哨兵值语。
-	switch {
-	case ttl == adapter.TTLNotFound:
-		return normalizeTTLSeconds(ttl), nil
-	case ttl == adapter.TTLNoExpire:
-		return normalizeTTLSeconds(ttl), nil
-	case ttl > 0:
-		return normalizeTTLSeconds(ttl), nil
-	default:
-		return 0, nil
-	}
+	return normalizeTTLSeconds(ttl), nil
 }
 
 // normalizeTTLSeconds normalizes storage ttl sentinels to seconds. normalizeTTLSeconds 将存储 TTL 哨兵值归一化为秒数。
@@ -680,7 +618,7 @@ func normalizeTTLSeconds(ttl time.Duration) int64 {
 	case ttl == adapter.TTLNoExpire:
 		return -1
 	case ttl > 0:
-		return int64(ttl.Seconds())
+		return int64(ttl / time.Second)
 	default:
 		return 0
 	}
@@ -688,83 +626,32 @@ func normalizeTTLSeconds(ttl time.Duration) int64 {
 
 // RenewTimeout manually renews the timeout of a token. RenewTimeout 手动续期指定 Token 的过期时间。
 func (m *Manager) RenewTimeout(ctx context.Context, tokenValue string, timeout time.Duration) error {
-	if m.IsClosed() {
-		return derror.ErrManagerNotFound
-	}
-
-	// Validate token value 校验 Token 值。
-	if tokenValue == "" {
-		return derror.ErrInvalidToken
-	}
-
-	// Capture the token lifecycle before choosing its account lock. 选择账号锁前捕获 Token 生命周期。
-	expectedRecord, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		return err
-	}
-
-	// Lock account writes 锁定账号写操作。
-	unlock := m.lockLoginWrite(expectedRecord.LoginID)
-
-	// Release lock on function exit 函数退出时释放锁。
-	defer func() { unlock() }()
-
-	// Validate login state without scheduling renew side effects. 校验登录态但不触发续期副作用。
-	sess, checkedTokenInfo, checkErr := m.checkLoginAndGetContextNoRenewLocked(ctx, tokenValue, expectedRecord)
-	if checkErr != nil {
-		if errors.Is(checkErr, derror.ErrActiveTimeout) && checkedTokenInfo != nil {
-			unlock()
-			unlock = func() {}
-			m.triggerActiveTimeoutEvents(checkedTokenInfo.LoginID, checkedTokenInfo.Device, checkedTokenInfo.DeviceID, tokenValue, sess != nil && len(sess.TerminalInfos) == 0, m.config.AsyncEvent)
-		}
-		return checkErr
-	}
-	tokenInfo := checkedTokenInfo
-
-	// Reload the matched record so renewal preserves current private lifecycle fields. 重新加载已匹配记录，使续期保留当前私有生命周期字段。
-	record, err := m.getTokenRecord(ctx, tokenValue)
-	if err != nil {
-		return err
-	}
-	if !tokenRecordsMatchLifecycle(expectedRecord, record) {
-		return derror.ErrInvalidToken
-	}
-
-	// Resolve renewal expiration with login-compatible default semantics. 按登录兼容语义解析续期时长。
+	var tokenInfo *TokenInfo
 	expiration := timeout
-	if expiration <= 0 {
-		expiration = m.getExpiration()
-	}
+	err := m.withLockedLoginContext(ctx, tokenValue, func(_ *Session, record *tokenRecord) error {
+		tokenInfo = &record.TokenInfo
+		if expiration <= 0 {
+			expiration = m.getExpiration()
+		}
 
-	// Record timeout seconds 记录过期秒数。
-	tokenInfo.Timeout = m.timeoutToSeconds(expiration)
-
-	// Preserve lifecycle identity while updating the timeout. 更新有效期时保留生命周期标识。
-	record.TokenInfo = *tokenInfo
-	if err = m.saveTokenRecord(ctx, tokenValue, record, expiration); err != nil {
-		return err
-	}
-
-	// Renew session without shortening existing TTL 续期 Session，避免缩短已有 TTL
-	if err = m.renewSessionTTL(ctx, m.getSessionKey(tokenInfo.LoginID), expiration); err != nil {
-		return err
-	}
-
-	// Reset the throttle using the new lifetime, including manual shortening. 按新有效期重置节流标记，兼容手动缩短有效期。
-	if err = m.setRenewMarker(ctx, tokenValue, expiration); err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
-	}
-
-	if m.checksActivity() {
-		// Change only the lifetime; manual renewal must not refresh activity or recreate a missing marker. 仅修改有效期，手动续期不得刷新活跃时间或重建缺失标记。
-		if err = m.setStoredLifetime(ctx, m.getActiveKey(tokenValue), expiration); err != nil {
+		if err := m.renewCredentialLifetimeLocked(ctx, tokenValue, record, expiration, true); err != nil {
 			return err
 		}
-	}
 
-	// Release lock before event 触发事件前释放锁。
-	unlock()
-	unlock = func() {}
+		// Manual renewal preserves the last activity timestamp, including a newer concurrent value. 手动续期保留最近活跃时间，包括并发写入的较新值。
+		if m.checksActivity() {
+			if err := m.setStoredLifetime(ctx, m.getActiveKey(tokenValue), expiration); err != nil {
+				return err
+			}
+		}
+		if err := m.setRenewMarker(ctx, tokenValue, expiration); err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 
 	// Trigger renew event 触发续期事件
 	m.triggerEvent(listener.EventRenew, tokenInfo.LoginID, tokenInfo.Device, tokenInfo.DeviceID, tokenValue, map[string]any{
@@ -772,6 +659,55 @@ func (m *Manager) RenewTimeout(ctx context.Context, tokenValue string, timeout t
 	})
 
 	return nil
+}
+
+// renewCredentialLifetimeLocked renews the checked credential and Session without shortening a longer Session. renewCredentialLifetimeLocked 续期已校验的凭据和 Session，保留更长的 Session 有效期。
+func (m *Manager) renewCredentialLifetimeLocked(ctx context.Context, tokenValue string, record *tokenRecord, expiration time.Duration, manual bool) error {
+	// Check the Session lifetime before changing any credential keys. 修改凭据前确认 Session 有效期可用。
+	sessionKey := m.getSessionKey(record.LoginID)
+	sessionTTL, err := m.existingStoredTTL(ctx, sessionKey)
+	if err != nil {
+		return err
+	}
+
+	if manual {
+		// Session reads can outlive the original mapping. Recheck ownership without decoding details again. 读取 Session 期间主记录可能变化，仅复核归属，不再解码详情。
+		current, err := m.getTokenMapping(ctx, tokenValue)
+		if err != nil {
+			return err
+		}
+		if current.revoked || current.loginID != record.LoginID || current.accessID != record.AccessID {
+			return derror.ErrInvalidToken
+		}
+	}
+
+	// The primary value is unchanged. Adjust only its lifetime so an expired key is not recreated. 主记录值不变，仅调整有效期，避免重建过期键。
+	if expiration > 0 {
+		err = m.expireTokenIfLimited(ctx, tokenValue, expiration)
+	} else if manual {
+		err = m.persistStoredKey(ctx, m.getTokenKey(tokenValue))
+	}
+	if errors.Is(err, derror.ErrKeyNotFound) {
+		return derror.ErrInvalidToken
+	}
+	if err != nil {
+		return err
+	}
+
+	// Only a changed manual timeout requires re-encoding the detail record. 仅手动修改有效期秒数时需要重新编码详情。
+	detailKey := m.getTokenDetailKey(record.AccessID)
+	if seconds := m.timeoutToSeconds(expiration); manual && seconds != record.Timeout {
+		record.Timeout = seconds
+		if err := m.storage.Set(ctx, detailKey, encodeTokenRecord(record), expiration); err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		}
+	} else if err := m.setStoredLifetime(ctx, detailKey, expiration); err != nil {
+		return err
+	}
+	if err := m.renewTokenExtra(ctx, record, expiration); err != nil {
+		return err
+	}
+	return m.extendStoredTTL(ctx, sessionKey, sessionTTL, expiration)
 }
 
 // renewFunc renews a checked token while optionally rechecking auto-renew eligibility. renewFunc 续期已校验 Token，并可复核自动续期条件。
@@ -811,35 +747,9 @@ func (m *Manager) renewTokenAndSessionLocked(ctx context.Context, tokenValue str
 		return false
 	}
 
-	// Inspect only the Session lifetime before renewing credentials. 续期凭据前只查询 Session 有效期。
-	sessionKey := m.getSessionKey(tokenInfo.LoginID)
-	sessionTTL, err := m.storage.TTL(ctx, sessionKey)
-	if err != nil || sessionTTL != adapter.TTLNoExpire && sessionTTL <= 0 {
-		return false
-	}
-
-	// Renew token with its original timeout. 使用 Token 原始有效期续期。
 	expiration := m.resolveTokenExpiration(tokenInfo)
-	if err := m.expireTokenIfLimited(ctx, tokenValue, expiration); err != nil {
-		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to expire token, token=%s, error=%v", tokenValue, err)
-		return false
-	}
-
-	// Detail TTL follows the primary mapping without decoding it again. 详情 TTL 跟随主映射，无需再次解码。
-	if detailErr := m.setStoredLifetime(ctx, m.getTokenDetailKey(record.AccessID), expiration); detailErr != nil {
-		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to renew detail, error=%v", detailErr)
-		return false
-	}
-
-	// Extensions follow the renewed credential lifetime without joining ordinary login reads. 扩展数据跟随凭据续期，但不进入普通登录读取路径。
-	if err := m.renewTokenExtra(ctx, record, expiration); err != nil {
-		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to renew token extra, error=%v", err)
-		return false
-	}
-
-	// Renew session without shortening existing TTL. 续期 Session，避免缩短已有 TTL。
-	if err := m.extendStoredTTL(ctx, sessionKey, sessionTTL, expiration); err != nil {
-		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to extend session TTL, loginID=%s, error=%v", tokenInfo.LoginID, err)
+	if err := m.renewCredentialLifetimeLocked(ctx, tokenValue, record, expiration, false); err != nil {
+		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to renew credential or session, error=%v", err)
 		return false
 	}
 

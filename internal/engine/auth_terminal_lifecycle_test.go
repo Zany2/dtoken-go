@@ -126,9 +126,9 @@ func TestManagerTerminalIndexProtectsSameMetadataReuse(t *testing.T) {
 			t.Fatalf("pruned terminals = %+v, want only current terminal %+v", sess.TerminalInfos, current)
 		}
 
-		shared, err := mgr.getTokenAndShare(ctx, &Session{LoginID: pair.LoginID, TerminalInfos: []TerminalInfo{stale}}, current.Device, current.DeviceID)
-		if err != nil || shared != "" {
-			t.Fatalf("getTokenAndShare(stale) = %q, %v, want empty", shared, err)
+		shared, err := mgr.getTokenAndShare(ctx, &Session{LoginID: pair.LoginID, TerminalInfos: []TerminalInfo{stale}}, current.Device, current.DeviceID, nil)
+		if err != nil || shared.Token != "" {
+			t.Fatalf("getTokenAndShare(stale) = %q, %v, want empty", shared.Token, err)
 		}
 	})
 
@@ -470,6 +470,55 @@ func assertNoTerminalRetirementEvent(t *testing.T, events []*listener.EventData,
 		switch event.Event {
 		case listener.EventLogout, listener.EventKickout, listener.EventReplace, listener.EventActiveTimeout:
 			t.Fatalf("replacement lifecycle emitted unexpected %s event", event.Event)
+		}
+	}
+}
+
+// TestRetirementRechecksAccessIDAfterSessionRead keeps a new login with identical terminal metadata intact. TestRetirementRechecksAccessIDAfterSessionRead 保留读取 Session 期间复用相同终端信息的新登录。
+func TestRetirementRechecksAccessIDAfterSessionRead(t *testing.T) {
+	ctx := context.Background()
+	for _, operation := range []string{"logout", "kickout", "replace", "refresh cleanup"} {
+		for _, detached := range []bool{false, true} {
+			t.Run(operation+"/detached="+testBoolName(detached), func(t *testing.T) {
+				m := newTerminalLifecycleTestManager(t, nil)
+				const id = "post-session-recheck"
+				token, err := m.Login(ctx, id, "web", "0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				record, err := m.getTokenRecord(ctx, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				base, sessionKey := m.storage, m.getSessionKey(id)
+				if detached {
+					if err := base.Delete(ctx, sessionKey); err != nil {
+						t.Fatal(err)
+					}
+				}
+				replacement := *record
+				replacement.AccessID += "-new"
+				var before terminalLifecycleSnapshot
+				storage := &managerTerminalLifecycleSwapStorage{Storage: base, key: sessionKey}
+				storage.afterRead = func() error {
+					if err := storeTestTokenRecord(ctx, m, token, &replacement, time.Minute); err != nil {
+						return err
+					}
+					before = captureTerminalLifecycle(t, m, ctx, []string{sessionKey, m.getTokenKey(token), m.getTokenDetailKey(replacement.AccessID), m.getActiveKey(token), m.getRenewKey(token)})
+					return nil
+				}
+				m.storage = storage
+				events := registerTerminalLifecycleEvents(m)
+				if operation == "refresh cleanup" {
+					err = m.removeRefreshAccessToken(ctx, &refreshTokenRecord{RefreshTokenInfo: RefreshTokenInfo{AccessToken: token, LoginID: id}, AccessID: record.AccessID})
+				} else {
+					err = m.Terminate(ctx, TerminateOptions{Token: token, Action: TerminateAction(operation)})
+				}
+				if err != nil || storage.afterRead != nil || len(events()) != 0 {
+					t.Fatalf("retirement = %v, events = %+v", err, events())
+				}
+				assertTerminalLifecycleUnchanged(t, m, ctx, before)
+			})
 		}
 	}
 }

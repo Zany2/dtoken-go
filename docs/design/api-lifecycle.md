@@ -32,19 +32,23 @@ An advanced Manager retained before shutdown follows the same business-call cont
 
 Obtain Manager from a built Auth. Its zero value is unsupported. Manager.GetConfig() and Auth.Config() return independent snapshots; AuthType, KeyPrefix, and other configuration are fixed at construction. To change configuration, build a new instance and replace the old one according to the lifecycle contract.
 
-`Manager.GetStrategy()` also returns a snapshot. Changing it cannot replace live Session creation, permission matching, or role matching. Supply custom hooks through `WithStrategy` during construction. Captured closure state is not copied; its concurrency safety remains the caller's responsibility.
+`WithStrategy(s)` copies the strategy and fills in default hooks when the option is created. Later changes to `s` do not affect builders or clones that reuse this option. Each Manager receives its own copy, and `Manager.GetStrategy()` returns a snapshot. Callers remain responsible for the concurrency safety of state captured by callbacks.
+
+The builder sets the storage namespace before running `ManagerOption` callbacks. If an option closes the candidate Manager, subsequent options are skipped. Both `Build()` and `BuildInstance()` return `ErrManagerNotFound` without registering the instance.
 
 ## Resource ownership
 
 | Situation | Ownership |
 | --- | --- |
 | Successful build | Storage, logger, and pool are engine-owned by default, including explicitly supplied components |
-| Failed assembly | Factory-created components are cleaned up; explicitly supplied components remain caller-owned |
+| Failed assembly | The builder releases factory-provided pools, storage, and loggers, including non-nil components returned alongside an error. It leaves explicitly injected components open |
 | Lost registration race | The assembled candidate closes resources according to ComponentOwnership; the registered instance remains unchanged |
 | WithComponentOwnership | Sets the complete policy; false fields remain caller-owned |
 | Builder.Clone | Copies configuration but shares injected components, providers, and callback state |
 | New(existingManager) | Shares the original engine lifetime |
 | Capability Service | Borrows components; the event emitter does not transfer ownership |
+
+If a factory or option panics, the builder cleans up factory resources already received before propagating the original panic. An option that directly calls `CloseManager()` closes components according to the ownership settings in effect at that point.
 
 Closing an engine is idempotent. There is no cross-engine reference counting for shared components. When several Auth instances share storage, a logger, or a pool, set its ownership flag to false and close it from the application after all users finish. Use factories returning fresh components for independent ownership.
 
@@ -107,9 +111,11 @@ The bundled capability packages implement these interfaces with compile-time ass
 
 Capabilities accepts custom implementations. Missing and typed-nil bindings retain disabled-module errors or false for boolean checks. The request-context method `dCtx.WithCapabilities(nil)` preserves bindings; `dCtx.WithCapabilities(&requestcontext.Capabilities{})` clears them. Framework options instead take a value, for example `gindt.WithCapabilities(requestcontext.Capabilities{Nonce: service})`. Rebinding a request adapter preserves services, while switching authentication instances clears capability bindings.
 
-Standalone Service lifetimes are caller-managed. Supplying an Auth as the event emitter establishes event delivery only; callers must keep borrowed storage and codecs available. When DTokenContext has a bound Manager, direct Nonce, OAuth2, Ticket, and ShortKey operations also return ErrManagerNotFound once shutdown starts, or false for boolean checks. A context without a Manager can still use explicitly bound standalone capability services. Capability operations requiring the current login identity still need valid authentication bindings.
+Standalone Service lifetimes are caller-managed. Supplying an Auth as the event emitter establishes event delivery only; callers must keep borrowed storage and codecs available. When DTokenContext has a bound Manager, direct Nonce, OAuth2, Ticket, and ShortKey operations also return ErrManagerNotFound if the Manager is uninitialized or shutdown has started, or false for boolean checks. A context without a Manager can still use explicitly bound standalone capability services. Capability operations requiring the current login identity still need valid authentication bindings.
 
-Operations that read the current request token or access cookies require an open Manager and a valid request adapter: a missing or closed Manager returns ErrManagerNotFound; a missing adapter, including a typed nil, returns ErrInvalidParam. Token extraction without an error result returns an empty string, boolean authentication checks return false, and direct cookie writes do nothing. Cookie login validates bindings before writing authentication state. Operations using explicit parameters, such as Auth.Login and Refresh, only require an open Manager; they do not require a request adapter.
+Operations that read the current request token or access cookies check the Manager before the request adapter. A missing, uninitialized, or closing Manager returns `ErrManagerNotFound`. A missing adapter, including a typed nil, returns `ErrInvalidParam`. With valid bindings but no token, `Auth.CheckLogin` and the role and permission `Check*` methods return `ErrNotLogin`.
+
+With invalid bindings, `GetTokenValue` returns an empty string, boolean authentication checks return `false`, and direct cookie writes do nothing. Cookie login validates bindings before writing authentication state. Operations using explicit parameters, such as `Auth.Login` and `Refresh`, only require an initialized, open Manager and can run without a request adapter.
 
 Ticket and ShortKey compare AuthType using the same identity as storage keys: `user` and `user:` are equivalent, and existing payloads need no migration. Creation results retain the caller's AuthType spelling. Comparison ignores only one trailing colon, preserving whitespace and other distinct names. When composing capabilities, prefer AuthType and KeyPrefix from Auth.Config().
 

@@ -131,6 +131,78 @@ func TestEngineRenewalWorkerFailureAllowsRetry(t *testing.T) {
 	}
 }
 
+// TestRenewalRequiresActivityMaintenance checks overdue tasks, disabled policies and failed writes before publishing success. TestRenewalRequiresActivityMaintenance 校验延迟超时、动态禁用策略与写入失败时的续期事件。
+func TestRenewalRequiresActivityMaintenance(t *testing.T) {
+	ctx := context.Background()
+	for _, entry := range []string{"automatic", "forced"} {
+		for _, scenario := range []string{"queue timeout", "activity write", "missing disabled policy", "disabled policy expiry"} {
+			t.Run(entry+"/"+scenario, func(t *testing.T) {
+				m := newTestManager(t, func(cfg *config.Config) {
+					cfg.AutoRenew, cfg.Timeout, cfg.RenewMaxRefresh = true, 600, 600
+					cfg.ActiveTimeout, cfg.DynamicActiveTimeout = 60, true
+				})
+				opts := LoginOptions{LoginID: "activity-renewal"}
+				if scenario == "missing disabled policy" || scenario == "disabled policy expiry" {
+					opts.ActiveTimeout = -1
+				}
+				token, err := m.LoginWithOptions(ctx, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				primary, active := m.getTokenKey(token), m.getActiveKey(token)
+				base := m.storage
+				if err := base.Expire(ctx, primary, time.Minute); err != nil {
+					t.Fatal(err)
+				}
+				queue := &managerQueuedMaintenancePool{}
+				m.pool = queue
+				t.Cleanup(queue.runAll)
+				events := registerTerminalLifecycleEvents(m)
+				if entry == "forced" {
+					err = m.LoginByToken(ctx, token)
+				} else {
+					err = m.CheckLogin(ctx, token)
+				}
+				if err != nil || queue.taskCount() != 1 {
+					t.Fatalf("submit = %v, tasks=%d", err, queue.taskCount())
+				}
+
+				storage := &maintenanceAuditStorage{retirementCostStorage: &retirementCostStorage{Storage: base, gets: make(map[string]int)}}
+				m.storage = storage
+				switch scenario {
+				case "queue timeout":
+					// Simulate delayed execution without waiting for the wall clock. 不等待真实时钟，模拟任务延迟执行。
+					old := time.Now().Add(-2 * time.Minute).Unix()
+					state := m.maintenance[token]
+					state.activeAt = old
+					m.maintenance[token] = state
+					err = base.Set(ctx, active, old, time.Minute)
+				case "activity write":
+					storage.failSetKey = active
+				case "missing disabled policy":
+					err = base.Delete(ctx, active)
+				case "disabled policy expiry":
+					storage.failExpireKey = active
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				queue.runAll()
+				if len(events()) != 0 || len(m.maintenance) != 0 {
+					t.Fatalf("renewal events=%v pending=%d", events(), len(m.maintenance))
+				}
+				if scenario == "queue timeout" || scenario == "missing disabled policy" {
+					if ttl, err := base.TTL(ctx, primary); err != nil || ttl <= 0 || ttl > time.Minute {
+						t.Fatalf("unexpected primary renewal = %v, %v", ttl, err)
+					}
+				} else if ttl, err := base.TTL(ctx, primary); err != nil || ttl < 9*time.Minute {
+					t.Fatalf("worker did not reach the activity operation = %v, %v", ttl, err)
+				}
+			})
+		}
+	}
+}
+
 // TestEngineActivityWorkerFailureReleasesReservation verifies failed activity-only work can be submitted again. TestEngineActivityWorkerFailureReleasesReservation 验证仅活跃更新失败后能够再次提交任务。
 func TestEngineActivityWorkerFailureReleasesReservation(t *testing.T) {
 	ctx := context.Background()

@@ -9,28 +9,19 @@ import (
 
 // CheckTokenAccess validates a token once for a combined check; a nonempty login ID distinguishes subsequent session or provider errors from credential failures. CheckTokenAccess 为组合检查单次校验 Token；非空登录 ID 用于区分后续 Session、提供器错误与凭证失败。
 func CheckTokenAccess(ctx context.Context, m *Manager, tokenValue string, permissions, roles []string, matchAll, checkDisable bool) (string, error) {
-	if m.IsClosed() {
-		return "", derror.ErrManagerNotFound
-	}
 	if !checkDisable && len(permissions) == 0 && len(roles) == 0 {
 		return m.checkLogin(ctx, tokenValue)
 	}
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true, checkDisable: checkDisable})
+	if m.IsClosed() {
+		return "", derror.ErrManagerNotFound
+	}
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, checkDisable)
 	if err != nil {
 		return "", err
 	}
-	loginID := tokenInfo.LoginID
-	if len(permissions) == 0 && len(roles) == 0 {
-		return loginID, nil
-	}
+	loginID := subject.LoginID
+	var sess *Session
 
-	subject := AccessSubject{
-		AuthType: m.config.AuthType,
-		LoginID:  loginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	}
 	// Share fallback only within this operation, preserving permission-first short circuiting. 仅在本次操作内共享回退数据，保留权限优先的短路顺序。
 	if len(permissions) > 0 {
 		if err := m.checkPermissionList(ctx, subject, &sess, permissions, matchAll); err != nil {
@@ -43,6 +34,32 @@ func CheckTokenAccess(ctx context.Context, m *Manager, tokenValue string, permis
 		}
 	}
 	return loginID, nil
+}
+
+// tokenAccessSubject resolves the same device and namespace for all token-based access checks. tokenAccessSubject 为所有按 Token 鉴权的入口统一解析设备与认证体系。
+func (m *Manager) tokenAccessSubject(ctx context.Context, token string, checkDisable bool) (AccessSubject, error) {
+	_, info, err := m.checkLoginAndGetContextWithOptions(ctx, token, checkLoginOptions{tokenOnly: true, allowRenew: true, checkDisable: checkDisable})
+	if err != nil {
+		return AccessSubject{}, err
+	}
+	return AccessSubject{
+		AuthType: m.config.AuthType,
+		LoginID:  info.LoginID,
+		Device:   info.Device,
+		DeviceID: info.DeviceID,
+		Token:    token,
+	}, nil
+}
+
+// accessListAllowed logs lookup failures while treating an ordinary denial as a boolean result. accessListAllowed 记录查询故障，正常拒绝只返回布尔结果。
+func (m *Manager) accessListAllowed(operation string, err, denied error) bool {
+	if err == nil {
+		return true
+	}
+	if err != denied && err != derror.ErrManagerNotFound && err != derror.ErrIDIsEmpty {
+		m.logger.Errorf("manager.%s: access check failed, error=%v", operation, err)
+	}
+	return false
 }
 
 // checkPermissionList applies permission policy to an already validated subject. checkPermissionList 对已校验的主体应用权限策略。
