@@ -30,6 +30,7 @@ func TestManagerRetirementCosts(t *testing.T) {
 						})
 						const id = "retirement-cost"
 						pairs := make([]*RefreshTokenPair, 0, 3)
+						detailKeys := make([]string, 0, 3)
 						extraKeys := make([]string, 0, 3)
 						for i, device := range []string{"web", "web", "mobile"} {
 							opts := LoginOptions{LoginID: id, Device: device, DeviceID: fmt.Sprint(i)}
@@ -45,6 +46,7 @@ func TestManagerRetirementCosts(t *testing.T) {
 								t.Fatal(err)
 							}
 							pairs = append(pairs, pair)
+							detailKeys = append(detailKeys, mgr.getTokenDetailKey(record.AccessID))
 							extraKeys = append(extraKeys, mgr.getTokenExtraKey(record.AccessID))
 						}
 						storage := &retirementCostStorage{Storage: mgr.storage, gets: make(map[string]int), sessionKey: mgr.getSessionKey(id)}
@@ -61,8 +63,8 @@ func TestManagerRetirementCosts(t *testing.T) {
 						} else if scope == "device" {
 							wantCount = 2
 						} else if scope == "token" {
-							// Capture, validation and lock-entry recheck remain outside the reused cleanup read. 捕获、校验及入锁复核仍独立于复用的清理读取。
-							wantTokenGets = 4
+							// Capture, lock-entry validation and post-Session identity check. 锁前捕获、入锁校验及读取 Session 后的身份复核。
+							wantTokenGets = 3
 						}
 						if storage.gets[mgr.getSessionKey(id)] != wantSessionGets || codec.decodes != wantSessionGets+wantCount {
 							t.Fatalf("session reads/total decodes = %d/%d, want %d/%d", storage.gets[mgr.getSessionKey(id)], codec.decodes, wantSessionGets, wantSessionGets+wantCount)
@@ -89,12 +91,12 @@ func TestManagerRetirementCosts(t *testing.T) {
 							t.Fatalf("metadata batches/keys, session writes = %d/%d/%d", metadataBatches, metadataKeys, sessionWrites)
 						}
 						for i, pair := range pairs {
-							wantGets := 0
+							wantGets, wantDetails := 0, 0
 							if i < wantCount {
-								wantGets = wantTokenGets
+								wantGets, wantDetails = wantTokenGets, 1
 							}
-							if storage.gets[mgr.getTokenKey(pair.AccessToken)] != wantGets || storage.gets[extraKeys[i]] != 0 {
-								t.Fatalf("token %d reads/extra reads = %d/%d", i, storage.gets[mgr.getTokenKey(pair.AccessToken)], storage.gets[extraKeys[i]])
+							if storage.gets[mgr.getTokenKey(pair.AccessToken)] != wantGets || storage.gets[detailKeys[i]] != wantDetails || storage.gets[extraKeys[i]] != 0 {
+								t.Fatalf("token %d primary/detail/extra reads = %d/%d/%d", i, storage.gets[mgr.getTokenKey(pair.AccessToken)], storage.gets[detailKeys[i]], storage.gets[extraKeys[i]])
 							}
 						}
 						wantErr := derror.ErrInvalidToken
@@ -193,7 +195,7 @@ func TestManagerRetirementStateBoundaries(t *testing.T) {
 				}
 				wantGets := 1
 				if state == "detached" {
-					wantGets = 4
+					wantGets = 3
 				}
 				if storage.gets[mgr.getTokenKey(pair.AccessToken)] != wantGets {
 					t.Fatalf("primary GETs = %d, want %d", storage.gets[mgr.getTokenKey(pair.AccessToken)], wantGets)

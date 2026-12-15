@@ -10,6 +10,47 @@ import (
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
+// TestSharedLoginRestrictionReads checks scope reuse and isolation between login calls. TestSharedLoginRestrictionReads 验证单次共享登录复用封禁查询且不同调用相互隔离。
+func TestSharedLoginRestrictionReads(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, func(cfg *config.Config) {
+		cfg.IsConcurrent, cfg.IsShare = true, true
+		cfg.MaxLoginCount = config.NoLimit
+	})
+	const id = "share-checks"
+	first, err := m.Login(ctx, id, "web", "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.Login(ctx, id, "web", "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := newSharedLifetimeStorage(m.storage, m.getSessionKey(id))
+	m.storage = observed
+	account, device := m.getDisableKey(id), m.getDisableDeviceKey(id, "web")
+	one, two := m.getDisableDeviceAndDeviceIDKey(id, "web", "one"), m.getDisableDeviceAndDeviceIDKey(id, "web", "two")
+	got, err := m.Login(ctx, id, " web ", " two ")
+	if err != nil || got != second || observed.gets[account] != 1 || observed.gets[device] != 1 || observed.gets[two] != 1 || observed.gets[one] != 0 {
+		t.Fatalf("exact match = %q, %v; reads=%v", got, err, observed.gets)
+	}
+
+	// A type-only request still checks every candidate's own device ID. 仅指定设备类型时仍需检查各候选终端的具体设备 ID。
+	if err = m.DisableDeviceAndDeviceID(ctx, id, "web", "two", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	clear(observed.gets)
+	got, err = m.Login(ctx, id, "web")
+	if err != nil || got != first {
+		t.Fatalf("type-only match = %q, %v; want first terminal", got, err)
+	}
+	for _, key := range []string{account, device, one, two} {
+		if observed.gets[key] != 1 {
+			t.Fatalf("expected one read of %s, got %v", key, observed.gets)
+		}
+	}
+}
+
 // TestManagerLoginSkipsUnrelatedTokenReads verifies ordinary and shared logins do not sweep other credentials. TestManagerLoginSkipsUnrelatedTokenReads 验证普通及共享登录不清扫其他凭据。
 func TestManagerLoginSkipsUnrelatedTokenReads(t *testing.T) {
 	ctx := context.Background()

@@ -47,6 +47,10 @@ shortKeyService := shortkey.NewService(shortKeyManager, auth)
 
 Token Introspection 用来无续期副作用地检查 token 当前是否活跃，并返回归属信息、TTL、权限、角色、扩展数据和非活跃原因。
 
+自省检查账号及设备封禁、活跃策略和账号 Session。有效凭据不会触发续期或刷新活跃时间；如果锁内复核确认不活跃超时，仍会执行下线清理。返回的 `ActiveTimeout` 是本次校验实际使用的秒数，`0` 表示不限制。
+
+自省在读取 `Extra` 前查询 TTL，解析权限和角色后再读一次 Token 主记录，核对账号、登录批次及撤销状态。如果此时凭据已失效或被复用，只返回 `Active=false` 和失效原因，不返回原登录的数据。凭据仍有效但应有的 `Extra` 缺失时返回 `ErrKeyNotFound`。存储和权限提供器错误通过 `err` 返回。各项读取不是原子快照，`ExpiresIn` 反映查询 TTL 时的剩余秒数。
+
 ```go
 info, err := auth.IntrospectToken(ctx, token)
 if err != nil {
@@ -204,7 +208,7 @@ err = nonceService.VerifyAndConsumeNonce(ctx, nonce)
 ```go
 eventMgr := auth.EventManager()
 eventMgr.RegisterFunc(listener.EventAll, func(data *listener.EventData) {
-	fmt.Println(data.Event, data.LoginID, data.Token)
+	fmt.Println(data.Event, data.LoginID)
 })
 ```
 

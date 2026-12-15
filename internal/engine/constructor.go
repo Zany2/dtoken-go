@@ -21,14 +21,16 @@ type ComponentOwnership struct {
 	Pool bool
 }
 
-// WithStrategy sets replaceable manager algorithms. WithStrategy 设置可替换的管理器算法。
+// WithStrategy snapshots the supplied hooks now and gives each Manager its own copy. WithStrategy 创建选项时快照策略钩子，每个 Manager 使用独立副本。
 func WithStrategy(strategy *Strategy) Option {
+	if strategy == nil {
+		return func(*Manager) {}
+	}
+	snapshot := *strategy
+	snapshot.normalize()
 	return func(m *Manager) {
-		if strategy != nil {
-			// Snapshot caller-owned hooks before filling defaults. 补齐默认值前快照调用方持有的策略钩子。
-			strategySnapshot := *strategy
-			m.strategy = strategySnapshot.normalize()
-		}
+		current := snapshot
+		m.strategy = &current
 	}
 }
 
@@ -62,6 +64,7 @@ func NewManager(
 
 	mgr := &Manager{
 		config:       cfg,
+		namespace:    utils.StorageNamespace(cfg.KeyPrefix, cfg.AuthType),
 		generator:    generator,
 		storage:      storage,
 		serializer:   serializer,
@@ -75,15 +78,18 @@ func NewManager(
 		strategy:       DefaultStrategy(),
 	}
 
+	ApplyOptions(mgr, options...)
+	return mgr
+}
+
+// ApplyOptions runs construction hooks on an initialized candidate, stopping if one closes it. ApplyOptions 在已初始化的候选引擎上执行构建钩子，遇到关闭即停止。
+func ApplyOptions(mgr *Manager, options ...Option) {
 	for _, option := range options {
+		if mgr.IsClosed() {
+			break
+		}
 		if option != nil {
 			option(mgr)
 		}
 	}
-	mgr.strategy = mgr.strategy.normalize()
-
-	// Encode the fixed namespace once after construction options have been applied. 应用构造选项后，仅编码一次固定命名空间。
-	mgr.namespace = utils.StorageNamespace(mgr.config.KeyPrefix, mgr.config.AuthType)
-
-	return mgr
 }

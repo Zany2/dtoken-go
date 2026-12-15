@@ -10,6 +10,8 @@ This page summarizes common DToken-Go configuration options, default behavior, a
 
 Duplicate Build calls for the same AuthType return ErrManagerAlreadyRegistered. BuildInstance creates unregistered instances, including independent instances with the same name. The snippets below are independent configuration alternatives.
 
+`Builder.Config(cfg)` replaces all core settings with a copy. Call `Config` before individual overrides such as `Timeout`. `Config(nil)` restores the core defaults. `Builder.GetConfig()` exposes mutable build settings, while `auth.Config()` and `Manager.GetConfig()` return snapshots of built instances. See [component precedence](../integration/component-ecosystem.md) for instances and factories.
+
 ## Basic Example
 
 ```go
@@ -61,7 +63,7 @@ defer auth.Close()
 | `Timeout` | `int64` (seconds) | `2592000` | Absolute Token expiration time |
 | `RefreshTokenTimeout` | `int64` (seconds) | `2592000` | Absolute Refresh Token expiration time |
 | `AutoRenew` | `bool` | `true` | Whether login checks can automatically renew Tokens |
-| `RenewMaxRefresh` | `int64` (seconds) | `Timeout / 2` | Auto-renew trigger threshold; renewal is considered when remaining TTL is less than or equal to this value |
+| `RenewMaxRefresh` | `int64` (seconds) | `1296000` | Auto-renew trigger threshold; renewal is considered when remaining TTL is less than or equal to this value |
 | `RenewInterval` | `int64` (seconds) | `-1` | Minimum renewal interval for one Token; `-1` disables throttling |
 | `ActiveTimeout` | `int64` (seconds) | `-1` | Global maximum inactive duration; `-1` disables the global limit, but dynamic policies may still enable checks |
 | `DynamicActiveTimeout` | `bool` | `false` | Allow per-login inactivity overrides; nonzero overrides return `ErrInvalidParam` when disabled |
@@ -117,7 +119,7 @@ Every unversioned deployment requires explicit migration, even with ordinary Aut
 
 Disable records store internal `loginId` and `kind` fields (`account`, `service`, or `device`), without changing public return types. Account disable keys also escape the account ID. Runtime checks use only canonical keys and require both fields. Missing loginId or kind returns ErrInvalidParam from error-returning APIs; legacy records must be converted offline even when their key suffix is unchanged. Backslash-containing ownerless records cannot distinguish raw and escaped account IDs reliably. Verify ownership against trusted data before migration; never infer it solely from an ambiguous key. Boolean queries retain their existing `false`-on-error convention; use the corresponding `Check` or `Get` method when errors must be handled.
 
-`AuthType`, `KeyPrefix`, and `TokenName` must not contain whitespace and must not exceed `64` characters.
+`AuthType` and `KeyPrefix` are trimmed and receive a trailing `:` if missing. Each normalized value must contain at least one character other than `:` and no whitespace. `TokenName` is not trimmed and must be nonempty and free of whitespace. Each field is limited to `64` Unicode code points, including the trailing `:` for namespace fields.
 
 When `IsReadHeader` or `IsReadCookie` is enabled, `TokenName` must also follow HTTP token syntax: ASCII letters, digits, and the punctuation `!#$%&'*+-.^_`, backtick, `|`, or `~`. Unicode names remain supported when only Query/Body sources are enabled.
 
@@ -144,6 +146,8 @@ The `-1` meaning depends on the option:
 - `RenewInterval`: no renewal throttling.
 - `ActiveTimeout`: disable the global inactivity limit; dynamic per-token policies still apply when enabled.
 
+`RenewMaxRefresh` starts at half the default 30-day lifetime (15 days). Changing `Timeout` or `TimeoutDuration` does not recalculate it. With auto-renew enabled, pair a two-hour lifetime with `RenewMaxRefresh(3600)`, for example. Keeping the default threshold in that case causes construction to fail.
+
 Auto-renew has additional rules:
 
 - `Timeout` cannot be `-1` when `AutoRenew(true)` is enabled.
@@ -151,11 +155,12 @@ Auto-renew has additional rules:
 - `RenewInterval` must be less than `Timeout`.
 - If `ActiveTimeout` is enabled, `RenewInterval` must also be less than `ActiveTimeout`.
 
-Token and refresh-token timeouts can also be configured with `time.Duration`. Positive durations are rounded up to whole seconds:
+`TimeoutDuration` and `RefreshTokenTimeoutDuration` require positive durations and round fractional seconds up. For unlimited lifetimes use `Timeout(-1).AutoRenew(false)` or `RefreshTokenTimeout(-1)`.
 
 ```go
 dt.NewBuilder().
     TimeoutDuration(2 * time.Hour).
+    RenewMaxRefresh(3600).
     RefreshTokenTimeoutDuration(30 * 24 * time.Hour)
 ```
 
@@ -218,6 +223,22 @@ Default cookie attributes are:
 | `HttpOnly` | `bool` | `true` | JavaScript cannot read the cookie |
 | `SameSite` | `config.SameSiteMode` | `Lax` | SameSite policy |
 | `MaxAge` | `int64` (seconds) | `0` | Session cookie; no explicit max age |
+
+## Bundled logger and worker pool
+
+`GetLoggerConfig()` and `GetRenewPoolConfig()` return mutable Builder settings. Change them before building. Passing `LoggerConfig(nil)` or `RenewPoolConfig(nil)` restores the respective defaults. Built instances keep their settings.
+
+With `IsLog(true)`, the bundled logger defaults to Info and writes to both a file and stdout. Set the level and timestamp format with `LoggerLevel` and `LoggerTimeFormat`. Use `LoggerStdout(false)` for file output alone or `LoggerStdoutOnly(true)` for stdout alone. See [component settings](../integration/component-ecosystem.md) for rotation and retention.
+
+| Builder methods | Defaults | Constraints |
+| --- | --- | --- |
+| `RenewPoolMinSize`, `RenewPoolMaxSize` | 20, 200 | Capacity starts at the minimum. Require `0 < MinSize <= MaxSize <= 2147483647` |
+| `RenewPoolScaleDownRate`, `RenewPoolScaleUpRate` | 0.3, 0.8 | Scaling thresholds satisfy `0 <= Down < Up <= 1` |
+| `RenewPoolCheckInterval`, `RenewPoolExpiry` | 30 seconds, 1 minute | Both the check interval and idle expiry require positive `time.Duration` values |
+| `RenewPoolPreAlloc`, `RenewPoolNonBlocking` | `false`, `true` | The bundled pool requires these values for dynamic scaling and nonblocking submission |
+| `RenewPoolPrintStatusInterval` | 0 | Negative values fail construction. Positive values enable periodic reports with logging enabled, including for custom pools |
+
+Without a directly injected pool, the Builder calls the pool factory only with `AutoRenew(true)`. Activity tracking or asynchronous events alone do not create a pool. With no pool or a rejected task, activity updates and events can run on the caller's thread. Ordinary automatic renewal skips that attempt. See [background maintenance](../../design/auto-renew.md).
 
 ## Recommended Combinations
 

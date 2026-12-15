@@ -277,6 +277,22 @@ func (m *Manager) runLoginMaintenance(tokenValue string, identity loginIdentity,
 	}
 	latestTokenInfo := &latestRecord.TokenInfo
 
+	// Queue delay can exceed the inactivity window. Even disabled dynamic policies require a valid record. 排队可能超过活跃窗口，动态禁用策略也必须有有效记录。
+	var storedAt, override int64
+	if m.checksActivity() {
+		storedAt, override, err = m.getLoginActivity(bg, tokenValue)
+		if err != nil {
+			return
+		}
+		timeout := m.resolveActiveTimeoutFromSeconds(override)
+		if refreshActive != (timeout > 0) {
+			return
+		}
+		if refreshActive && loginActivityExpired(storedAt, m.pendingLoginActiveAt(tokenValue, identity), timeout) {
+			return
+		}
+	}
+
 	// Restrictions block renewal, not activity already accepted by a login-only check. 封禁阻止续期，但不阻止纯登录检查已接受的活跃更新。
 	renewed := m.checkLoginDisableState(bg, loginID, latestTokenInfo.Device, latestTokenInfo.DeviceID) == nil &&
 		m.renewTokenAndSessionLocked(bg, tokenValue, latestRecord, false)
@@ -289,12 +305,14 @@ func (m *Manager) runLoginMaintenance(tokenValue string, identity loginIdentity,
 				ttl := m.resolveTokenExpiration(latestTokenInfo)
 				expiration = &ttl
 			}
-			if err := m.writeLoginActivityLocked(bg, tokenValue, generation, latestTokenInfo.ActiveTimeout, 0, expiration); err != nil {
+			if err := m.writeLoginActivityLocked(bg, tokenValue, generation, override, storedAt, expiration); err != nil {
 				m.logger.Errorf("manager.runLoginMaintenance: failed to update activity, error=%v", err)
+				return
 			}
 		} else if renewed {
 			if err := m.setStoredLifetime(bg, m.getActiveKey(tokenValue), m.resolveTokenExpiration(latestTokenInfo)); err != nil {
 				m.logger.Errorf("manager.runLoginMaintenance: failed to renew activity policy, error=%v", err)
+				return
 			}
 		}
 	}
@@ -323,7 +341,13 @@ func (m *Manager) isAutoRenewDue(ctx context.Context, tokenValue string) bool {
 		return false
 	}
 
-	return m.config.RenewInterval <= 0 || !m.storage.Exists(ctx, m.getRenewKey(tokenValue))
+	if m.config.RenewInterval <= 0 {
+		return true
+	}
+
+	// A failed marker lookup cannot confirm the interval has elapsed. 标记查询失败时无法确认续期间隔已过。
+	absent, err := m.storedKeyAbsent(ctx, m.getRenewKey(tokenValue))
+	return err == nil && absent
 }
 
 // submitInactiveCleanup defers session, refresh and event work without delaying an invalid result. submitInactiveCleanup 延后会话、刷新凭据及事件处理，不阻塞无效结果返回。
@@ -340,6 +364,9 @@ func (m *Manager) submitInactiveCleanup(token string, identity loginIdentity) {
 		bg := context.Background()
 		unlock := m.lockLoginWrite(identity.loginID)
 		defer func() { unlock() }()
+		if !m.isLoginMaintenanceCurrent(token, generation) {
+			return
+		}
 
 		// Recheck activity and ownership before cleanup; a missing Session does not revive credentials. 清理前重新检查活跃时间和归属，缺失 Session 不会恢复凭据。
 		expected := tokenRecord{TokenInfo: TokenInfo{LoginID: identity.loginID}, AccessID: identity.accessID}

@@ -32,27 +32,21 @@ httptest.NewServer(app.Router())
 
 ## 运行方式
 
-在项目根目录执行：
+在仓库根目录新开 PowerShell 会话，先明确使用内存存储。
 
 ```powershell
-go test ./tests/gin_core_flow -v
+$env:DTOKEN_REDIS_URL = ''
+go test -count=1 -timeout=5m -v ./tests/gin_core_flow/...
 ```
 
-如需启用 Redis 流程测试：
+如需验证 Redis，请在单独的会话中指定专用测试库。以下地址仅为本地示例。
 
 ```powershell
-$env:DTOKEN_REDIS_URL='redis://:password@localhost:6379/0'
-go test ./tests/gin_core_flow -v
+$env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'
+go test -count=1 -timeout=5m -v ./tests/gin_core_flow/...
 ```
 
-如果 Windows 环境里曾经设置过非 Windows 目标，可以先重置：
-
-```powershell
-$env:GOOS='windows'
-$env:GOARCH='amd64'
-go clean -cache -testcache
-go test ./tests/gin_core_flow -v
-```
+`-count=1` 强制本次重新运行。需要验证引擎、框架适配和存储契约时，参见[逻辑正确性与稳定性验收](validation_zh.md)。请勿把流程测试的前缀清理规则套用到存储契约测试。
 
 ## 存储配置
 

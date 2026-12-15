@@ -72,9 +72,9 @@ func (c *DTokenContext) shortKeyService() (shortkey.Service, error) {
 	return c.capabilities.ShortKey, c.requireCapability(c.capabilities.ShortKey)
 }
 
-// requireCapability preserves standalone services but rejects operations tied to a closed engine. requireCapability 保留独立服务用法，但拒绝绑定已关闭引擎的操作。
+// requireCapability preserves standalone services but rejects unavailable bound engines. requireCapability 保留独立服务用法，拒绝使用不可用的绑定引擎。
 func (c *DTokenContext) requireCapability(service any) error {
-	if c.manager != nil && c.manager.IsClosed() {
+	if c.manager != nil && c.boundManager().IsClosed() {
 		return derror.ErrManagerNotFound
 	}
 	if service == nil {

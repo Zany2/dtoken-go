@@ -129,6 +129,63 @@ func TestActivityMaintenanceDrainsNewerRequests(t *testing.T) {
 	}
 }
 
+// TestQueuedRenewalRechecksActivity keeps a later timestamp and skips renewal for a missing record. TestQueuedRenewalRechecksActivity 保留较新的活跃时间，记录缺失时跳过续期。
+func TestQueuedRenewalRechecksActivity(t *testing.T) {
+	ctx := context.Background()
+	for _, scenario := range []string{"newer", "missing"} {
+		t.Run(scenario, func(t *testing.T) {
+			m := newTestManager(t, func(c *config.Config) {
+				c.AutoRenew, c.Timeout, c.RenewMaxRefresh, c.ActiveTimeout = true, 600, 600, 60
+			})
+			token, err := m.Login(ctx, "queued-renew")
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue := &managerQueuedMaintenancePool{}
+			m.pool = queue
+			t.Cleanup(queue.runAll)
+			primary, active := m.getTokenKey(token), m.getActiveKey(token)
+			if err := m.storage.Expire(ctx, primary, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.CheckLogin(ctx, token); err != nil || queue.taskCount() != 1 {
+				t.Fatalf("check=%v tasks=%d", err, queue.taskCount())
+			}
+
+			// Model a second writer between foreground validation and the queued task. 模拟前台校验结束到后台执行之间的另一次写入。
+			later := time.Now().Unix() + 10
+			if scenario == "missing" {
+				err = m.storage.Delete(ctx, active)
+			} else {
+				err = m.storage.Set(ctx, active, later, time.Minute)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.runAll()
+			if len(m.maintenance) != 0 {
+				t.Fatal("completed task retained its reservation")
+			}
+
+			if scenario == "missing" {
+				ttl, err := m.storage.TTL(ctx, primary)
+				if err != nil || ttl <= 0 || ttl > time.Minute || m.storage.Exists(ctx, active) {
+					t.Fatalf("unexpected renewal: ttl=%v error=%v", ttl, err)
+				}
+				return
+			}
+			if at, _, err := m.getLoginActivity(ctx, token); err != nil || at != later {
+				t.Fatalf("activity=%d error=%v, want %d", at, err, later)
+			}
+			for _, key := range []string{primary, active} {
+				if ttl, err := m.storage.TTL(ctx, key); err != nil || ttl < 9*time.Minute {
+					t.Fatalf("renewed TTL=%v error=%v", ttl, err)
+				}
+			}
+		})
+	}
+}
+
 // TestUnchangedActivityStillRenewsLifetime keeps automatic renewal independent of timestamp deduplication. TestUnchangedActivityStillRenewsLifetime 保证自动续期不受时间戳去重影响。
 func TestUnchangedActivityStillRenewsLifetime(t *testing.T) {
 	ctx := context.Background()

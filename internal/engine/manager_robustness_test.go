@@ -301,12 +301,12 @@ func TestManagerSearchPaginationSortsUnorderedScanners(t *testing.T) {
 		}
 	}
 
-	keys, err := mgr.searchKeys(ctx, "items/*", 0, 2)
+	keys, err := mgr.searchValues(ctx, "", "items/", 0, 2)
 	if err != nil {
-		t.Fatalf("searchKeys() error = %v", err)
+		t.Fatalf("searchValues() error = %v", err)
 	}
 	if !reflect.DeepEqual(keys, []string{"items/a", "items/b"}) {
-		t.Fatalf("searchKeys() = %v, want sorted first page", keys)
+		t.Fatalf("searchValues() = %v, want sorted first page", keys)
 	}
 }
 
@@ -318,16 +318,16 @@ func TestManagerSearchPaginationRejectsIntegerOverflow(t *testing.T) {
 		t.Fatalf("Set() error = %v", err)
 	}
 	maxInt := int(^uint(0) >> 1)
-	keys, err := mgr.searchKeys(ctx, "overflow/*", maxInt, maxInt)
+	keys, err := mgr.searchValues(ctx, "", "overflow/", maxInt, maxInt)
 	if err != nil {
-		t.Fatalf("searchKeys(extreme start) error = %v", err)
+		t.Fatalf("searchValues(extreme start) error = %v", err)
 	}
 	if len(keys) != 0 {
-		t.Fatalf("searchKeys(extreme start) = %v, want empty", keys)
+		t.Fatalf("searchValues(extreme start) = %v, want empty", keys)
 	}
-	keys, err = mgr.searchKeys(ctx, "overflow/*", 0, maxInt)
+	keys, err = mgr.searchValues(ctx, "", "overflow/", 0, maxInt)
 	if err != nil || !reflect.DeepEqual(keys, []string{"overflow/key"}) {
-		t.Fatalf("searchKeys(extreme size) = %v, %v, want one key", keys, err)
+		t.Fatalf("searchValues(extreme size) = %v, %v, want one key", keys, err)
 	}
 }
 

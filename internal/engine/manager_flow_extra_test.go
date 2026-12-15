@@ -1262,15 +1262,12 @@ func TestManagerLogoutHelpersHandleNoopAndEmptyTokenMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getSession() error = %v", err)
 	}
-	destroyed, removed, err := mgr.removeTerminalInfosAndTokens(ctx, sess, config.LogoutModeLogout, "mobile")
-	if err != nil {
-		t.Fatalf("removeTerminalInfosAndTokens(no match) error = %v", err)
+	var result concurrencyResult
+	if err := mgr.replaceLoginTerminals(ctx, sess, &result, "mobile"); err != nil {
+		t.Fatalf("replaceLoginTerminals(no match) error = %v", err)
 	}
-	if destroyed {
-		t.Fatal("removeTerminalInfosAndTokens(no match) destroyed session")
-	}
-	if len(removed) != 0 {
-		t.Fatalf("removeTerminalInfosAndTokens(no match) removed = %+v, want empty", removed)
+	if result.destroyedSession || len(result.terminalEvents) != 0 || len(sess.TerminalInfos) != 1 || sess.TerminalInfos[0].Token != token {
+		t.Fatalf("unmatched replacement changed session or events: %+v, %+v", sess, result)
 	}
 	if err = mgr.CheckLogin(ctx, token); err != nil {
 		t.Fatalf("CheckLogin() after no-op remove error = %v", err)

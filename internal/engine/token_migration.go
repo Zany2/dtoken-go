@@ -30,12 +30,23 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(values))
+	var keys []string
 	for key := range values {
-		keys = append(keys, key)
+		// Details, extensions and activity are reached through their primary records. 详情、扩展和活跃记录由对应主记录定位。
+		if strings.HasPrefix(key, config.TokenKeyPrefix) || strings.HasPrefix(key, RefreshTokenKeyPrefix) || strings.HasPrefix(key, SessionKeyPrefix) {
+			keys = append(keys, key)
+		}
 	}
 	slices.Sort(keys)
-	tokens := make(map[string]*tokenRecord)
+
+	// migrationToken retains the source identity and the verified layout until refresh conversion. migrationToken 在刷新转换前保留源身份和已核对的存储格式。
+	type migrationToken struct {
+		original   *tokenRecord
+		upgradedID string // upgradedID keeps the original record intact for refresh matching. upgradedID 保留原记录供刷新绑定匹配。
+		mapped     bool   // mapped indicates a verified separate detail. mapped 表示已核对独立详情。
+		current    bool   // current indicates an already canonical mapping. current 表示主映射已是当前格式。
+	}
+	tokens := make(map[string]migrationToken)
 	refreshes := make(map[string]*refreshTokenRecord)
 	usedIDs := make(map[string]bool)
 
@@ -60,7 +71,9 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 				continue
 			}
 			var record *tokenRecord
-			if strings.HasPrefix(string(raw), tokenMappingPrefix) || strings.HasPrefix(string(raw), tokenRevokedPrefix) || strings.HasPrefix(string(raw), "dtm:1:") {
+			current := strings.HasPrefix(string(raw), tokenMappingPrefix) || strings.HasPrefix(string(raw), tokenRevokedPrefix)
+			mapped := current || strings.HasPrefix(string(raw), "dtm:1:")
+			if mapped {
 				var mapping tokenMapping
 				mapping, err = readMigrationTokenMapping(string(raw))
 				if err == nil {
@@ -78,6 +91,9 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			} else {
 				record = &tokenRecord{}
 				err = codec.Decode(raw, record)
+				if err == nil && !validTokenRecordFields(record) {
+					err = derror.ErrInvalidToken
+				}
 			}
 			if err != nil {
 				break
@@ -87,15 +103,11 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 				break
 			}
 
-			// Reuse the runtime parser's field validation for legacy payloads. 复用运行时解析器的字段校验检查旧载荷。
-			if _, err = decodeTokenRecord(encodeTokenRecord(record)); err != nil {
-				break
-			}
 			if record.AccessID != "" && usedIDs[record.AccessID] {
 				err = fmt.Errorf("%w: duplicate access lifecycle", derror.ErrInvalidToken)
 				break
 			}
-			tokens[key] = record
+			tokens[key] = migrationToken{original: record, upgradedID: record.AccessID, mapped: mapped, current: current}
 			if record.AccessID != "" {
 				usedIDs[record.AccessID] = true
 			}
@@ -108,7 +120,8 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			if err != nil {
 				break
 			}
-			if key == RefreshTokenKeyPrefix || info.LoginID == "" || info.AccessToken == "" || info.AuthType != "" && info.AuthType != authType || info.CreateTime < 0 || info.AccessTTL < -1 || info.ActiveTTL < -1 || info.ExpiresIn < -1 {
+			if key == RefreshTokenKeyPrefix || info.LoginID == "" || info.AccessToken == "" || strings.Contains(info.AccessID, "\n") ||
+				info.AuthType != "" && info.AuthType != authType || info.CreateTime < 0 || info.AccessTTL < -1 || info.ActiveTTL < -1 || info.ExpiresIn < -1 {
 				err = derror.ErrInvalidRefreshToken
 				break
 			}
@@ -136,28 +149,31 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 	newID := func() string {
 		for {
 			id := rand.Text()
-			if !usedIDs[id] && values["token-extra:"+id] == nil && values["token-detail:"+id] == nil {
+			_, extraExists := values["token-extra:"+id]
+			_, detailExists := values["token-detail:"+id]
+			if !usedIDs[id] && !extraExists && !detailExists {
 				usedIDs[id] = true
 				return id
 			}
 		}
 	}
 	changes := make(map[string]TokenMigrationValue)
-	upgraded := make(map[string]*tokenRecord)
 
 	// Preserve existing lifecycle IDs and detach inline Extra with the access deadline. 保留已有生命周期标识，分离内联 Extra 并沿用访问凭据截止时间。
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		original := tokens[key]
-		if original == nil {
+		token, ok := tokens[key]
+		if !ok {
 			continue
 		}
-		record := *original
+		record := *token.original
 		record.AuthType = authType
 		if record.AccessID == "" {
 			record.AccessID = newID()
+			token.upgradedID = record.AccessID
+			tokens[key] = token
 		}
 		extraKey := "token-extra:" + record.AccessID
 		if record.HasExtra {
@@ -181,21 +197,25 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			record.Extra, record.HasExtra = nil, true
 		}
 		detailKey := "token-detail:" + record.AccessID
-		detail := encodeTokenRecord(&record)
-		if existing, _ := storedTokenString(values[detailKey]); existing != detail {
-			if values[detailKey] != nil {
+		if token.mapped {
+			// Only the mapping's verified detail may be normalized in place, using its own deadline. 仅允许规范化映射已核对的详情，沿用详情自身截止时间。
+			if token.original.AuthType == "" {
+				changes[detailKey] = TokenMigrationValue{Value: encodeTokenRecord(&record), TTLSource: detailKey}
+			}
+		} else {
+			detail := encodeTokenRecord(&record)
+			if value, exists := values[detailKey]; !exists {
+				changes[detailKey] = TokenMigrationValue{Value: detail, TTLSource: key}
+			} else if existing, err := storedTokenString(value); err != nil || existing != detail {
 				return nil, fmt.Errorf("%w: detail key is occupied", derror.ErrInvalidToken)
 			}
-			changes[detailKey] = TokenMigrationValue{Value: detail, TTLSource: key}
 		}
-		encoded := encodeTokenMapping(&record)
-		raw, _ := utils.ToBytes(values[key])
-		if string(raw) != encoded {
-			changes[key] = TokenMigrationValue{Value: encoded, TTLSource: key}
+		if !token.current {
+			changes[key] = TokenMigrationValue{Value: encodeTokenMapping(&record), TTLSource: key}
 		}
 		activeKey := ActivePrefix + strings.TrimPrefix(key, config.TokenKeyPrefix)
-		if values[activeKey] != nil {
-			at, duration, err := decodeActiveValue(values[activeKey])
+		if value, exists := values[activeKey]; exists {
+			at, duration, err := decodeActiveValue(value)
 			if err != nil {
 				return nil, err
 			}
@@ -206,7 +226,6 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			// Old disabled policies had no marker; preserve that policy with the access deadline. 旧禁用策略没有活跃标记，沿访问凭据截止时间补充该策略。
 			changes[activeKey] = TokenMigrationValue{Value: encodeActiveValue(record.CreateTime, config.NoLimit), TTLSource: key}
 		}
-		upgraded[key] = &record
 	}
 
 	// Only matching original lifecycles share the new ID; expired or replaced access credentials stay detached. 仅原生命周期匹配时共用新标识；已过期或被替换的访问凭据保持分离。
@@ -231,9 +250,9 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 		info := *original
 		info.AuthType = authType
 		if info.AccessID == "" {
-			accessKey := config.TokenKeyPrefix + info.AccessToken
-			if refreshMatchesAccessRecord(original, tokens[accessKey]) {
-				info.AccessID = upgraded[accessKey].AccessID
+			access := tokens[config.TokenKeyPrefix+info.AccessToken]
+			if refreshMatchesAccessRecord(original, access.original) {
+				info.AccessID = access.upgradedID
 			} else {
 				info.AccessID = newID()
 			}
@@ -245,6 +264,10 @@ func UpgradeTokenSnapshot(ctx context.Context, codec adapter.Codec, authType str
 			}
 			changes[key] = TokenMigrationValue{Value: bytes.Clone(encoded), TTLSource: key}
 		}
+	}
+	// The last codec call may have observed cancellation during conversion. 最后一条记录编解码期间也可能发生取消。
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return changes, nil
 }

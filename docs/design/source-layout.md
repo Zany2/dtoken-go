@@ -36,6 +36,7 @@ dtoken-go/
 ├── oauth2/               OAuth2 implementation and service
 ├── ticket/               Ticket implementation and service
 ├── shortkey/             ShortKey implementation and service
+├── migration/            Offline namespace copies and storage upgrades
 ├── httpauth/             Shared HTTP checks and error mapping
 │   └── context/          Request scope, bindings, and auth operations
 ├── integrations/         Framework adapters
@@ -88,25 +89,29 @@ These files share the `internal/engine` package and divide state ownership and c
 
 | File or group | Responsibility |
 | --- | --- |
+| `doc.go`, `consts.go` | Package overview, key prefixes and state constants |
 | `manager.go` | Manager state composition and component access |
 | `constructor.go` | Engine assembly options and component ownership |
 | `model.go` | Aliases for shared contract models |
 | `strategy.go`, `auth_options.go` | Strategy hooks and engine operation options |
 | `auth_login.go`, `auth_logout.go`, `auth_terminate.go` | Login and terminal termination operations |
 | `auth_refresh.go`, `auth_introspection.go` | Refresh credentials and token status queries |
-| `auth_session*.go` | Session queries and extension data operations |
+| `auth_session.go`, `auth_session_data.go` | Session and terminal queries, reads and writes of Session data |
 | `auth_access.go`, `auth_permission.go`, `auth_role.go` | Access providers, permission and role operations |
 | `auth_disable.go` | Disable operation entry points |
 | `internal_account_lock.go` | Account write lock registry and lifetime |
 | `internal_concurrency.go` | Internal login concurrency policy operations |
 | `internal_login_check.go` | Basic login validation: read state, check activity, schedule maintenance |
 | `internal_token_mapping.go` | Lightweight primary and activity record access and format recognition |
+| `internal_token_record.go` | Fixed-field detail encoding and decoding, lazy Extra reads and record lifetimes |
 | `internal_maintenance.go` | Renewal, activity updates, timeout cleanup, and coalesced tasks; captures only account and login generation |
 | `internal_lifecycle.go` | Background task admission, shutdown, and resource release |
 | `internal_session.go`, `internal_token.go`, `internal_terminal.go` | Shared Session, Token, and terminal operations |
 | `internal_storage.go`, `internal_keys.go` | Persistence, expiration conversion, and storage keys |
 | `internal_access_mutation.go`, `internal_access_values.go` | Access mutation flows and permission/role list operations |
+| `internal_access_check.go` | Shared identity and optional Session lookup for combined HTTP access checks |
 | `internal_disable.go`, `internal_events.go` | Disable primitives and engine event publishing |
+| `token_migration.go`, `disable_migration.go` | Credential and restriction converters for [offline migration](namespace-copy.md), outside request handling |
 
 Manager owns account coordination, Token maintenance, and runtime shutdown state separately. The files share this state and its primitives, so they remain in one package. Place new operations in their corresponding files; consider splitting packages only when state ownership and dependencies can be independent.
 

@@ -12,6 +12,60 @@ import (
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
+// TestDisableRetainsCredentialLifetimes verifies independent TTLs and expiry during revocation. TestDisableRetainsCredentialLifetimes 验证撤销时分别保留有效期且不重建已过期记录。
+func TestDisableRetainsCredentialLifetimes(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"native", "short detail", "expired primary", "expired detail"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newTestManager(t, nil)
+			pair, err := m.LoginWithRefreshToken(ctx, "disable-ttl", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := m.getTokenRecord(ctx, pair.AccessToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail := m.getTokenDetailKey(record.AccessID)
+			primary := m.getTokenKey(pair.AccessToken)
+			observed := &managerSaveTTLStorage{Storage: m.storage, key: detail, ttl: adapter.TTLNotFound}
+			m.storage = observed
+			var native *managerNativeUpdateStorage
+			switch mode {
+			case "native":
+				native = &managerNativeUpdateStorage{managerSaveTTLStorage: observed}
+				m.storage = native
+			case "short detail":
+				observed.ttl = 10 * time.Second
+			case "expired primary":
+				observed.key = primary
+			}
+			if err := m.Disable(ctx, pair.LoginID, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if m.storage.Exists(ctx, m.getRefreshTokenKey(pair.RefreshToken)) || m.storage.Exists(ctx, m.getSessionKey(pair.LoginID)) {
+				t.Fatal("disable retained refresh or session")
+			}
+			if native != nil {
+				if native.updates != 2 || observed.ttlReads != 0 || observed.writes != 0 {
+					t.Fatalf("native updates/TTL/Set = %d/%d/%d", native.updates, observed.ttlReads, observed.writes)
+				}
+				return
+			}
+			if observed.ttlReads != 1 || m.IsLogin(ctx, pair.AccessToken) {
+				t.Fatal("unexpected lifetime reads or active credential")
+			}
+			if mode == "short detail" {
+				if observed.writes != 1 || observed.savedTTL != observed.ttl {
+					t.Fatalf("detail writes/TTL = %d/%v", observed.writes, observed.savedTTL)
+				}
+			} else if observed.writes != 0 || m.storage.Exists(ctx, observed.key) {
+				t.Fatal("expired credential key was recreated")
+			}
+		})
+	}
+}
+
 // TestManagerDisableCanonicalCosts checks reads, deletion modes, and event behavior across all restriction scopes. TestManagerDisableCanonicalCosts 检查所有封禁作用域的读取开销、删除模式和事件行为。
 func TestManagerDisableCanonicalCosts(t *testing.T) {
 	ctx := context.Background()
@@ -68,8 +122,8 @@ func TestManagerDisableCanonicalCosts(t *testing.T) {
 						// Account disable also captures Session for credential retirement. 账号封禁还需读取 Session 以废弃凭据。
 						wantWriteReads++
 					}
-					if storage.gets != wantWriteReads {
-						t.Fatalf("write reads = %d, want %d", storage.gets, wantWriteReads)
+					if storage.gets != wantWriteReads || storage.deletes != 0 {
+						t.Fatalf("write reads/deletes = %d/%d, want %d/0", storage.gets, storage.deletes, wantWriteReads)
 					}
 					storage.gets = 0
 					if err := check(); !errors.Is(err, blocked) || storage.gets != reads {
@@ -155,4 +209,20 @@ func (s *disableAtomicCostStorage) GetAndDelete(ctx context.Context, key string)
 // SetIfAbsent forwards the optional atomic capability. SetIfAbsent 转发可选原子能力。
 func (s *disableAtomicCostStorage) SetIfAbsent(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
 	return s.atomic.SetIfAbsent(ctx, key, value, ttl)
+}
+
+// TestServiceCheckSkipsDuplicateReads checks request-local deduplication and ordered errors. TestServiceCheckSkipsDuplicateReads 校验单次调用内的去重和错误顺序。
+func TestServiceCheckSkipsDuplicateReads(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, nil)
+	if err := m.DisableService(ctx, "account", "write", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	storage := &retirementCostStorage{Storage: m.storage, gets: make(map[string]int)}
+	m.storage = storage
+	err := m.CheckDisableService(ctx, "account", "read", " read ", "write", "")
+	if !errors.Is(err, derror.ErrServiceDisabled) || storage.gets[m.getDisableServiceKey("account", "read")] != 1 ||
+		storage.gets[m.getDisableServiceKey("account", "write")] != 1 {
+		t.Fatalf("check=%v reads=%v", err, storage.gets)
+	}
 }

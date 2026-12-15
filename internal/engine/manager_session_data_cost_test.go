@@ -100,8 +100,9 @@ func TestManagerSessionDataCosts(t *testing.T) {
 						}
 						wantGets := map[string]int{sessionKey: 1}
 						if byToken {
-							wantGets[mgr.getTokenKey(token)] = tokenReads
-							wantGets[mgr.getTokenDetailKey(record.AccessID)] = tokenReads
+							// Recheck the primary after reading the Session only for actual writes. 仅实际写入时在读取 Session 后复核主记录。
+							wantGets[mgr.getTokenKey(token)] = tokenReads + writes
+							wantGets[mgr.getTokenDetailKey(record.AccessID)] = 1
 							if active {
 								wantGets[mgr.getActiveKey(token)] = 1
 							}
@@ -123,6 +124,82 @@ func TestManagerSessionDataCosts(t *testing.T) {
 					})
 				}
 			}
+		}
+	}
+}
+
+// TestSessionWriteRechecksLoginAfterSessionRead rejects a stale write even when a new login reuses the same terminal metadata. TestSessionWriteRechecksLoginAfterSessionRead 验证新登录复用相同终端信息时旧请求无法写回。
+func TestSessionWriteRechecksLoginAfterSessionRead(t *testing.T) {
+	ctx := context.Background()
+	for _, operation := range []string{"set", "delete", "add permissions", "remove permissions", "add roles", "remove roles"} {
+		for _, state := range []string{"replaced", "revoked", "expired", "read failure"} {
+			t.Run(operation+"/"+state, func(t *testing.T) {
+				m := newTestManager(t, func(cfg *config.Config) { cfg.ActiveTimeout = 60 })
+				const id = "session-late-change"
+				token, err := m.Login(ctx, id, "web")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = m.SetSessionValue(ctx, id, "key", "original"); err != nil {
+					t.Fatal(err)
+				}
+				if err = m.AddPermissions(ctx, id, []string{"existing"}); err != nil {
+					t.Fatal(err)
+				}
+				if err = m.AddRoles(ctx, id, []string{"existing"}); err != nil {
+					t.Fatal(err)
+				}
+				record, err := m.getTokenRecord(ctx, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sessionKey, primary := m.getSessionKey(id), m.getTokenKey(token)
+				before := captureTerminalLifecycle(t, m, ctx, []string{sessionKey})
+				counted := &retirementCostStorage{Storage: m.storage, gets: make(map[string]int), sessionKey: sessionKey}
+				storage := &managerAccountSwapStorage{Storage: counted, key: sessionKey}
+				m.storage = storage
+				pool := &managerQueuedMaintenancePool{}
+				m.pool = pool
+				t.Cleanup(pool.runAll)
+				events := registerTerminalLifecycleEvents(m)
+				want := derror.ErrInvalidToken
+				storage.afterRead = func() error {
+					switch state {
+					case "replaced":
+						record.AccessID += "-new"
+					case "revoked":
+						record.Revoked = true
+					case "expired":
+						return counted.Storage.Delete(ctx, primary)
+					case "read failure":
+						counted.failGetKey = primary
+						want = derror.ErrStorageUnavailable
+						return nil
+					}
+					return storeTestTokenRecord(ctx, m, token, record, time.Minute)
+				}
+				switch operation {
+				case "set":
+					err = m.SetSessionValueByToken(ctx, token, "key", "changed")
+				case "delete":
+					err = m.DeleteSessionValueByToken(ctx, token, "key")
+				case "add permissions":
+					err = m.AddPermissionsByToken(ctx, token, []string{"new"})
+				case "remove permissions":
+					err = m.RemovePermissionsByToken(ctx, token, []string{"existing"})
+				case "add roles":
+					err = m.AddRolesByToken(ctx, token, []string{"new"})
+				case "remove roles":
+					err = m.RemoveRolesByToken(ctx, token, []string{"existing"})
+				}
+				if storage.afterRead != nil || !errors.Is(err, want) || counted.sessionWrites != 0 {
+					t.Fatalf("error = %v, want %v, session writes = %d", err, want, counted.sessionWrites)
+				}
+				if len(events()) != 0 || pool.taskCount() != 0 {
+					t.Fatalf("rejected write emitted %d events and queued %d tasks", len(events()), pool.taskCount())
+				}
+				assertTerminalLifecycleUnchanged(t, m, ctx, before)
+			})
 		}
 	}
 }

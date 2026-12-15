@@ -51,13 +51,10 @@ func (m *Manager) IntrospectToken(ctx context.Context, tokenValue string) (*Toke
 	}
 
 	// Reuse the canonical login-state validation so detached terminal records do not cause false inactive results. 复用统一登录态校验，避免终端记录脱离时误判为非活跃。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{loadExtra: true, checkDisable: true})
+	sess, record, activeTimeout, err := m.checkLoginContextWithTimeout(ctx, tokenValue, checkLoginOptions{checkDisable: true})
 	if err != nil {
-		if isTokenInactiveError(err) || errors.Is(err, derror.ErrSessionNotFound) {
-			result.Error = err.Error()
-			return result, nil
-		}
-		if errors.Is(err, derror.ErrAccountDisabled) || errors.Is(err, derror.ErrDeviceDisabled) {
+		if isTokenInactiveError(err) || errors.Is(err, derror.ErrSessionNotFound) ||
+			errors.Is(err, derror.ErrAccountDisabled) || errors.Is(err, derror.ErrDeviceDisabled) {
 			result.Error = err.Error()
 			return result, nil
 		}
@@ -74,6 +71,17 @@ func (m *Manager) IntrospectToken(ctx context.Context, tokenValue string) (*Toke
 		return result, nil
 	}
 
+	// Skip extension reads and decoding when the token disappeared during inspection. 自省期间 Token 已失效时跳过扩展数据读取和解码。
+	if err := m.loadTokenExtra(ctx, record); err != nil {
+		// Retirement can remove Extra after the TTL check. A live login with missing Extra is still an error. TTL 检查后下线可能删除扩展数据，登录仍有效时缺失扩展数据仍应报错。
+		if errors.Is(err, derror.ErrKeyNotFound) {
+			if stateErr := m.checkTokenRecordMapping(ctx, tokenValue, record); stateErr != nil {
+				return introspectionStateChange(stateErr)
+			}
+		}
+		return nil, err
+	}
+	tokenInfo := &record.TokenInfo
 	subject := AccessSubject{
 		AuthType: m.config.AuthType,
 		LoginID:  tokenInfo.LoginID,
@@ -91,6 +99,11 @@ func (m *Manager) IntrospectToken(ctx context.Context, tokenValue string) (*Toke
 		return nil, err
 	}
 
+	// Provider calls may outlive the login. Do not return data from a retired or reused credential. 提供器查询期间登录可能失效，不能返回已下线或已复用凭据的旧数据。
+	if err := m.checkTokenRecordMapping(ctx, tokenValue, record); err != nil {
+		return introspectionStateChange(err)
+	}
+
 	result.Active = true
 	result.AuthType = m.config.AuthType
 	result.LoginID = tokenInfo.LoginID
@@ -99,11 +112,22 @@ func (m *Manager) IntrospectToken(ctx context.Context, tokenValue string) (*Toke
 	result.CreateTime = tokenInfo.CreateTime
 	result.ExpiresIn = ttl
 	result.Timeout = tokenInfo.Timeout
-	result.ActiveTimeout = m.resolveActiveTimeoutFromSeconds(tokenInfo.ActiveTimeout)
+	result.ActiveTimeout = activeTimeout
 	result.Permissions = permissions
 	result.Roles = roles
 	result.Extra = tokenInfo.Extra
 	return result, nil
+}
+
+// introspectionStateChange returns only the late inactive reason, preserving storage failures as errors. introspectionStateChange 仅返回自省期间的失效原因，存储故障仍作为错误返回。
+func introspectionStateChange(err error) (*TokenIntrospection, error) {
+	if !isTokenInactiveError(err) {
+		return nil, err
+	}
+	if errors.Is(err, derror.ErrInvalidToken) {
+		return &TokenIntrospection{Error: "invalid_token"}, nil
+	}
+	return &TokenIntrospection{Error: err.Error()}, nil
 }
 
 // isTokenInactiveError reports whether an error should become inactive introspection. isTokenInactiveError 判断错误是否应映射为非活跃自省结果。

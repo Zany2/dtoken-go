@@ -15,17 +15,17 @@ func (c *AuthContext) Value() string {
 
 // Login logs in a subject Login 登录指定主体
 func (c *AuthContext) Login(ctx context.Context, loginID string, deviceAndDeviceID ...string) (string, error) {
-	return c.d.manager.Login(ctx, loginID, deviceAndDeviceID...)
+	return c.d.boundManager().Login(ctx, loginID, deviceAndDeviceID...)
 }
 
 // LoginWithTimeout logs in with timeout LoginWithTimeout 使用指定有效期登录。
 func (c *AuthContext) LoginWithTimeout(ctx context.Context, loginID string, timeout time.Duration, deviceAndDeviceID ...string) (string, error) {
-	return c.d.manager.LoginWithTimeout(ctx, loginID, timeout, deviceAndDeviceID...)
+	return c.d.boundManager().LoginWithTimeout(ctx, loginID, timeout, deviceAndDeviceID...)
 }
 
 // LoginWithOptions logs in with options LoginWithOptions 使用选项登录
 func (c *AuthContext) LoginWithOptions(ctx context.Context, opts manager.LoginOptions) (string, error) {
-	return c.d.manager.LoginWithOptions(ctx, opts)
+	return c.d.boundManager().LoginWithOptions(ctx, opts)
 }
 
 // IsLogin checks current token login state IsLogin 检查当前 Token 是否已登录。

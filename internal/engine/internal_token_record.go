@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
 	"github.com/Zany2/dtoken-go/internal/utils"
 )
@@ -69,14 +68,20 @@ func decodeTokenRecord(data string) (*tokenRecord, error) {
 		}
 		*field, data = parsed, rest
 	}
-	if data != "" || flags < 0 || flags > 3 || record.LoginID == "" || record.CreateTime < 0 || record.TerminalIndex < 0 || record.Timeout < -1 || record.ActiveTimeout < -1 {
+	if data != "" || flags < 0 || flags > 3 {
 		return nil, derror.ErrInvalidToken
 	}
 	record.Revoked, record.HasExtra = flags&1 != 0, flags&2 != 0
-	if record.HasExtra && record.AccessID == "" {
+	if !validTokenRecordFields(record) {
 		return nil, derror.ErrInvalidToken
 	}
 	return record, nil
+}
+
+// validTokenRecordFields checks fields shared by compact records and legacy Codec payloads. validTokenRecordFields 校验紧凑记录与旧 Codec 载荷共有的字段。
+func validTokenRecordFields(record *tokenRecord) bool {
+	return record.LoginID != "" && record.CreateTime >= 0 && record.TerminalIndex >= 0 &&
+		record.Timeout >= -1 && record.ActiveTimeout >= -1 && (!record.HasExtra || record.AccessID != "")
 }
 
 // loadTokenExtra loads extensions only for operations returning or copying token details. loadTokenExtra 仅为返回或复制 Token 详情的操作加载扩展数据。
@@ -138,19 +143,13 @@ func (m *Manager) createTokenRecord(ctx context.Context, token string, record *t
 	}
 	if err := m.storage.Set(ctx, m.getTokenDetailKey(record.AccessID), encodeTokenRecord(record), expiration); err != nil {
 		if record.HasExtra {
-			_ = m.storage.Delete(ctx, m.getTokenExtraKey(record.AccessID))
+			if cleanupErr := m.storage.Delete(ctx, m.getTokenExtraKey(record.AccessID)); cleanupErr != nil {
+				return false, fmt.Errorf("%w: %v (extra cleanup failed: %v)", derror.ErrStorageUnavailable, err, cleanupErr)
+			}
 		}
 		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
-	data := encodeTokenMapping(record)
-	var saved bool
-	var err error
-	if storage, ok := m.storage.(adapter.AtomicStorage); ok {
-		saved, err = storage.SetIfAbsent(ctx, m.getTokenKey(token), data, expiration)
-	} else if !m.storage.Exists(ctx, m.getTokenKey(token)) {
-		err = m.storage.Set(ctx, m.getTokenKey(token), data, expiration)
-		saved = err == nil
-	}
+	saved, err := m.setStoredValueIfAbsent(ctx, m.getTokenKey(token), encodeTokenMapping(record), expiration)
 	if !saved || err != nil {
 		err = errors.Join(err, m.storage.Delete(ctx, m.getTokenDetailKey(record.AccessID)))
 		if record.HasExtra {

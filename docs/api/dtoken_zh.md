@@ -213,4 +213,8 @@ func GetDisableDeviceAndDeviceIDTTL(ctx context.Context, loginID, device, device
 | `CloseAll() / DeleteAllManager()` | 关闭全部当前注册实例 |
 | `DeleteManager(authType...)` | 移除并关闭所选 Manager，返回查找错误 |
 
+`GetManager`、`GetEventManager` 和 `DeleteManager` 每次最多接收一个体系名称。省略名称或传入空白名称时选择默认体系。传入多个名称会返回 `ErrInvalidParam`，所有已注册实例保持不变。
+
+构建默认体系时请省略 `Builder.AuthType`。显式传入空白名称会触发配置校验错误。使用 `New(mgr)` 包装已有引擎时，请从已构建的 Auth 获取 Manager。包装未初始化的 `Manager{}` 时，`Auth.Manager()` 返回 nil，`CheckLogin` 和 `SetAuth` 返回 `ErrManagerInvalidType`。
+
 关闭或替换前先排空请求。注册表与构建返回的实例共用引擎；共享组件通过 WithComponentOwnership 声明为调用方持有。详见 [API 与生命周期](../design/api-lifecycle_zh.md)。Nonce、OAuth2、Ticket、ShortKey 使用各自的 [Service](../guide/security/advanced-features_zh.md)，不作为根认证门面方法。

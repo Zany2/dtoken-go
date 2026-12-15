@@ -36,6 +36,12 @@ Build registers automatically; duplicate names return errors.ErrManagerAlreadyRe
 
 Instance methods use their own authentication namespace. Operation options no longer contain AuthType; use another Auth or dtoken.AuthType(name) to select another namespace.
 
+### Permission And Role Options
+
+`CheckPermission` checks only `Permission`, and `CheckRole` checks only `Role`. A nonempty `Permissions` or `Roles` list returns `ErrInvalidParam` on the corresponding single check. Use `CheckPermissionsAnd` or `CheckRolesAnd` to require every item, and `CheckPermissionsOr` or `CheckRolesOr` to require any item.
+
+Batch checks, additions, and removals accept both fields and put the nonempty single value first. A nonempty `Token` selects the account. Failed token validation never falls back to `LoginID`.
+
 ## Login And Permission Example
 
 This fragment assumes auth is already built and the user identity has been verified. ctx is the current request context.

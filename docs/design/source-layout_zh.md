@@ -36,6 +36,7 @@ dtoken-go/
 ├── oauth2/               OAuth2 实现与服务封装
 ├── ticket/               Ticket 实现与服务封装
 ├── shortkey/             ShortKey 实现与服务封装
+├── migration/            离线命名空间复制与存储格式升级
 ├── httpauth/             共享 HTTP 鉴权检查及错误映射
 │   └── context/          请求作用域、能力绑定与认证操作
 ├── integrations/         各框架的适配实现
@@ -88,25 +89,29 @@ dtoken-go/
 
 | 文件或文件组 | 职责 |
 | --- | --- |
+| `doc.go`、`consts.go` | 包说明、存储键前缀和状态常量 |
 | `manager.go` | Manager 状态组合与组件访问入口 |
 | `constructor.go` | 引擎装配选项与组件所有权 |
 | `model.go` | 引用 contract 中的共享模型 |
 | `strategy.go`、`auth_options.go` | 策略扩展点与引擎操作选项 |
 | `auth_login.go`、`auth_logout.go`、`auth_terminate.go` | 登录与终端下线操作 |
 | `auth_refresh.go`、`auth_introspection.go` | 刷新凭证与令牌状态查询 |
-| `auth_session*.go` | 会话查询与扩展数据操作 |
+| `auth_session.go`、`auth_session_data.go` | 会话与终端查询、会话扩展数据读写 |
 | `auth_access.go`、`auth_permission.go`、`auth_role.go` | 访问提供器、权限与角色操作 |
 | `auth_disable.go` | 封禁操作入口 |
 | `internal_account_lock.go` | 账号写锁注册表及锁生命周期 |
 | `internal_concurrency.go` | 登录并发策略的内部操作 |
 | `internal_login_check.go` | 基础登录校验入口：读取状态、检查活跃、调度维护 |
 | `internal_token_mapping.go` | 轻量主记录与活跃记录的存取、格式识别 |
+| `internal_token_record.go` | 固定字段详情的编解码、Extra 的按需加载和生命周期管理 |
 | `internal_maintenance.go` | 续期、活跃更新、超时清理及合并任务状态；只捕获账号与登录批次 |
 | `internal_lifecycle.go` | 后台任务接收、关闭与资源释放 |
 | `internal_session.go`、`internal_token.go`、`internal_terminal.go` | Session、Token 和终端的共享内部操作 |
 | `internal_storage.go`、`internal_keys.go` | 持久化、有效期转换及存储键构造 |
 | `internal_access_mutation.go`、`internal_access_values.go` | 访问数据变更流程和权限、角色列表操作 |
+| `internal_access_check.go` | HTTP 组合校验共享登录身份，按需复用 Session 查询权限与角色 |
 | `internal_disable.go`、`internal_events.go` | 封禁基础操作和引擎事件发布 |
+| `token_migration.go`、`disable_migration.go` | 为 [migration](namespace-copy_zh.md) 提供离线凭据及封禁记录转换，普通请求不执行迁移 |
 
 Manager 分别持有账号协调、Token 维护和运行时关闭状态。这些文件共享同一套状态与基础操作，当前保持同包组织。新增功能优先归入对应操作文件；仅在状态所有权与依赖能够独立时考虑拆包。
 

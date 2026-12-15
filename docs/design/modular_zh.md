@@ -24,7 +24,7 @@
 - config 可依赖 contract 和 errors；contract 不反向依赖 config。errors 与内部基础工具不依赖上层运行时，event 不依赖引擎或装配层。
 - 根包通过无状态装配函数和默认工厂装配基础组件，Build 自动注册，BuildInstance 不注册。根包持有共享注册表。
 - internal/builder 提供无状态装配函数，并在 defaults.go 中选择内置 JSON、生成器、日志、池和内存存储。具体默认实现的依赖集中在装配包，引擎仍依赖契约；更换内置默认组件时同步更新装配依赖白名单。
-- HTTP 公共层调用引擎和能力服务契约，不导入能力实现。注册表查找通过显式 ManagerResolver 注入。
+- `httpauth` 的运行时代码只能直接引用仓库内的 `httpauth`、`contract`、`config`、`errors`、`event` 和 `internal/engine`，其中 `contract/storagetest` 仅供测试。请求绑定检查留在 HTTP 层，不直接导入 `internal/utils`。通过 `ManagerResolver` 显式注入注册表查找。
 - 框架适配器调用 HTTP 公共层，处理原生请求、响应和处理链。框架 Builder 转发根构建器并返回 Auth，不转导出全局 API 或可选组件构造器。
 - 框架适配器可以引用自身目录下的辅助子包，不直接导入具体组件、内部装配包、其他框架适配器、SSO 或示例与测试应用。根 Builder 的默认组件依赖属于有意的间接装配关系。
 - 组件实现可依赖自身组件目录、公共契约、配置、错误和内部基础工具，不反向依赖引擎、HTTP 或装配层。contract/storagetest 仅用于测试，不作为运行时依赖。

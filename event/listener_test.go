@@ -56,6 +56,73 @@ func TestManagerTriggerOrderFiltersAndStats(t *testing.T) {
 	}
 }
 
+// TestStatsOnlyDispatchSkipsPayloadCopy checks direct dispatch without callbacks. TestStatsOnlyDispatchSkipsPayloadCopy 检查无回调的直接统计路径。
+func TestStatsOnlyDispatchSkipsPayloadCopy(t *testing.T) {
+	m := NewManager()
+	m.EnableStats(true)
+	data := &EventData{Event: EventLogin, Extra: map[string]any{"values": []string{"original"}}}
+	for _, trigger := range []func(*EventData){m.Trigger, m.TriggerSync} {
+		if allocs := testing.AllocsPerRun(100, func() { trigger(data) }); allocs != 0 {
+			t.Fatalf("statistics-only allocations = %v, want 0", allocs)
+		}
+	}
+	if data.Timestamp != 0 || m.GetStats().EventCounts[EventLogin] == 0 {
+		t.Fatal("statistics-only dispatch mutated the input or lost the event")
+	}
+}
+
+// TestDispatchKeepsOriginalEvent checks routing, statistics and panic reporting after callback edits. TestDispatchKeepsOriginalEvent 检查回调修改数据后的事件路由、统计和异常上报。
+func TestDispatchKeepsOriginalEvent(t *testing.T) {
+	for _, mode := range []string{"filter panic", "listener panic", "accepted"} {
+		t.Run(mode, func(t *testing.T) {
+			m := NewManager()
+			m.DisableEvent(EventLogout)
+			m.EnableStats(true)
+			var observed, panics []Event
+			m.SetPanicHandler(func(event Event, data *EventData, _ any) {
+				if data.Event != event {
+					t.Errorf("panic payload event = %s, want %s", data.Event, event)
+				}
+				panics = append(panics, event)
+			})
+			m.AddFilter(func(data *EventData) bool {
+				data.Event = EventLogout
+				data.Extra["tag"] = "filtered"
+				if mode == "filter panic" {
+					panic("filter")
+				}
+				return true
+			})
+			m.AddFilter(func(data *EventData) bool {
+				observed = append(observed, data.Event)
+				return true
+			})
+			m.RegisterFunc(EventLogin, func(data *EventData) {
+				observed = append(observed, data.Event)
+				if data.Extra["tag"] != "filtered" {
+					t.Error("filter payload change lost")
+				}
+				if mode == "listener panic" {
+					data.Event = EventLogout
+					panic("listener")
+				}
+			})
+			m.TriggerSync(&EventData{Event: EventLogin, Extra: map[string]any{}})
+			stats := m.GetStats()
+			if mode == "filter panic" {
+				if len(observed) != 0 || stats.TotalTriggered != 0 {
+					t.Fatal("rejected event reached dispatch or statistics")
+				}
+			} else if !reflect.DeepEqual(observed, []Event{EventLogin, EventLogin}) || stats.EventCounts[EventLogin] != 1 || stats.EventCounts[EventLogout] != 0 {
+				t.Fatalf("observed=%v stats=%+v", observed, stats)
+			}
+			if mode != "accepted" && !reflect.DeepEqual(panics, []Event{EventLogin}) {
+				t.Fatalf("panic events = %v", panics)
+			}
+		})
+	}
+}
+
 // TestManagerPanicHandlerRecovers verifies panic handling does not stop dispatch. TestManagerPanicHandlerRecovers 验证 panic 处理不会中断分发。
 func TestManagerPanicHandlerRecovers(t *testing.T) {
 	manager := NewManager()

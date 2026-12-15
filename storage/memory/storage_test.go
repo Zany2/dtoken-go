@@ -276,6 +276,35 @@ func TestStorageSetIfAbsentIsAtomic(t *testing.T) {
 	}
 }
 
+// TestKeysSearchPatterns compares common search patterns and complex globs against the general matcher. TestKeysSearchPatterns 对照通用匹配器核对常见搜索模式与复杂通配符。
+func TestKeysSearchPatterns(t *testing.T) {
+	ctx := context.Background()
+	store := NewStorage()
+	keys := []string{"user:", "user:a", "user:aa", "user:a/b", "user:用户", "user:*", "user:?", "user:[", `user:\`, "other:user:a"}
+	for _, key := range keys {
+		if err := store.Set(ctx, key, "value", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, pattern := range []string{
+		"*", "user:*", "user:**", "user:*a*", "user:*用户*", "*a*", "user:*user:*", "user:a*a*",
+		"user:a", "user:*a", "user:*a*b*", "user:?*", "user:[ab]*", `user:\**`, `user:*\?*`, `user:\[*`, `user:\\*`,
+	} {
+		want := make([]string, 0)
+		for _, key := range keys {
+			if matchPattern(key, pattern) {
+				want = append(want, key)
+			}
+		}
+		got, err := store.Keys(ctx, pattern)
+		sort.Strings(got)
+		sort.Strings(want)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("Keys(%q) = %v, %v, want %v", pattern, got, err, want)
+		}
+	}
+}
+
 // TestMatchPatternBoundaries verifies wildcard, escape, and empty-pattern behavior. TestMatchPatternBoundaries 验证通配符、转义和空模式边界。
 func TestMatchPatternBoundaries(t *testing.T) {
 	tests := []struct {

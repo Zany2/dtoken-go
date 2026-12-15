@@ -85,7 +85,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(token)
+	fmt.Println(token.TokenType, token.ExpiresIn)
 }
 ```
 

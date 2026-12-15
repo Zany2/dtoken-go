@@ -212,7 +212,7 @@ func TestManagerKnownInactiveStateTTL(t *testing.T) {
 	if ttl := mgr.tokenStateExpiration(ctx, "missing", nil); ttl != 10*time.Minute || storage.gets[mgr.getTokenKey("missing")] != 0 {
 		t.Fatalf("known inactive TTL = %v, reads=%d", ttl, storage.gets[mgr.getTokenKey("missing")])
 	}
-	if err := mgr.applyLogoutModeToToken(ctx, "missing", nil, config.LogoutModeKickout); err != nil {
+	if _, err := mgr.applyLogoutModeToToken(ctx, "missing", nil, config.LogoutModeKickout); err != nil {
 		t.Fatal(err)
 	}
 	if storage.gets[mgr.getTokenKey("missing")] != 0 {

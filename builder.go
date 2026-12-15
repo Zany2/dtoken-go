@@ -3,11 +3,11 @@ package dtoken
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Zany2/dtoken-go/config"
 	adapter "github.com/Zany2/dtoken-go/contract"
-	derror "github.com/Zany2/dtoken-go/errors"
 	"github.com/Zany2/dtoken-go/internal/builder"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
 	"github.com/Zany2/dtoken-go/logging/dlog"
@@ -621,7 +621,7 @@ func (b *Builder) buildManager() (*manager.Manager, error) {
 	}
 
 	// Manager owns status reporting and stops it during shutdown. Manager 管理状态报告并在关闭时停止。
-	if mgr.GetConfig().IsLog && renewPoolConfig.PrintStatusInterval > 0 {
+	if renewPoolConfig.PrintStatusInterval > 0 && manager.RuntimeConfig(mgr).IsLog {
 		mgr.StartRenewPoolStatusLogger(renewPoolConfig.PrintStatusInterval)
 	}
 	return mgr, nil
@@ -629,12 +629,11 @@ func (b *Builder) buildManager() (*manager.Manager, error) {
 
 // Build creates and registers an Auth, rejecting duplicate auth types; use BuildInstance for isolated ownership. Build 创建并注册 Auth，拒绝同名体系；独立实例使用 BuildInstance。
 func (b *Builder) Build() (*Auth, error) {
-	// Reject existing names before allocating owned resources. 在分配自有资源前拒绝已注册名称。
-	authType := getAutoType(b.GetConfig().AuthType)
-	if _, err := GetManager(authType); err == nil {
-		return nil, fmt.Errorf("%w: %s", derror.ErrManagerAlreadyRegistered, authType)
-	} else if err != derror.ErrManagerNotFound {
-		return nil, err
+	// The builder already supplies the default. Leave explicit blanks to config validation. 构建器已提供默认名称，显式空名称交由配置校验处理。
+	if name := strings.TrimSpace(b.GetConfig().AuthType); name != "" {
+		if err := checkManagerRegistration(getAutoType(name)); err != nil {
+			return nil, err
+		}
 	}
 
 	auth, err := b.BuildInstance()

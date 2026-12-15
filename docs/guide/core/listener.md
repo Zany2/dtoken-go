@@ -188,7 +188,9 @@ Sorting and merging happen when registrations change. Dispatch reuses immutable 
 
 ### Skipping Events Without Observers
 
-Disabled events are skipped. An enabled event skips payload copying and asynchronous submission only when it has no concrete or wildcard listeners, no filters, statistics are disabled, and no logging is needed. Filter-only, statistics-only, and logging-only events still run. The built-in `contract.NopLogger` is recognized as a no-op; custom loggers are always treated as observers.
+Disabled events are skipped. Dispatch and asynchronous submission are also skipped when there are no concrete or wildcard listeners, filters, statistics, or logging requirements. The built-in `contract.NopLogger` is recognized as a no-op; custom loggers are always treated as observers.
+
+When only statistics or logging are enabled, `Trigger` and `TriggerSync` skip copying `Extra`. Callbacks still receive isolated payloads, and asynchronous dispatch still captures a snapshot before submission. A panic in event diagnostics does not prevent later listeners or synchronous fallback from running.
 
 Use `eventMgr.NeedsDispatch(event)` before constructing expensive payloads to check all these conditions. `HasListeners` continues to check direct registrations for the specified event only. The engine uses the new check before constructing EventData, copying Extra, and submitting event work. Payloads prepared by callers before invocation still incur their own construction cost.
 
@@ -226,6 +228,7 @@ The existing constructor name includes `Renew`, but its implementation accepts g
 - `TriggerAsync` submits its dispatch to the event pool, and its asynchronous listeners also use that pool.
 - `TriggerSync` executes direct listeners inline without submitting or waiting for pool tasks, avoiding nested waits on its own worker.
 - A rejected submission runs inline, preserving delivery without spawning extra goroutines. Callback time adds to caller latency; multiple callers may still execute fallbacks concurrently.
+- If `Submit` panics in the engine pool or a separate event pool, the caller delivers the event inline unless a worker has already claimed it. A late callback cannot repeat delivery or decrement the pending count twice.
 - `SetAsyncPool(nil)` switches subsequent submissions to synchronous execution; already accepted tasks stay with their original pool and remain tracked by `Wait`.
 
 The injected pool must provide concurrency-safe, nonblocking submission: accept a task for asynchronous execution exactly once, or return an error without executing it. Do not use blocking submission, silently discard accepted tasks, or run tasks inline. Nested dispatch can submit more work from a pool worker, so waiting for capacity can deadlock. The bundled ants pool requires `NonBlocking: true`; setting it to false returns a configuration error during construction.
@@ -240,7 +243,7 @@ eventMgr.AddFilter(func(data *listener.EventData) bool {
 })
 ```
 
-If the filter returns `false`, the event will not be dispatched any further.
+If a filter returns `false`, dispatch stops. Filters can enrich `Extra` but cannot change the event type. Subsequent filters, listeners, statistics, and panic handlers use the original event type.
 
 Panics from filters are recovered, passed to the panic handler, and reject the current event.
 
@@ -297,6 +300,10 @@ Obtain the event manager from the facade or Manager instance and register applic
 The public `Auth.Emit` and `Manager.Emit` entry points ignore new events once the authentication engine starts closing, regardless of `AsyncEvent`. Already accepted asynchronous events and internal renewal completion events still drain before resource release. This does not close a separately held `event.Manager`; callers that use its `Trigger` methods directly must stop their own event producers before shutdown.
 
 Before calling `Manager.CloseManager`, stop and drain application requests, then call it from outside tasks and listeners. It rejects new asynchronous tasks, stops background status logging, drains accepted tasks and asynchronous listeners, and finally releases its owned Pool, Storage, and Logger. Caller-owned components remain open. Accepted renewal tasks dispatch their renewal event within the same task, avoiding both nested pool submission and event loss from rejected submissions during shutdown. Each listener's own `Async` setting still applies.
+
+When shutdown begins, the manager signals its pool status worker to stop. It waits for any sample already in progress before releasing components. A panic in `Stats` or `Infof` affects only that sample. After tasks and listeners finish, `GetPool()` returns `nil` before the manager calls `Stop()` on an owned pool.
+
+The manager attempts each owned cleanup step once. If a component panics during shutdown, the manager continues with the remaining steps and tries to log the failure while the logger is available. It never calls the logger again after attempting `Logger.Close()`. A component that blocks indefinitely can still delay shutdown.
 
 Manager recovers and logs task panics, including the synchronous fallback used when no pool is available or submission fails. Recovery isolates the failure; it does not retry the task or roll back completed storage operations.
 

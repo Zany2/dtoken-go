@@ -108,6 +108,61 @@ func TestManagerAccessMutationsSkipUnchangedSession(t *testing.T) {
 	}
 }
 
+// TestTokenAccessMutationReads checks the credential and session reads for each change. TestTokenAccessMutationReads 检查各类变更的凭据与会话读取次数。
+func TestTokenAccessMutationReads(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, nil)
+	const id = "access-cost"
+	token, err := m.LoginWithOptions(ctx, LoginOptions{
+		LoginID: id, Device: "web", DeviceID: "browser", Extra: map[string]any{"tenant": "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := m.getTokenRecord(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, detail, extra := m.getTokenKey(token), m.getTokenDetailKey(record.AccessID), m.getTokenExtraKey(record.AccessID)
+	storage := &retirementCostStorage{Storage: m.storage, sessionKey: m.getSessionKey(id)}
+	m.storage = storage
+	events := registerTerminalLifecycleEvents(m)
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, string, []string) error
+	}{
+		{"add permissions", m.AddPermissionsByToken},
+		{"remove permissions", m.RemovePermissionsByToken},
+		{"add roles", m.AddRolesByToken},
+		{"remove roles", m.RemoveRolesByToken},
+	} {
+		for i, values := range [][]string{{"value"}, {"value"}, {""}} {
+			storage.gets, storage.sessionWrites = make(map[string]int), 0
+			before := len(events())
+			if err := tc.call(ctx, token, values); err != nil {
+				t.Fatalf("%s step %d: %v", tc.name, i, err)
+			}
+			wantWrites := 0
+			if i == 0 {
+				wantWrites = 1
+			}
+			gets := storage.gets
+			if gets[primary] != 2+wantWrites || gets[detail] != 1 || gets[extra] != 0 || gets[storage.sessionKey] != 1 {
+				t.Fatalf("%s step %d: primary/detail/extra/session reads = %d/%d/%d/%d", tc.name, i, gets[primary], gets[detail], gets[extra], gets[storage.sessionKey])
+			}
+			if storage.sessionWrites != wantWrites || len(events())-before != wantWrites {
+				t.Fatalf("%s step %d: writes=%d, events=%d", tc.name, i, storage.sessionWrites, len(events())-before)
+			}
+			if wantWrites != 0 {
+				got := events()[before]
+				if got.LoginID != id || got.Device != "web" || got.DeviceID != "browser" || got.Token != token {
+					t.Fatalf("%s: unexpected event subject: %+v", tc.name, got)
+				}
+			}
+		}
+	}
+}
+
 // TestManagerAccessMutationEventsReportActualChanges verifies mixed updates report only effective changes. TestManagerAccessMutationEventsReportActualChanges 验证混合更新事件仅上报实际变更。
 func TestManagerAccessMutationEventsReportActualChanges(t *testing.T) {
 	ctx := context.Background()
@@ -133,16 +188,16 @@ func TestManagerAccessMutationEventsReportActualChanges(t *testing.T) {
 		}
 	}, listener.ListenerConfig{Async: false})
 
-	if err = mgr.AddPermissions(ctx, "access-event", []string{"profile:read", "profile:write"}); err != nil {
+	if err = mgr.AddPermissions(ctx, "access-event", []string{"", "profile:read", "profile:write", "profile:write"}); err != nil {
 		t.Fatalf("AddPermissions() error = %v", err)
 	}
-	if err = mgr.RemovePermissionsByToken(ctx, token, []string{"profile:missing", "profile:read"}); err != nil {
+	if err = mgr.RemovePermissionsByToken(ctx, token, []string{"profile:missing", "profile:read", "", "profile:read"}); err != nil {
 		t.Fatalf("RemovePermissionsByToken() error = %v", err)
 	}
-	if err = mgr.AddRolesByToken(ctx, token, []string{"member", "admin"}); err != nil {
+	if err = mgr.AddRolesByToken(ctx, token, []string{"member", "admin", "admin", ""}); err != nil {
 		t.Fatalf("AddRolesByToken() error = %v", err)
 	}
-	if err = mgr.RemoveRoles(ctx, "access-event", []string{"missing", "member"}); err != nil {
+	if err = mgr.RemoveRoles(ctx, "access-event", []string{"missing", "", "member", "member"}); err != nil {
 		t.Fatalf("RemoveRoles() error = %v", err)
 	}
 

@@ -211,14 +211,14 @@ func TestManagerRevokedCredentialsRejectStaleSessionSnapshots(t *testing.T) {
 	if alive, err := mgr.hasActiveTerminal(ctx, sess.TerminalInfos, sess); err != nil || alive {
 		t.Fatalf("revoked login occupies a slot: %v, %v", alive, err)
 	}
-	if shared, err := mgr.getTokenAndShare(ctx, sess, "web", ""); err != nil || shared != "" {
-		t.Fatalf("revoked shared token = %q, %v", shared, err)
+	if shared, err := mgr.getTokenAndShare(ctx, sess, "web", "", nil); err != nil || shared.Token != "" {
+		t.Fatalf("revoked shared token = %q, %v", shared.Token, err)
 	}
 	expected := &refreshTokenRecord{
 		RefreshTokenInfo: RefreshTokenInfo{LoginID: pair.LoginID, AccessToken: pair.AccessToken},
 		AccessID:         record.AccessID,
 	}
-	if issued, err := mgr.issueRefreshToken(ctx, expected, time.Hour, nil); !errors.Is(err, derror.ErrInvalidToken) || issued != nil {
+	if issued, err := mgr.issueRefreshToken(ctx, expected, time.Hour); !errors.Is(err, derror.ErrInvalidToken) || issued != nil {
 		t.Fatalf("refresh issuance for revoked access = %+v, %v", issued, err)
 	}
 	assertTerminalLifecycleUnchanged(t, mgr, ctx, before)

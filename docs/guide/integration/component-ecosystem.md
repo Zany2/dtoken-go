@@ -86,7 +86,9 @@ Factories are useful when component creation depends on config values such as `A
 
 - Single-process tests, examples, and local development: use Memory Storage.
 - Multi-instance deployment, cross-service login-state sharing, and production: use Redis Storage.
-- If `SearchTokenValue` or `SearchSessionId` is needed, storage should implement `ScannerStorage`.
+- `SearchTokenValue` and `SearchSessionId` require `ScannerStorage`. The engine filters keys by the current namespace, key type, and literal keyword, then sorts and deduplicates results before pagination.
+- Login checks the candidate token with `TTL` before retiring existing terminals. Only `TTLNotFound` indicates absence. Zero and `TTLNoExpire` both indicate an occupied key. A lookup error stops the login.
+- Access and refresh token creation prefer `AtomicStorage.SetIfAbsent`. With basic storage, the engine checks `TTL` and calls `Set` only if the key is missing. These two steps are not atomic across instances.
 - Nonce consumption explicitly requires `AtomicStorage`. Other operations use atomic extensions where available and retain ordinary storage fallbacks unless their public contract requires otherwise.
 
 For Redis integration, see [Redis Storage](../integration/redis-storage.md).

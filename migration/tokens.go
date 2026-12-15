@@ -91,5 +91,8 @@ func upgradeTokenPlan(ctx context.Context, plan *Plan, authType string, codec ad
 			plan.summary.Expiring++
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return plan, nil
 }

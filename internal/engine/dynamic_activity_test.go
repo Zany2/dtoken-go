@@ -197,7 +197,7 @@ func TestDynamicActivityRefreshPreservesOverride(t *testing.T) {
 
 // TestDynamicActivityMissingOrMalformedFailsAllChecks prevents partial policy records from granting access. TestDynamicActivityMissingOrMalformedFailsAllChecks 防止缺失或损坏策略记录放行。
 func TestDynamicActivityMissingOrMalformedFailsAllChecks(t *testing.T) {
-	for _, value := range []any{nil, "bad", "100,-2", "100,0", "-1,-1", "100,30,extra"} {
+	for _, value := range []any{nil, "bad", "100,-2", "100,0", "-1,-1", "100,30,extra", -0.5, 123.5} {
 		ctx := context.Background()
 		m := newTestManager(t, func(cfg *config.Config) { cfg.DynamicActiveTimeout = true })
 		token, err := m.LoginWithOptions(ctx, LoginOptions{LoginID: "bad-policy", ActiveTimeout: -1})
@@ -281,5 +281,24 @@ func TestDynamicActivitySurvivesSkippedRenewal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestActivityStorageFormats covers both raw timestamps and per-login policy values. TestActivityStorageFormats 覆盖原始时间戳和单次登录策略值。
+func TestActivityStorageFormats(t *testing.T) {
+	for _, v := range []any{int64(123), uint32(123), float32(123), float64(123), " 123 ", []byte("123")} {
+		if at, override, err := decodeActiveValue(v); err != nil || at != 123 || override != 0 {
+			t.Fatalf("decode(%v) = %d, %d, %v", v, at, override, err)
+		}
+	}
+	for _, v := range []any{"123,-1", []byte("123,-1")} {
+		if at, override, err := decodeActiveValue(v); err != nil || at != 123 || override != -1 {
+			t.Fatalf("decode(%v) = %d, %d, %v", v, at, override, err)
+		}
+	}
+	for _, v := range []any{true, false, float32(123.5), -0.5, 123.5, uint64(1) << 63} {
+		if at, override, err := decodeActiveValue(v); !errors.Is(err, derror.ErrInvalidToken) || at != 0 || override != 0 {
+			t.Fatalf("decode(%T %v) = %d, %d, %v", v, v, at, override, err)
+		}
 	}
 }

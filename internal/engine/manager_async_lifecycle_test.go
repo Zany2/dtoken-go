@@ -142,3 +142,27 @@ func (s *managerAsyncCloseTestStorage) closes() int {
 	defer s.mu.Unlock()
 	return s.closeCount
 }
+
+// TestPoolLookupDuringClose exercises concurrent pool snapshots and release. TestPoolLookupDuringClose 覆盖关闭时并发读取和释放协程池。
+func TestPoolLookupDuringClose(t *testing.T) {
+	pool := &managerLifecycleTestPool{}
+	m := newTestManagerWithRuntime(t, pool, &managerLifecycleTestLogger{})
+	start := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-start
+		for range 256 {
+			if got := m.GetPool(); got != nil && got != pool {
+				t.Errorf("unexpected pool %T", got)
+				return
+			}
+		}
+	}()
+	close(start)
+	m.CloseManager()
+	<-done
+	if m.GetPool() != nil || pool.stopCount() != 1 {
+		t.Fatal("pool still attached or not stopped exactly once")
+	}
+}

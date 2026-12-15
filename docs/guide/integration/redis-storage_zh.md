@@ -134,6 +134,7 @@ auth, err := dt.NewBuilder().
     Storage(storage).
     TokenName("dtoken").
     Timeout(2 * 60 * 60).
+    RenewMaxRefresh(3600).
     ActiveTimeout(30 * 60).
     AutoRenew(true).
     Build()
@@ -148,7 +149,7 @@ defer auth.Close()
 
 ## Redis Key 结构
 
-核心存储 key 使用统一格式，命名空间各部分会独立转义，详见[命名空间规则](../reference/configuration_zh.md)：
+核心存储 key 使用统一格式，命名空间各部分会独立转义，详见[命名空间规则](../reference/configuration_zh.md#命名空间规则)：
 
 ```text
 编码后的 KeyPrefix + 编码后的 AuthType + v2: + 业务前缀 + 业务标识
@@ -169,12 +170,27 @@ dtoken:auth:v2:token-detail:{accessID}               -> 固定字段详情
 dtoken:auth:v2:token-extra:{accessID}                -> Extra
 dtoken:auth:v2:session:{loginID}                     -> Session 信息
 dtoken:auth:v2:renew:{token}                         -> 续期间隔标记
-dtoken:auth:v2:active:{token}                        -> 活跃超时标记
+dtoken:auth:v2:active:{token}                        -> 上次活跃时间与单次登录策略
+dtoken:auth:v2:refresh:{refreshToken}                -> 刷新凭据
+dtoken:auth:v2:refresh:token:{token}                 -> 访问 Token 到刷新凭据的关联
 dtoken:auth:v2:disable:{loginID}                     -> 账号封禁信息
 dtoken:auth:v2:disable:service:{loginID}:{service}   -> 服务封禁信息
 dtoken:auth:v2:disable:device:{loginID}:{device}     -> 设备类型封禁信息
+dtoken:auth:v2:disable:device:id:{loginID}:{device}:{deviceID} -> 具体设备封禁信息
 dtoken:auth:v2:oauth2:client:{clientID}              -> OAuth2 客户端
 ```
+
+这些键按需创建。`token-detail` 和 `token-extra` 使用登录批次 `accessID`，只有 `Extra` 非 nil 时才会创建扩展记录。封禁键中的账号、服务和设备字段会转义反斜杠与冒号。存储格式属于内部实现，升级前请查看[离线迁移](../../design/namespace-copy_zh.md)。
+
+| 键 | 有效期与清理 |
+| --- | --- |
+| `token`、`token-detail`、`token-extra` | 正常签发和续期使用同一访问凭据时长。踢下线或顶替后主键可保留失效标记，键存在不能证明已登录 |
+| `active` | 全局启用不活跃检测或开启动态策略时创建。TTL 跟随访问凭据，空闲窗口由记录中的时间和有效策略判断 |
+| `renew` | 仅在 `RenewInterval > 0` 时用于节流。当间隔不短于本次有限有效期时，改用有效期的一半 |
+| `session` | 同一账号的终端共享，登录和续期保留更长或永久的 TTL。单个 Token 到期不立即移除终端索引 |
+| `refresh`、`refresh:token` | 凭据和反向索引使用刷新有效期。访问凭据自然到期后仍可尝试轮换，访问凭据续期不会延长刷新有效期 |
+
+这些规则描述正常完成的操作。多键写入按顺序执行，不保证事务原子性。详见[自动续期](../../design/auto-renew_zh.md)、[终端整理](../core/session-terminal_zh.md)和[刷新流程](../security/refresh-token_zh.md)。
 
 ### 多认证体系
 
@@ -204,7 +220,7 @@ dt-gcf-<32 位十六进制字符串>:
 dt-gcf-<当前实例的 32 位十六进制字符串>:*
 ```
 
-不会执行全库清空。
+上述清理范围仅适用于 Gin 流程测试。**`storage/redis` 的存储契约测试会调用 `Clear`，通过 `FLUSHDB` 清空所选数据库。** 只能在允许整库清空的专用测试库运行。参见[分层验收](validation_zh.md)。
 
 ## 当前存储能力
 
@@ -218,6 +234,8 @@ dt-gcf-<当前实例的 32 位十六进制字符串>:*
 - `Exists`
 - `Keys`
 - `Expire`
+- `Update`
+- `Persist`
 - `TTL`
 - `Clear`
 - `Ping`
@@ -244,13 +262,18 @@ func NewStorageFromClient(client *goredis.Client) *Storage
 2. Redis Cluster / Sentinel 目前没有现成的同名适配入口
 3. 如果你要接其他客户端形态，需要自己补一层 `adapter.Storage`
 
-### 不存在 Key 不算错误
+### 缺失键和有效期
 
-当前实现里：
+| 操作 | 行为 |
+| --- | --- |
+| `Get`、`GetAndDelete` | 缺失时返回 `nil, nil` |
+| `TTL` | 返回 `time.Duration`。键不存在时为 `contract.TTLNotFound`，永久键为 `contract.TTLNoExpire` |
+| `Set`、`SetIfAbsent` | 写入时非正有效期表示永久保存 |
+| `Expire` | 非正有效期立即删除。键不存在时返回 `ErrKeyNotFound` |
+| `Update` | 使用 `SET XX KEEPTTL` 替换已有值并保留过期时间。键不存在时返回 `ErrKeyNotFound` |
+| `Persist` | 移除已有键的过期时间。永久键也返回成功，缺失键返回 `ErrKeyNotFound` |
 
-- `Get()` 取不到 key 时返回 `nil, nil`
-- `GetAndDelete()` 取不到 key 时也返回 `nil, nil`
-- `Expire()` 如果 key 不存在，则返回 `ErrKeyNotFound`
+单键原子操作不会把 Token、详情和 Session 的多次写入合并成一个事务。跨实例并发场景需用实际部署的存储单独验证。
 
 ## 简单排查
 

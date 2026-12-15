@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,11 +106,23 @@ func (m *Manager) saveSessionWithMinTTL(
 	return m.saveToStorage(ctx, key, value, finalExpiration)
 }
 
-// renewSessionTTL extends an existing Session without loading or serializing its value. renewSessionTTL 延长已有 Session 的有效期，不加载或序列化其值。
-func (m *Manager) renewSessionTTL(ctx context.Context, key string, expiration time.Duration) error {
+// existingStoredTTL accepts only permanent or positive lifetimes so a zero TTL cannot become permanent on write. existingStoredTTL 仅接受永久或正有效期，避免零 TTL 在写回时变成永久。
+func (m *Manager) existingStoredTTL(ctx context.Context, key string) (time.Duration, error) {
 	ttl, err := m.storage.TTL(ctx, key)
 	if err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return 0, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+	}
+	if ttl != adapter.TTLNoExpire && ttl <= 0 {
+		return 0, derror.ErrKeyNotFound
+	}
+	return ttl, nil
+}
+
+// renewSessionTTL extends an existing Session without loading or serializing its value. renewSessionTTL 延长已有 Session 的有效期，不加载或序列化其值。
+func (m *Manager) renewSessionTTL(ctx context.Context, key string, expiration time.Duration) error {
+	ttl, err := m.existingStoredTTL(ctx, key)
+	if err != nil {
+		return err
 	}
 	return m.extendStoredTTL(ctx, key, ttl, expiration)
 }
@@ -123,10 +135,7 @@ func (m *Manager) extendStoredTTL(ctx context.Context, key string, currentTTL, e
 	if currentTTL == adapter.TTLNoExpire || expiration > 0 && currentTTL >= expiration {
 		return nil
 	}
-	if expiration <= 0 {
-		return m.persistStoredKey(ctx, key)
-	}
-	return m.expireIfLimited(ctx, key, expiration)
+	return m.setStoredLifetime(ctx, key, expiration)
 }
 
 // setStoredLifetime applies a finite TTL or removes expiration without replacing the value. setStoredLifetime 设置有限 TTL 或移除过期时间，不替换原值。
@@ -211,14 +220,12 @@ func (m *Manager) updateStoredValue(ctx context.Context, key string, value any) 
 		}
 		return nil
 	}
-	ttl, err := m.storage.TTL(ctx, key)
+	ttl, err := m.existingStoredTTL(ctx, key)
 	if err != nil {
-		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return err
 	}
 	if ttl == adapter.TTLNoExpire {
 		ttl = 0
-	} else if ttl <= 0 {
-		return derror.ErrKeyNotFound
 	}
 	if err = m.storage.Set(ctx, key, value, ttl); err != nil {
 		return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
@@ -226,7 +233,7 @@ func (m *Manager) updateStoredValue(ctx context.Context, key string, value any) 
 	return nil
 }
 
-// saveToStorageIfAbsent serializes and saves data only when key is absent. saveToStorageIfAbsent 仅当键不存在时序列化并保存数据。
+// saveToStorageIfAbsent encodes the value and inserts it only if the key is absent. saveToStorageIfAbsent 编码数据后仅在键缺失时写入。
 func (m *Manager) saveToStorageIfAbsent(
 	ctx context.Context,
 	key string,
@@ -239,25 +246,34 @@ func (m *Manager) saveToStorageIfAbsent(
 		return false, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
 
-	if atomicStorage, ok := m.storage.(adapter.AtomicStorage); ok {
-		ok, err := atomicStorage.SetIfAbsent(ctx, key, bytesData, expiration)
-		if err != nil {
-			return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
-		}
-		return ok, nil
-	}
-	if m.storage.Exists(ctx, key) {
-		return false, nil
-	}
-	if err = m.storage.Set(ctx, key, bytesData, expiration); err != nil {
+	saved, err := m.setStoredValueIfAbsent(ctx, key, bytesData, expiration)
+	if err != nil {
 		return false, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
-
-	return true, nil
+	return saved, nil
 }
 
-// searchKeys searches storage keys by pattern with pagination. searchKeys 根据模式搜索存储键并分页。
-func (m *Manager) searchKeys(ctx context.Context, pattern string, start, size int) ([]string, error) {
+// storedKeyAbsent distinguishes a missing key from a failed lookup without loading its value. storedKeyAbsent 不读取键值即可区分键缺失和查询失败。
+func (m *Manager) storedKeyAbsent(ctx context.Context, key string) (bool, error) {
+	ttl, err := m.storage.TTL(ctx, key)
+	return err == nil && ttl == adapter.TTLNotFound, err
+}
+
+// setStoredValueIfAbsent inserts an encoded value atomically when supported and otherwise uses a non-atomic check and write. setStoredValueIfAbsent 优先原子写入已编码的值，普通存储回退为非原子的检查和写入。
+func (m *Manager) setStoredValueIfAbsent(ctx context.Context, key string, value any, expiration time.Duration) (bool, error) {
+	if storage, ok := m.storage.(adapter.AtomicStorage); ok {
+		return storage.SetIfAbsent(ctx, key, value, expiration)
+	}
+	absent, err := m.storedKeyAbsent(ctx, key)
+	if err != nil || !absent {
+		return false, err
+	}
+	err = m.storage.Set(ctx, key, value, expiration)
+	return err == nil, err
+}
+
+// searchValues returns a sorted page of distinct values matching a literal prefix and keyword. searchValues 按字面前缀和关键词筛选业务值，去重排序后分页。
+func (m *Manager) searchValues(ctx context.Context, prefix, keyword string, start, size int) ([]string, error) {
 	// Reject negative sizes other than the documented all-results sentinel. 拒绝除全量查询哨兵值以外的负数分页大小。
 	if size < -1 {
 		return nil, derror.ErrInvalidParam
@@ -269,56 +285,63 @@ func (m *Manager) searchKeys(ctx context.Context, pattern string, start, size in
 		return nil, fmt.Errorf("%w: storage scanner capability is required", derror.ErrStorageUnavailable)
 	}
 
-	// Load matched keys 加载匹配键。
+	// A zero-size page needs no scan after the capability check. 确认扫描能力后，空页无需读取存储。
+	if size == 0 {
+		return []string{}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", derror.ErrStorageUnavailable, err)
+	}
+
+	// Escape both literals before passing them to a glob scanner. 传给模式扫描器前转义前缀和关键词。
+	pattern := escapeSearchKeyword(prefix)
+	if keyword == "" {
+		pattern += "*"
+	} else {
+		pattern += "*" + escapeSearchKeyword(keyword) + "*"
+	}
 	keys, err := scanner.Keys(ctx, pattern)
+	if err == nil {
+		// A custom scanner may return a partial batch after cancellation. 自定义扫描器可能在取消后返回部分结果。
+		err = ctx.Err()
+	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", derror.ErrStorageUnavailable, err)
 	}
 
-	// Stabilize pagination across unordered storage scanners. 对无序存储扫描结果排序以稳定分页。
-	sort.Strings(keys)
-
-	// Normalize pagination start 规范化分页起点。
-	total := len(keys)
-	if start < 0 {
-		start = 0
-	}
-
-	// Return empty when start exceeds total 起点超过总数时返回空列表。
-	if start >= total {
+	start = max(0, start)
+	if start >= len(keys) {
 		return []string{}, nil
 	}
 
-	// Calculate the page end, returning all remaining items when size is -1. 计算分页终点，size 为 -1 时返回全部剩余数据。
-	end := total
-	if size >= 0 {
-		if size >= total-start {
-			end = total
-		} else {
-			end = start + size
+	// Keep the scanner's slice intact and exclude unrelated keys before counting page positions. 保留扫描器原切片，在计算分页位置之前排除不匹配的键。
+	values := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if value, ok := strings.CutPrefix(key, prefix); ok && value != "" && strings.Contains(value, keyword) {
+			values = append(values, value)
 		}
 	}
-
-	// Return key page 返回键分页。
-	return keys[start:end], nil
-}
-
-// searchValues searches keys and strips storage prefix. searchValues 搜索存储键并裁剪为业务值。
-func (m *Manager) searchValues(ctx context.Context, pattern, prefix string, start, size int) ([]string, error) {
-	// Search storage keys 搜索存储键。
-	keys, err := m.searchKeys(ctx, pattern, start, size)
-	if err != nil {
-		return nil, err
+	slices.Sort(values)
+	values = slices.Compact(values)
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", derror.ErrStorageUnavailable, err)
+	}
+	if start >= len(values) {
+		return []string{}, nil
 	}
 
-	// Strip prefix from keys 从键中裁剪前缀。
-	values := make([]string, len(keys))
-	for i, key := range keys {
-		values[i] = strings.TrimPrefix(key, prefix)
+	// Bound the page without adding untrusted integers or retaining the entire scan for a small page. 避免分页参数相加溢出或小页长期持有完整扫描结果。
+	page := values[start:]
+	if size >= 0 && size < len(page) {
+		page = page[:size]
 	}
-
-	// Return business values 返回业务值。
-	return values, nil
+	if len(page) < cap(values) {
+		return slices.Clone(page), nil
+	}
+	return page, nil
 }
 
 // expireIfLimited renews a key only when duration is limited expireIfLimited 仅在有限过期时间下续期存储键

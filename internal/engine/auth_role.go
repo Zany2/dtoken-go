@@ -85,251 +85,65 @@ func (m *Manager) GetRolesByToken(ctx context.Context, tokenValue string) ([]str
 	if m.IsClosed() {
 		return nil, derror.ErrManagerNotFound
 	}
-
-	// Validate token and load context 校验 Token 并加载上下文
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return nil, err
 	}
-
-	// Resolve roles by token 根据 Token 解析角色
-	return m.loadRoles(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	})
+	return m.loadRoles(ctx, nil, subject)
 }
 
 // HasRole checks if a user has a specific role HasRole 检查用户是否拥有指定角色。
 func (m *Manager) HasRole(ctx context.Context, loginID string, role string) bool {
-	if m.IsClosed() {
+	if m.IsClosed() || loginID == "" || role == "" {
 		return false
 	}
-
-	// Validate required parameters 校验必要参数
-	if loginID == "" || role == "" {
-		return false
-	}
-
-	// Load roles 加载角色
-	roles, err := m.loadRolesByLoginID(ctx, loginID)
+	subject := AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}
+	allowed, err := m.matchRole(ctx, subject, role)
 	if err != nil {
-		m.logger.Errorf("manager.HasRole: failed to load roles, loginID=%s, error=%v", loginID, err)
-		return false
+		m.logger.Errorf("manager.HasRole: failed to load roles, loginID=%s, error=%v", subject.LoginID, err)
 	}
-
-	// Calculate role result 计算角色结果
-	hasRole := m.hasRoleInList(roles, role)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyRole:   role,
-			listener.ExtraKeyResult: hasRole,
-		})
-	}
-
-	return hasRole
+	return allowed
 }
 
 // HasRoleByToken checks if a user has a specific role by token HasRoleByToken 根据 Token 检查用户是否拥有指定角色。
 func (m *Manager) HasRoleByToken(ctx context.Context, tokenValue string, role string) bool {
-	if m.IsClosed() {
+	if m.IsClosed() || role == "" {
 		return false
 	}
-
-	// Validate role 校验角色
-	if role == "" {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
-		m.logger.Errorf("manager.HasRoleByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
+		m.logger.Errorf("manager.HasRoleByToken: failed to load token info, error=%v", err)
 		return false
 	}
-
-	// Build access subject 构建访问主体
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load roles by token 根据 Token 加载角色
-	roles, err := m.loadRoles(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
+	allowed, err := m.matchRole(ctx, subject, role)
 	if err != nil {
-		m.logger.Errorf("manager.HasRoleByToken: failed to load roles, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
+		m.logger.Errorf("manager.HasRoleByToken: failed to load roles, loginID=%s, error=%v", subject.LoginID, err)
 	}
-
-	// Calculate role result 计算角色结果
-	hasRole := m.hasRoleInList(roles, role)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyRole:   role,
-			listener.ExtraKeyResult: hasRole,
-		})
-	}
-
-	return hasRole
+	return allowed
 }
 
 // HasRolesAnd checks if a user has all specified roles HasRolesAnd 检查用户是否拥有全部指定角色。
 func (m *Manager) HasRolesAnd(ctx context.Context, loginID string, roles []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate login ID 校验登录 ID
-	if loginID == "" {
-		return false
-	}
-
-	// Load roles 加载角色
-	roleList, err := m.loadRolesByLoginID(ctx, loginID)
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesAnd: failed to load roles, loginID=%s, error=%v", loginID, err)
-		return false
-	}
-
-	// Calculate AND result 计算 AND 结果
-	hasAll := m.hasAllRoles(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyRoles:  roles,
-			listener.ExtraKeyLogic:  listener.LogicAnd,
-			listener.ExtraKeyResult: hasAll,
-		})
-	}
-
-	return hasAll
+	err := m.CheckRoleAnd(ctx, loginID, roles)
+	return m.accessListAllowed("HasRolesAnd", err, derror.ErrRoleDenied)
 }
 
 // HasRolesAndByToken checks if a token user has all specified roles HasRolesAndByToken 根据 Token 检查全部角色。
 func (m *Manager) HasRolesAndByToken(ctx context.Context, tokenValue string, roles []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesAndByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
-		return false
-	}
-
-	// Build access subject 构建访问主体
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load roles by token 根据 Token 加载角色
-	roleList, err := m.loadRoles(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesAndByToken: failed to load roles, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
-	}
-
-	// Calculate AND result 计算 AND 结果
-	hasAll := m.hasAllRoles(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyRoles:  roles,
-			listener.ExtraKeyLogic:  listener.LogicAnd,
-			listener.ExtraKeyResult: hasAll,
-		})
-	}
-
-	return hasAll
+	err := m.CheckRoleAndByToken(ctx, tokenValue, roles)
+	return m.accessListAllowed("HasRolesAndByToken", err, derror.ErrRoleDenied)
 }
 
 // HasRolesOr checks if a user has any specified role HasRolesOr 检查用户是否拥有任一指定角色
 func (m *Manager) HasRolesOr(ctx context.Context, loginID string, roles []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate login ID 校验登录 ID
-	if loginID == "" {
-		return false
-	}
-
-	// Load roles 加载角色
-	roleList, err := m.loadRolesByLoginID(ctx, loginID)
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesOr: failed to load roles, loginID=%s, error=%v", loginID, err)
-		return false
-	}
-
-	// Calculate OR result 计算 OR 结果
-	hasAny := m.hasAnyRole(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyRoles:  roles,
-			listener.ExtraKeyLogic:  listener.LogicOr,
-			listener.ExtraKeyResult: hasAny,
-		})
-	}
-
-	return hasAny
+	err := m.CheckRoleOr(ctx, loginID, roles)
+	return m.accessListAllowed("HasRolesOr", err, derror.ErrRoleDenied)
 }
 
 // HasRolesOrByToken checks if a token user has any specified role HasRolesOrByToken 根据 Token 检查任一角色
 func (m *Manager) HasRolesOrByToken(ctx context.Context, tokenValue string, roles []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesOrByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
-		return false
-	}
-
-	// Build access subject 构建访问主体
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load roles by token 根据 Token 加载角色
-	roleList, err := m.loadRoles(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
-	if err != nil {
-		m.logger.Errorf("manager.HasRolesOrByToken: failed to load roles, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
-	}
-
-	// Calculate OR result 计算 OR 结果
-	hasAny := m.hasAnyRole(roleList, roles)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyRoles:  roles,
-			listener.ExtraKeyLogic:  listener.LogicOr,
-			listener.ExtraKeyResult: hasAny,
-		})
-	}
-
-	return hasAny
+	err := m.CheckRoleOrByToken(ctx, tokenValue, roles)
+	return m.accessListAllowed("HasRolesOrByToken", err, derror.ErrRoleDenied)
 }
 
 // CheckRole checks if a user has a specific role CheckRole 校验用户是否拥有指定角色
@@ -337,35 +151,18 @@ func (m *Manager) CheckRole(ctx context.Context, loginID string, role string) er
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate login ID 校验登录 ID
 	if loginID == "" {
 		return derror.ErrIDIsEmpty
 	}
-
-	// Validate role is not empty 校验角色不为空。
 	if role == "" {
 		return derror.ErrInvalidParam
 	}
-
-	// Load roles 加载角色
-	roles, err := m.loadRolesByLoginID(ctx, loginID)
+	subject := AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}
+	allowed, err := m.matchRole(ctx, subject, role)
 	if err != nil {
 		return err
 	}
-
-	// Calculate role result 计算角色结果
-	hasRole := m.hasRoleInList(roles, role)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyRole:   role,
-			listener.ExtraKeyResult: hasRole,
-		})
-	}
-
-	if !hasRole {
+	if !allowed {
 		return fmt.Errorf("%w: %s", derror.ErrRoleDenied, role)
 	}
 	return nil
@@ -376,44 +173,18 @@ func (m *Manager) CheckRoleByToken(ctx context.Context, tokenValue string, role 
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate role is not empty 校验角色不为空。
 	if role == "" {
 		return derror.ErrInvalidParam
 	}
-
-	// Validate token and load context 校验 Token 并加载上下文
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-
-	// Build access subject 构建访问主体
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load roles by token 根据 Token 加载角色
-	roles, err := m.loadRoles(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
+	allowed, err := m.matchRole(ctx, subject, role)
 	if err != nil {
 		return err
 	}
-
-	// Calculate role result 计算角色结果
-	hasRole := m.hasRoleInList(roles, role)
-
-	// Trigger role check event 触发角色校验事件
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
-		m.triggerEvent(listener.EventRoleCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyRole:   role,
-			listener.ExtraKeyResult: hasRole,
-		})
-	}
-
-	if !hasRole {
+	if !allowed {
 		return fmt.Errorf("%w: %s", derror.ErrRoleDenied, role)
 	}
 	return nil
@@ -438,19 +209,11 @@ func (m *Manager) CheckRoleAndByToken(ctx context.Context, tokenValue string, ro
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate once and share access matching with combined checks. 单次校验，并与组合检查共用权限匹配逻辑。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-	return m.checkRoleList(ctx, AccessSubject{
-		AuthType: m.config.AuthType,
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	}, &sess, roles, true)
+	return m.checkRoleList(ctx, subject, nil, roles, true)
 }
 
 // CheckRoleOr checks if a user has any specified role CheckRoleOr 校验用户是否拥有任一角色
@@ -472,19 +235,27 @@ func (m *Manager) CheckRoleOrByToken(ctx context.Context, tokenValue string, rol
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate once and share access matching with combined checks. 单次校验，并与组合检查共用权限匹配逻辑。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-	return m.checkRoleList(ctx, AccessSubject{
-		AuthType: m.config.AuthType,
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	}, &sess, roles, false)
+	return m.checkRoleList(ctx, subject, nil, roles, false)
+}
+
+// matchRole shares the decision and event without formatting a denial for boolean calls. matchRole 统一单项角色判断和事件，布尔查询无需构造拒绝错误。
+func (m *Manager) matchRole(ctx context.Context, subject AccessSubject, role string) (bool, error) {
+	values, err := m.loadRoles(ctx, nil, subject)
+	if err != nil {
+		return false, err
+	}
+	allowed := m.hasRoleInList(values, role)
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventRoleCheck) {
+		m.triggerEvent(listener.EventRoleCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
+			listener.ExtraKeyRole:   role,
+			listener.ExtraKeyResult: allowed,
+		})
+	}
+	return allowed, nil
 }
 
 // hasRoleInList checks whether role exists hasRoleInList 检查角色是否存在。

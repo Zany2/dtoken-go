@@ -65,6 +65,8 @@ token, err := dt.Login(ctx, dt.LoginOptions{LoginID: "10001", Timeout: 2*time.Ho
 token, err = dt.Login(ctx, dt.LoginOptions{LoginID: "10001", Timeout: 2*time.Hour, Device: "web", DeviceID: "chrome-mac"})
 ```
 
+`LoginOptions.Timeout` 为正时，首次签发将原始时长传给存储；否则使用全局有效期。Token 详情以秒保存有效期，非整秒向上取整。共享登录、自动续期及 `LoginByToken` 按该秒数重新设置有效期。例如首次传入 `1500*time.Millisecond`，后续共享时使用 2 秒。需要每次保持相同时长时，请使用整秒值。
+
 ### 基于旧 Token 续期登录
 
 ```go
@@ -73,13 +75,21 @@ ctx := context.Background()
 err := dt.LoginByToken(ctx, token)
 ```
 
-`LoginByToken()` 会在当前 token 仍然有效时，异步续期 token、session、活跃时间等相关信息。
+`LoginByToken` 校验 Token 和 Session 后提交强制续期任务，沿用 Token 详情中保存的时长，跳过自动续期阈值与间隔。协程池不可用时在调用线程执行。返回 `nil` 表示前台校验通过，实际续期结果以存储状态和 `EventRenew` 为准。
+
+`RenewTimeout(ctx, token, timeout)` 同步修改有效期。正数使用指定时长，非正数使用全局配置。它保留最近活跃时间，不缩短已有的更长或永久 Session。两个入口在账号锁内各读取一次 Token 详情用于前台校验。手动续期在写入前再次核对主记录，有限期主记录只更新 TTL，详情中的有效期秒数变化时才重新编码。永久化优先使用 `Persist`，普通存储通过读取原值后写回实现。
 
 自动续期使用存储返回的精确剩余时长比较阈值；不足一秒但尚未过期的 Token 仍可续期。共享登录会使此前排队的维护任务失效，防止旧任务覆盖较新的活跃时间。有限期 Token 若在实际续期前过期，不会发送续期成功事件。
 
+自动续期和强制续期在后台复核所需的活跃记录，包括动态模式中单独关闭超时的策略。启用超时时，按存储时间和当前登录批次待写时间中的较大值判断。记录缺失、损坏或排队期间已超时，都会跳过续期。后台复核不增加前台校验的存储请求。
+
+活跃时间或策略 TTL 写入失败时不发布 `EventRenew`。多键续期按顺序执行，后续写入失败不会回滚之前已更新的 TTL。
+
 ## 检查登录状态
 
-`IsLogin`、`CheckLogin` 和基础身份查询只校验凭据存在、状态及启用的活跃超时，不隐式查询账号或设备封禁。新格式且未启用活跃超时的正常前台校验只需一次 Token GET，不加载 Session、Extra 或通用 Codec；异步维护的读取另计。
+`IsLogin`、`CheckLogin` 和 `GetLoginID` 共用同一套校验逻辑。Manager 已关闭或 Token 为空时，直接返回，不访问存储。否则先读取一次 Token 主记录，解析身份和状态。主记录缺失、已失效或已撤销时立即返回。主记录有效时，若 `ActiveTimeout > 0 || DynamicActiveTimeout` 成立，再读取一次活跃记录。校验不加载 Token 详情、Session、Extra 或封禁记录，也不调用通用 Codec。续期、活跃刷新和超时清理产生的存储操作另计。
+
+校验失败时，`IsLogin` 返回 `false`，`CheckLogin` 返回具体错误，`GetLoginID` 返回空账号 ID 和同一类错误。读取存储失败返回 `ErrStorageUnavailable`。必需的活跃记录缺失、格式错误，或时间戳为布尔值、小数或负数时，返回 `ErrInvalidToken`。只有确认不活跃超时才返回 `ErrActiveTimeout`。
 
 需要执行访问限制时，HTTP 组合检查显式设置 `CheckDisable: true`，或在业务入口调用对应的 `CheckDisable` / `CheckDisableDevice` / `CheckDisableDeviceAndDeviceID`。角色权限检查和按 Token 访问 Session 也不代表已经执行封禁检查。自省、新登录和刷新签发继续检查限制。
 
@@ -92,6 +102,8 @@ isLogin := dt.IsLogin(ctx, token)
 // 未登录时返回错误
 err := dt.CheckLogin(ctx, token)
 ```
+
+排查失败时，先区分调用入口。直接调用 `dt.CheckLogin` 时，空 Token、主记录不存在（包括自然到期）或已注销均返回 `ErrInvalidToken`。踢出、顶替标记仍在时分别返回 `ErrTokenKickout`、`ErrTokenReplaced`。HTTP 请求上下文 `Auth().CheckLogin` 在绑定有效但没有读到 Token 时返回 `ErrNotLogin`。中间件启用 `CheckLogin` 后可通过 `LoginError` 统一映射凭据错误。详见[验收用例](../integration/validation_zh.md)。
 
 ## 获取登录信息
 
@@ -107,7 +119,9 @@ loginID, err := dt.GetLoginID(ctx, token)
 
 `GetTokenInfo` 读取已存储的元数据，成功返回不代表登录态有效；它不检查账号或设备封禁、活跃超时及 Session 有效性。普通登录态判断请使用 `IsLogin` 或 `CheckLogin`。这些方法以及 `GetLoginID` 等身份查询校验凭据及启用的活跃超时，正常路径不读取账号 Session 或封禁记录。访问凭据只解析固定字段，旧 Token 载荷须离线转换，运行时不回退 Codec 解码；存储 TTL 决定绝对过期，续期资格交由后台维护判断。
 
-依赖 Session 内容的操作及 `IntrospectToken` 仍校验账号 Session。按账号或 Token 查询权限、角色均优先使用 AccessProvider，仅未配置或返回 nil 时加载 Session。不活跃超时清理也会加载 Session。单独删除或损坏 Session 不再使普通登录校验中的 Token 失效；撤销凭据应使用注销或踢人 API。自动续期只检查 Session TTL，键缺失时停止，不解码其内容。仅活跃维护不依赖 Session 存在或内容可解码，仍复核凭据生命周期及封禁状态。
+依赖 Session 内容的操作及 `IntrospectToken` 仍校验账号 Session。自省查询在读取 `Extra` 前确认 Token 的剩余有效期。按账号或 Token 查询权限、角色时优先使用 AccessProvider，仅在未配置或返回 nil 时加载 Session。单独删除或损坏 Session 不会使普通登录校验中的 Token 失效。撤销凭据请使用注销或踢人 API。
+
+不活跃超时清理会加载 Session。自动续期检查封禁状态和 Session TTL，Session 键缺失时停止，无需解码 Session。仅刷新活跃时间时会复核凭据生命周期，无需读取 Session 或封禁记录。
 
 ```go
 ctx := context.Background()
@@ -148,6 +162,8 @@ deviceID, err := dt.GetDeviceID(ctx, token)
 createTime, err := dt.GetTokenCreateTime(ctx, token)
 ttl, err := dt.GetTokenTTL(ctx, token)
 ```
+
+`GetTokenTTL` 只查询主记录的剩余整秒数，不触发续期。`-2` 表示键不存在，`-1` 表示永不过期，`0` 可能表示剩余不足一秒。失效标记也可能保留正 TTL。判断登录态请调用 `CheckLogin`，不要仅比较 TTL。
 
 ## 登出
 
@@ -222,9 +238,11 @@ err = dt.ReplaceByDeviceAndDeviceID(ctx, "10001", "app", "ios-iphone-15")
 
 账号、设备类型和具体设备入口在账号锁内读取一次 Session，筛选目标终端。正常有效凭据的主记录每个只读取一次：归属检查、存活判断和 Extra 清理复用该记录，不读取 Extra 的内容。踢下线、顶替直接使用已匹配的终端条目，不逐项重新遍历 Session，也不复制整份终端、角色或权限列表。
 
-普通登出批量删除目标主记录及其 Extra；踢下线和顶替逐项保存状态，优先沿用当前剩余 TTL。续期键和活跃键统一批量删除；存在刷新关联时，仍读取并核对刷新凭据后撤销。最后只保存一次变化后的 Session，或删除空 Session，并在释放账号锁后发布事件。
+普通登出批量删除目标主记录、详情和 Extra。踢下线和顶替逐项保存状态，优先沿用当前剩余 TTL。主记录已过期或已写入下线状态时，批量注销仍清理陈旧的 Session 索引和经核对属于该账号的刷新关联，保留已有下线原因，不补发注销事件。续期键和活跃键统一批量删除。最后只保存一次发生变化的 Session，或删除空 Session，释放账号锁后再发布事件。
 
-上述“主记录一次读取”适用于正常的账号/设备批量清理阶段，不代表整个下线操作只访问一次存储。直接调用 `Logout`、`Kickout`、`Replace` 时，锁前只校验凭据及已启用的活跃超时，Session 留待账号锁内清理时加载。正常单 Token 路径的 Session 读取及解码由两次降为一次，不加载 Extra；主记录捕获、校验、入锁生命周期复核及清理归属检查仍分别执行，不能理解为整个操作只读一次。Session 缺失时仍可清理显式指定的凭据，损坏、其他认证体系的 Session 或存储故障则返回错误。疑似不活跃超时仍加载上下文并在锁内复核后变更状态，保留超时原因和事件；失效、外部归属或刷新关联异常等路径可能需要额外读取。
+直接调用 `Logout`、`Kickout`、`Replace` 时，正常路径读取主记录三次。锁前确定账号和登录批次，入锁后读取一次详情并核对身份，读取 Session 后再核对主记录中的 `AccessID` 和撤销状态。即使账号、设备等终端信息相同，若登录批次已变化，旧请求也会停止处理。正常路径只读取并解码一次 Session，不加载 Extra 内容。以上次数不含活跃检测、TTL 查询及刷新关联清理。
+
+Session 或对应终端缺失时仍可清理显式指定的凭据。Session 损坏、归属不符或存储故障时返回错误。疑似不活跃超时还需加载上下文并在锁内复核，可能产生额外读取。
 
 这些步骤按顺序执行，不提供跨键事务：中途存储失败返回错误，可能已有部分凭据下线；Session 索引在清理成功后才写回，以便再次按账号或设备清理。重试踢下线或顶替时，不会为此前已经写入的状态重复发布事件。
 
@@ -272,8 +290,18 @@ if err != nil {
 defer auth.Close()
 ```
 
-`IsShare(true)` 表示并发登录时可复用已有 token，但只会在相同设备维度内复用。  
-如果同时设置 `IsConcurrent(true)` 且 `IsShare(false)`，则每次登录都会生成新 token。
+同时启用 `IsConcurrent` 和 `IsShare` 时，按终端列表从新到旧查找第一个可复用的 Token。去除首尾空白后，只匹配非空的设备字段：
+
+| 本次提供的字段 | 候选终端 |
+|---|---|
+| 均未提供 | 不限定设备 |
+| 仅 `Device` | 设备类型相同 |
+| 仅 `DeviceID` | 设备 ID 相同，不限定类型 |
+| 两者都提供 | 类型和 ID 均相同 |
+
+同一次登录只查询一次相同的封禁范围；候选终端有额外设备字段时，仍会检查对应范围。结果不跨请求复用。
+
+指定非空 `Token`、非零 `Timeout` 或 `ActiveTimeout`、非 nil 的 `Extra` 或 `TerminalExtra` 时跳过共享。关闭共享或使用双 Token 登录时也会独立签发。
 
 共享登录保留原 Token 身份和超时策略。主映射与详情值未变化时，有限期使用 `Expire`，永久有效期优先使用可选 `Persist`；Extra 跟随延期，不解码其内容。不支持 Persist 的普通存储通过读取原值后写回实现永久化，两步之间不保证原子性。Session 保留更长或永久有效期，活跃时间及续期标记仍会刷新，成功复用仍发布共享登录事件。续期操作发现键缺失时返回错误，不重新创建缺失凭据。这项优化减少值重写，不保证减少命令数。
 
@@ -306,6 +334,10 @@ defer auth.Close()
 
 中途失败会尝试保存已完成的列表清理；新 Token 持久化失败仍移除本次追加的终端。失败路径可能有额外写入，不恢复已经下线的旧凭据，也不提供跨键事务保证。
 
+若旧 Session 已成功删除或被新会话覆盖，后续签发失败仍会在解锁后发布一次旧会话的 `EventDestroySession`。删除失败或仅回收未成功签发的新会话不会触发该事件。
+
+普通登录的访问凭证签发阶段失败时，不发布本次的 `EventCreateSession` 或 `EventLogin`。双 Token 登录先完成访问凭证签发并发布相应事件，再签发刷新凭证。即使后一个阶段失败，先前已发布的事件也不会撤回；需要确认整对凭证已签发时，请检查接口返回值或监听 `EventRefreshTokenCreate`。
+
 ## 自动续期
 
 ### 配置方式
@@ -326,14 +358,10 @@ defer auth.Close()
 
 ### 工作机制
 
-当前版本的自动续期并不是每次 `IsLogin()` 都无条件刷新，而是：
-
-1. 校验 token 是否有效
-2. 仅在显式访问检查声明封禁规则时，同步检查账号和设备限制
-3. 检查 `ActiveTimeout`
-4. 当 `AutoRenew=true` 且 token 还有剩余 TTL 时，根据 `RenewMaxRefresh` 与 `RenewInterval` 判断是否需要异步续期
-
-这套机制可以减少高频访问时的重复续期。
+1. 开启 `AutoRenew` 后，前台登录校验通过即提交维护任务，同一登录批次的并发请求共用待执行任务。
+2. 后台任务确认 Token 剩余 TTL 为正。若 `RenewMaxRefresh > 0`，剩余 TTL 还需小于或等于该阈值。若 `RenewInterval > 0`，仅在确认间隔标记不存在时续期。标记仍在或查询失败时跳过本次续期，不影响前台校验结果。
+3. 达到续期条件后，复核凭据归属、活跃策略、账号和设备封禁以及 Session TTL。Session 不存在时停止续期。
+4. 更新凭据和相关记录的有效期，释放账号锁后发布 `EventRenew`。未达到续期条件的有效请求仍可刷新活跃时间。
 
 ## 活跃超时
 
@@ -344,6 +372,7 @@ auth, err := dt.NewBuilder().
     Storage(memory.NewStorage()).
     Timeout(24 * 60 * 60).
     ActiveTimeout(30 * 60).
+    RenewMaxRefresh(3600).
     Build()
 if err != nil {
     panic(err)
@@ -356,9 +385,9 @@ defer auth.Close()
 开启 `ActiveTimeout` 后，系统会为 token 维护活跃时间：
 
 1. 登录成功时初始化活跃时间
-2. 鉴权校验时检查是否已超过活跃超时
-3. 未超时则异步刷新活跃时间
-4. 已超时先返回错误，异步清理任务复核后写入 `ACTIVE_TIMEOUT` 状态；池不可用时不阻塞校验
+2. 取存储时间与当前 Manager 已接收、尚待写入的同一登录代次活跃时间中的较大值。按 Unix 秒计算，空闲时长严格大于有效超时时间才算超时。
+3. 校验通过后提交维护任务。无可用池或提交失败时，活跃更新可同步执行，本次普通自动续期跳过。
+4. 超时返回 `ErrActiveTimeout`，无需等待清理完成。后台任务复核身份和活跃时间后，仍超时才尝试写入 `ACTIVE_TIMEOUT`。池拒绝清理任务时不会同步清理。
 
 `Timeout` 表示绝对过期时间，`ActiveTimeout` 表示不活跃超时，两者可以同时存在。
 
@@ -366,18 +395,42 @@ defer auth.Close()
 
 默认只使用 Manager 的 `ActiveTimeout`。需要单 Token 覆盖时，在 Builder 中显式设置 `DynamicActiveTimeout(true)`，或使用 `config.Config.SetDynamicActiveTimeout(true)`。
 
+<!-- dtoken-compile: dynamic-activity -->
 ```go
-auth, err := dt.NewBuilder().
-    Storage(memory.NewStorage()).
-    ActiveTimeout(30 * 60).
-    DynamicActiveTimeout(true).
-    BuildInstance()
-if err != nil { panic(err) }
-defer auth.Close()
-token, err := auth.LoginWithOptions(ctx, dt.LoginOptions{
-    LoginID: "1001",
-    ActiveTimeout: 10 * time.Minute,
-})
+package main
+
+import (
+    "context"
+    "log"
+    "time"
+
+    dt "github.com/Zany2/dtoken-go"
+)
+
+func main() {
+    auth, err := dt.NewBuilder().
+        ActiveTimeout(30 * 60).
+        DynamicActiveTimeout(true).
+        BuildInstance()
+    if err != nil {
+        log.Print(err)
+        return
+    }
+    defer auth.Close()
+
+    ctx := context.Background()
+    token, err := auth.Login(ctx, dt.LoginOptions{
+        LoginID: "1001",
+        ActiveTimeout: 10 * time.Minute,
+    })
+    if err != nil {
+        log.Print(err)
+        return
+    }
+    if err := auth.CheckLogin(ctx, token); err != nil {
+        log.Print(err)
+    }
+}
 ```
 
 `LoginOptions.ActiveTimeout` 使用 `time.Duration`：`0` 继承全局、正数为自定义时长、负数不限制。开关关闭时，任何非零覆盖都在登录副作用之前返回 `ErrInvalidParam`，不会静默忽略或顶替旧登录。Manager 配置和 TokenInfo 中的时长单位为秒。

@@ -213,3 +213,102 @@ func TestManagerScopedTerminationSkipsEventsForStaleTokens(t *testing.T) {
 		t.Fatalf("kickout event tokens = %v, want [%s]", tokens, activeToken)
 	}
 }
+
+// TestConcurrentReplacementKeepsPriorLogout checks a logout between pruning and replacement. TestConcurrentReplacementKeepsPriorLogout 检查索引清理与顶替之间已注销的终端。
+func TestConcurrentReplacementKeepsPriorLogout(t *testing.T) {
+	ctx := context.Background()
+	m := newTerminalLifecycleTestManager(t, nil)
+	pair, err := m.LoginWithRefreshToken(ctx, "retired-before-replace", "web", "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := m.getTokenRecord(ctx, pair.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := terminalInfoFromTokenRecord(pair.AccessToken, record)
+	if _, err := m.setTokenStateWithRecord(ctx, pair.AccessToken, record, TokenStateLogout, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var result concurrencyResult
+	retired, err := m.retireConcurrencyTerminal(ctx, pair.LoginID, terminal, config.LogoutModeReplaced, &result)
+	if err != nil || retired || len(result.terminalEvents) != 0 {
+		t.Fatalf("replacement = %v, %v, events = %+v", retired, err, result.terminalEvents)
+	}
+	if value, err := m.storage.Get(ctx, m.getTokenKey(pair.AccessToken)); err != nil || !isStoredLogoutMarker(value) {
+		t.Fatalf("logout marker = %v, %v", value, err)
+	}
+	if m.storage.Exists(ctx, m.getRefreshTokenKey(pair.RefreshToken)) || m.storage.Exists(ctx, m.getTokenRefreshKey(pair.AccessToken)) {
+		t.Fatal("stale refresh binding retained")
+	}
+}
+
+// TestScopedLogoutKeepsPriorStates cleans stale indices and refresh bindings without publishing another logout. TestScopedLogoutKeepsPriorStates 清理陈旧索引和刷新关联时保留原状态，不重复发布注销事件。
+func TestScopedLogoutKeepsPriorStates(t *testing.T) {
+	ctx := context.Background()
+	for _, scope := range []string{"account", "device", "deviceID"} {
+		t.Run(scope, func(t *testing.T) {
+			m := newTerminalLifecycleTestManager(t, func(cfg *config.Config) { cfg.MaxLoginCount = config.NoLimit })
+			const id = "stale-logout"
+			states := []TokenState{"", TokenStateLogout, TokenStateKickOut, TokenStateReplaced, TokenStateActiveTimeout}
+			pairs := make([]*RefreshTokenPair, 0, len(states))
+			for range states {
+				pair, err := m.LoginWithRefreshToken(ctx, id, "web", "0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				pairs = append(pairs, pair)
+			}
+			live, err := m.Login(ctx, id, "web", "0")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate expiry and already persisted states before the Session index was saved. 模拟主记录过期及下线状态已写入但 Session 索引仍保留的情况。
+			for i, pair := range pairs {
+				record, err := m.getTokenRecord(ctx, pair.AccessToken)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if states[i] == "" {
+					err = m.storage.Delete(ctx, m.getTokenKey(pair.AccessToken), m.getTokenDetailKey(record.AccessID))
+				} else {
+					_, err = m.setTokenStateWithRecord(ctx, pair.AccessToken, record, states[i], time.Minute)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			events := registerTerminalLifecycleEvents(m)
+			run := retirementOperation(m, ctx, "logout", scope, id, live)
+			for range 2 {
+				if err := run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := events(); len(got) != 2 || got[0].Event != listener.EventDestroySession || got[1].Event != listener.EventLogout || got[1].Token != live {
+				t.Fatalf("unexpected logout events: %+v", got)
+			}
+			if m.storage.Exists(ctx, m.getSessionKey(id)) || m.storage.Exists(ctx, m.getTokenKey(live)) {
+				t.Fatal("logout retained the Session or live credential")
+			}
+			for i, pair := range pairs {
+				want := tokenStateError(states[i])
+				if states[i] == "" {
+					want = derror.ErrInvalidToken
+				}
+				if err := m.CheckLogin(ctx, pair.AccessToken); !errors.Is(err, want) {
+					t.Fatalf("state %q = %v, want %v", states[i], err, want)
+				}
+				if m.storage.Exists(ctx, m.getTokenKey(pair.AccessToken)) != (states[i] != "") {
+					t.Fatalf("unexpected primary key presence for state %q", states[i])
+				}
+				for _, key := range []string{m.getActiveKey(pair.AccessToken), m.getRenewKey(pair.AccessToken), m.getTokenRefreshKey(pair.AccessToken), m.getRefreshTokenKey(pair.RefreshToken)} {
+					if m.storage.Exists(ctx, key) {
+						t.Fatalf("stale metadata retained: %s", key)
+					}
+				}
+			}
+		})
+	}
+}

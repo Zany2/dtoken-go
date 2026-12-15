@@ -40,6 +40,7 @@ Documentation conventions: `dt` or `dtoken` names the root package, `auth` is a 
 - [Component Ecosystem](guide/integration/component-ecosystem.md) - Storage, codec, logger, Token generator, and goroutine pool
 - [Redis Storage](guide/integration/redis-storage.md) - Redis storage configuration guide
 - [Core Flow Testing](guide/integration/core-flow-testing.md) - Gin real-flow tests and Redis-backed test notes
+- [Correctness and stability checks](guide/integration/validation.md) - Memory regression, concurrency checks, Redis test scope and recorded results
 
 ### Reference
 
@@ -51,12 +52,17 @@ Documentation conventions: `dt` or `dtoken` names the root package, `auth` is a 
 
 ### Design Documentation
 
+- [Offline data migration](design/namespace-copy.md) - Namespace copies, credential upgrades and cutover checks
 - [Architecture Design](design/architecture.md) - Responsibilities, dependencies, and assembly paths
 - [Source Layout](design/source-layout.md) - Directory responsibilities, engine file index, and code placement
 - [Modular Design](design/modular.md) - Package dependencies, Go module boundaries, and structural checks
 - [API And Lifecycle](design/api-lifecycle.md) - Public APIs, component ownership, and instance sharing
 - [Migration Guide](design/module-migration.md) - Package upgrades, release ordering, and consumer verification
 - [Auto-Renewal Design](design/auto-renew.md) - Asynchronous renewal mechanism
+
+### Historical verification records
+
+The November 2026 [performance](design/performance-acceptance_zh.md), [memory regression](design/memory-test-acceptance-20261128_zh.md) and [engine method audit](design/engine-method-audit-20261129_zh.md) reports are archived in Chinese. For the current version, start with [correctness and stability checks](guide/integration/validation.md).
 
 ## Example Projects
 

@@ -271,6 +271,111 @@ func TestPrepareSkipsMissingAndRejectsInvalidValues(t *testing.T) {
 	}
 }
 
+// TestPrepareBorrowsScanResults checks deterministic reads without modifying scanner buffers. TestPrepareBorrowsScanResults 验证按序读取且不修改扫描器缓冲区。
+func TestPrepareBorrowsScanResults(t *testing.T) {
+	keys := []string{"old:user:b", "other:user:x", "old:user:a", "old:user:b"}
+	before := append([]string(nil), keys...)
+	var reads []string
+	store := &plainStorage{
+		keys: func(context.Context, string) ([]string, error) { return keys, nil },
+		ttl: func(_ context.Context, key string) (time.Duration, error) {
+			reads = append(reads, key)
+			return adapter.TTLNoExpire, nil
+		},
+		get: func(context.Context, string) (any, error) { return "value", nil },
+	}
+	plan, err := Prepare(context.Background(), store, copyOptions())
+	if err != nil || plan.Summary().Records != 2 || !reflect.DeepEqual(keys, before) || !reflect.DeepEqual(reads, []string{"old:user:a", "old:user:b"}) {
+		t.Fatalf("keys=%v reads=%v err=%v", keys, reads, err)
+	}
+	keys = append(keys, "new:user:occupied")
+	reads = nil
+	if _, err := Prepare(context.Background(), store, copyOptions()); !errors.Is(err, ErrDestinationNotEmpty) || len(reads) != 0 {
+		t.Fatalf("occupied target reads=%v err=%v", reads, err)
+	}
+}
+
+// TestPrepareCancellationDuringRead checks cancellation even on the last source record. TestPrepareCancellationDuringRead 检查读取最后一条源记录期间的取消。
+func TestPrepareCancellationDuringRead(t *testing.T) {
+	for _, stage := range []string{"scan", "ttl", "get"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store := &plainStorage{
+				keys: func(context.Context, string) ([]string, error) {
+					if stage == "scan" {
+						cancel()
+						return nil, nil
+					}
+					return []string{"old:user:a"}, nil
+				},
+				ttl: func(context.Context, string) (time.Duration, error) {
+					if stage == "ttl" {
+						cancel()
+					}
+					return adapter.TTLNoExpire, nil
+				},
+				get: func(context.Context, string) (any, error) {
+					if stage != "get" {
+						t.Fatal("read after cancellation")
+					}
+					cancel()
+					return "value", nil
+				},
+			}
+			if plan, err := Prepare(ctx, store, copyOptions()); !errors.Is(err, context.Canceled) || plan != nil {
+				t.Fatalf("plan=%v err=%v", plan, err)
+			}
+		})
+	}
+}
+
+// TestApplyCancellationDuringRead stops before the next write and preserves acknowledged counts. TestApplyCancellationDuringRead 验证读取时取消会停止后续写入且保留已写计数。
+func TestApplyCancellationDuringRead(t *testing.T) {
+	for _, stage := range []string{"empty scan", "second get"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			base := memory.NewStorage()
+			store := &plainStorage{Storage: base, scan: base}
+			want := 0
+			if stage == "second get" {
+				put(t, base, "old:user:a", "a", 0)
+				put(t, base, "old:user:b", "b", 0)
+				want = 1
+			}
+			plan, err := Prepare(ctx, store, copyOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.keys = func(context.Context, string) ([]string, error) {
+				if stage == "empty scan" {
+					cancel()
+				}
+				return nil, nil
+			}
+			store.get = func(_ context.Context, key string) (any, error) {
+				if key == "new:user:b" {
+					cancel()
+				}
+				return nil, nil
+			}
+			writes := 0
+			store.set = func(context.Context, string, any, time.Duration) error {
+				writes++
+				return nil
+			}
+			result, err := plan.Apply(ctx)
+			if !errors.Is(err, context.Canceled) || result.Written != want || writes != want {
+				t.Fatalf("result=%+v writes=%d err=%v", result, writes, err)
+			}
+			if _, err := plan.Apply(context.Background()); !errors.Is(err, ErrPlanUsed) {
+				t.Fatalf("reuse = %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareValidationAndCancellation(t *testing.T) {
 	ctx := context.Background()
 	base := memory.NewStorage()

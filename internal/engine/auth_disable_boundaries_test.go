@@ -156,7 +156,7 @@ func TestDisableRejectsInvalidMarkers(t *testing.T) {
 	ctx := context.Background()
 	for _, codec := range []adapter.Codec{jsoncodec.NewJSONSerializer(), base64codec.NewBase64Serializer()} {
 		for _, kind := range []string{"account", "service", "device", "concrete device"} {
-			for _, format := range []string{"null", "ownerless", "missing kind"} {
+			for _, format := range []string{"null", "ownerless", "missing kind", "negative time", "invalid level"} {
 				t.Run(codec.Name()+"/"+kind+"/"+format, func(t *testing.T) {
 					mgr := newTestManager(t, nil)
 					mgr.serializer = codec
@@ -207,10 +207,18 @@ func TestDisableRejectsInvalidMarkers(t *testing.T) {
 					var invalid any = (*disableMarker)(nil)
 					if format != "null" {
 						wantErr = derror.ErrInvalidParam
-						if format == "ownerless" {
+						switch format {
+						case "ownerless":
 							marker.LoginID = ""
-						} else {
+						case "missing kind":
 							marker.Kind = ""
+						case "negative time":
+							marker.DisableTime = -1
+						case "invalid level":
+							marker.Level = 1
+							if kind == "service" {
+								marker.Level = -1
+							}
 						}
 						invalid = marker
 					}
@@ -225,7 +233,7 @@ func TestDisableRejectsInvalidMarkers(t *testing.T) {
 					}{{"get", get}, {"check", check}, {"ttl", ttl}, {"disable", disable}, {"untie", untie}}
 					if kind == "service" {
 						if err := mgr.CheckDisableServiceLevel(ctx, id, "pay", 2); !errors.Is(err, wantErr) {
-							t.Fatalf("null service level check = %v", err)
+							t.Fatalf("%s service level check = %v", format, err)
 						}
 					}
 					for _, operation := range operations {
@@ -235,7 +243,7 @@ func TestDisableRejectsInvalidMarkers(t *testing.T) {
 						assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
 					}
 					if len(events()) != 0 {
-						t.Fatal("null marker emitted success events")
+						t.Fatal("invalid marker emitted success events")
 					}
 				})
 			}

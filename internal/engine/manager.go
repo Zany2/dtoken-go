@@ -67,6 +67,8 @@ func (m *Manager) GetLogger() adapter.Log {
 
 // GetPool retrieves the goroutine pool. GetPool 获取协程池。
 func (m *Manager) GetPool() adapter.Pool {
+	m.asyncMu.Lock()
+	defer m.asyncMu.Unlock()
 	return m.pool
 }
 

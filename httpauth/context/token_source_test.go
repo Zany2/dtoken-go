@@ -9,6 +9,30 @@ import (
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
+type countingHeaderRequest struct {
+	*testRequestContext
+	reads int
+}
+
+func (r *countingHeaderRequest) GetHeader(key string) string {
+	r.reads++
+	return r.testRequestContext.GetHeader(key)
+}
+
+// TestConfiguredAuthorizationReadOnce verifies cookie fallback reads a shared header only once. TestConfiguredAuthorizationReadOnce 验证回退到 Cookie 时只读取一次同名请求头。
+func TestConfiguredAuthorizationReadOnce(t *testing.T) {
+	scope, req, _ := newTestDTokenContext(t, func(cfg *config.Config) {
+		cfg.TokenName = authHeader
+	})
+	req.headers[authHeader] = "Bearer"
+	req.cookies[authHeader] = "cookie-token"
+	counted := &countingHeaderRequest{testRequestContext: req}
+	token, err := scope.WithRequestContext(counted).requireToken()
+	if err != nil || token != "cookie-token" || counted.reads != 1 {
+		t.Fatalf("token = %q, error = %v, header reads = %d", token, err, counted.reads)
+	}
+}
+
 // TestMalformedHeaderFallsBackToEnabledSources verifies malformed configured headers cannot mask subsequent token sources. TestMalformedHeaderFallsBackToEnabledSources 验证格式错误的配置头不会遮蔽后续 Token 来源。
 func TestMalformedHeaderFallsBackToEnabledSources(t *testing.T) {
 	for _, malformed := range []string{"Bearer", "Bearer   ", "Bearer abc def", "Basic abc", "raw token"} {

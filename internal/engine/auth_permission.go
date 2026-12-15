@@ -85,251 +85,65 @@ func (m *Manager) GetPermissionsByToken(ctx context.Context, tokenValue string) 
 	if m.IsClosed() {
 		return nil, derror.ErrManagerNotFound
 	}
-
-	// Validate token and load context 校验 Token 并加载上下文。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return nil, err
 	}
-
-	// Resolve permissions by token 根据 Token 解析权限。
-	return m.loadPermissions(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	})
+	return m.loadPermissions(ctx, nil, subject)
 }
 
 // HasPermission checks if a user has a specific permission. HasPermission 检查用户是否拥有指定权限。
 func (m *Manager) HasPermission(ctx context.Context, loginID string, permission string) bool {
-	if m.IsClosed() {
+	if m.IsClosed() || loginID == "" || permission == "" {
 		return false
 	}
-
-	// Validate required parameters 校验必要参数。
-	if loginID == "" || permission == "" {
-		return false
-	}
-
-	// Load permissions 加载权限。
-	permissions, err := m.loadPermissionsByLoginID(ctx, loginID)
+	subject := AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}
+	allowed, err := m.matchPermission(ctx, subject, permission)
 	if err != nil {
-		m.logger.Errorf("manager.HasPermission: failed to load permissions, loginID=%s, error=%v", loginID, err)
-		return false
+		m.logger.Errorf("manager.HasPermission: failed to load permissions, loginID=%s, error=%v", subject.LoginID, err)
 	}
-
-	// Calculate permission result 计算权限结果。
-	hasPermission := m.hasPermissionInList(permissions, permission)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyPermission: permission,
-			listener.ExtraKeyResult:     hasPermission,
-		})
-	}
-
-	return hasPermission
+	return allowed
 }
 
 // HasPermissionByToken checks if a user has a specific permission by token. HasPermissionByToken 根据 Token 检查用户是否拥有指定权限。
 func (m *Manager) HasPermissionByToken(ctx context.Context, tokenValue string, permission string) bool {
-	if m.IsClosed() {
+	if m.IsClosed() || permission == "" {
 		return false
 	}
-
-	// Validate permission 校验权限。
-	if permission == "" {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
-		m.logger.Errorf("manager.HasPermissionByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
+		m.logger.Errorf("manager.HasPermissionByToken: failed to load token info, error=%v", err)
 		return false
 	}
-
-	// Build access subject 构建访问主体。
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load permissions by token 根据 Token 加载权限。
-	permissions, err := m.loadPermissions(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
+	allowed, err := m.matchPermission(ctx, subject, permission)
 	if err != nil {
-		m.logger.Errorf("manager.HasPermissionByToken: failed to load permissions, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
+		m.logger.Errorf("manager.HasPermissionByToken: failed to load permissions, loginID=%s, error=%v", subject.LoginID, err)
 	}
-
-	// Calculate permission result 计算权限结果。
-	hasPermission := m.hasPermissionInList(permissions, permission)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyPermission: permission,
-			listener.ExtraKeyResult:     hasPermission,
-		})
-	}
-
-	return hasPermission
+	return allowed
 }
 
 // HasPermissionsAnd checks if a user has all specified permissions. HasPermissionsAnd 检查用户是否拥有全部指定权限。
 func (m *Manager) HasPermissionsAnd(ctx context.Context, loginID string, permissions []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return false
-	}
-
-	// Load permissions 加载权限。
-	permList, err := m.loadPermissionsByLoginID(ctx, loginID)
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsAnd: failed to load permissions, loginID=%s, error=%v", loginID, err)
-		return false
-	}
-
-	// Calculate AND result 计算 AND 结果。
-	hasAll := m.hasAllPermissions(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyPermissions: permissions,
-			listener.ExtraKeyLogic:       listener.LogicAnd,
-			listener.ExtraKeyResult:      hasAll,
-		})
-	}
-
-	return hasAll
+	err := m.CheckPermissionAnd(ctx, loginID, permissions)
+	return m.accessListAllowed("HasPermissionsAnd", err, derror.ErrPermissionDenied)
 }
 
 // HasPermissionsAndByToken checks if a token user has all specified permissions. HasPermissionsAndByToken 根据 Token 检查全部权限。
 func (m *Manager) HasPermissionsAndByToken(ctx context.Context, tokenValue string, permissions []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsAndByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
-		return false
-	}
-
-	// Build access subject 构建访问主体。
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load permissions by token 根据 Token 加载权限。
-	permList, err := m.loadPermissions(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsAndByToken: failed to load permissions, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
-	}
-
-	// Calculate AND result 计算 AND 结果。
-	hasAll := m.hasAllPermissions(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyPermissions: permissions,
-			listener.ExtraKeyLogic:       listener.LogicAnd,
-			listener.ExtraKeyResult:      hasAll,
-		})
-	}
-
-	return hasAll
+	err := m.CheckPermissionAndByToken(ctx, tokenValue, permissions)
+	return m.accessListAllowed("HasPermissionsAndByToken", err, derror.ErrPermissionDenied)
 }
 
 // HasPermissionsOr checks if a user has any specified permission. HasPermissionsOr 检查用户是否拥有任一指定权限。
 func (m *Manager) HasPermissionsOr(ctx context.Context, loginID string, permissions []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate login ID 校验登录 ID。
-	if loginID == "" {
-		return false
-	}
-
-	// Load permissions 加载权限。
-	permList, err := m.loadPermissionsByLoginID(ctx, loginID)
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsOr: failed to load permissions, loginID=%s, error=%v", loginID, err)
-		return false
-	}
-
-	// Calculate OR result 计算 OR 结果。
-	hasAny := m.hasAnyPermission(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyPermissions: permissions,
-			listener.ExtraKeyLogic:       listener.LogicOr,
-			listener.ExtraKeyResult:      hasAny,
-		})
-	}
-
-	return hasAny
+	err := m.CheckPermissionOr(ctx, loginID, permissions)
+	return m.accessListAllowed("HasPermissionsOr", err, derror.ErrPermissionDenied)
 }
 
 // HasPermissionsOrByToken checks if a token user has any specified permission. HasPermissionsOrByToken 根据 Token 检查任一权限。
 func (m *Manager) HasPermissionsOrByToken(ctx context.Context, tokenValue string, permissions []string) bool {
-	if m.IsClosed() {
-		return false
-	}
-
-	// Validate token and load context 校验 Token 并加载上下文。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsOrByToken: failed to get token info, token=%s, error=%v", tokenValue, err)
-		return false
-	}
-
-	// Build access subject 构建访问主体。
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load permissions by token 根据 Token 加载权限。
-	permList, err := m.loadPermissions(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
-	if err != nil {
-		m.logger.Errorf("manager.HasPermissionsOrByToken: failed to load permissions, loginID=%s, error=%v", tokenInfo.LoginID, err)
-		return false
-	}
-
-	// Calculate OR result 计算 OR 结果。
-	hasAny := m.hasAnyPermission(permList, permissions)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyPermissions: permissions,
-			listener.ExtraKeyLogic:       listener.LogicOr,
-			listener.ExtraKeyResult:      hasAny,
-		})
-	}
-
-	return hasAny
+	err := m.CheckPermissionOrByToken(ctx, tokenValue, permissions)
+	return m.accessListAllowed("HasPermissionsOrByToken", err, derror.ErrPermissionDenied)
 }
 
 // CheckPermission checks if a user has a specific permission. CheckPermission 校验用户是否拥有指定权限。
@@ -337,35 +151,18 @@ func (m *Manager) CheckPermission(ctx context.Context, loginID string, permissio
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate login ID 校验登录 ID。
 	if loginID == "" {
 		return derror.ErrIDIsEmpty
 	}
-
-	// Validate permission is not empty 校验权限不为空。
 	if permission == "" {
 		return derror.ErrInvalidParam
 	}
-
-	// Load permissions 加载权限。
-	permissions, err := m.loadPermissionsByLoginID(ctx, loginID)
+	subject := AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}
+	allowed, err := m.matchPermission(ctx, subject, permission)
 	if err != nil {
 		return err
 	}
-
-	// Calculate permission result 计算权限结果。
-	hasPermission := m.hasPermissionInList(permissions, permission)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, loginID, "", "", "", map[string]any{
-			listener.ExtraKeyPermission: permission,
-			listener.ExtraKeyResult:     hasPermission,
-		})
-	}
-
-	if !hasPermission {
+	if !allowed {
 		return fmt.Errorf("%w: %s", derror.ErrPermissionDenied, permission)
 	}
 	return nil
@@ -376,44 +173,18 @@ func (m *Manager) CheckPermissionByToken(ctx context.Context, tokenValue string,
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate permission is not empty 校验权限不为空。
 	if permission == "" {
 		return derror.ErrInvalidParam
 	}
-
-	// Validate token and load context 校验 Token 并加载上下文。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-
-	// Build access subject 构建访问主体。
-	device, deviceID := tokenInfo.Device, tokenInfo.DeviceID
-
-	// Load permissions by token 根据 Token 加载权限。
-	permissions, err := m.loadPermissions(ctx, &sess, AccessSubject{
-		LoginID:  tokenInfo.LoginID,
-		Device:   device,
-		DeviceID: deviceID,
-		Token:    tokenValue,
-	})
+	allowed, err := m.matchPermission(ctx, subject, permission)
 	if err != nil {
 		return err
 	}
-
-	// Calculate permission result 计算权限结果。
-	hasPermission := m.hasPermissionInList(permissions, permission)
-
-	// Trigger permission check event 触发权限校验事件。
-	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
-		m.triggerEvent(listener.EventPermissionCheck, tokenInfo.LoginID, device, deviceID, tokenValue, map[string]any{
-			listener.ExtraKeyPermission: permission,
-			listener.ExtraKeyResult:     hasPermission,
-		})
-	}
-
-	if !hasPermission {
+	if !allowed {
 		return fmt.Errorf("%w: %s", derror.ErrPermissionDenied, permission)
 	}
 	return nil
@@ -438,19 +209,11 @@ func (m *Manager) CheckPermissionAndByToken(ctx context.Context, tokenValue stri
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate once and share access matching with combined checks. 单次校验，并与组合检查共用权限匹配逻辑。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-	return m.checkPermissionList(ctx, AccessSubject{
-		AuthType: m.config.AuthType,
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	}, &sess, permissions, true)
+	return m.checkPermissionList(ctx, subject, nil, permissions, true)
 }
 
 // CheckPermissionOr checks if a user has any specified permission. CheckPermissionOr 校验用户是否拥有任一权限。
@@ -472,19 +235,27 @@ func (m *Manager) CheckPermissionOrByToken(ctx context.Context, tokenValue strin
 	if m.IsClosed() {
 		return derror.ErrManagerNotFound
 	}
-
-	// Validate once and share access matching with combined checks. 单次校验，并与组合检查共用权限匹配逻辑。
-	sess, tokenInfo, err := m.checkLoginAndGetContextWithOptions(ctx, tokenValue, checkLoginOptions{tokenOnly: true, allowRenew: true})
+	subject, err := m.tokenAccessSubject(ctx, tokenValue, false)
 	if err != nil {
 		return err
 	}
-	return m.checkPermissionList(ctx, AccessSubject{
-		AuthType: m.config.AuthType,
-		LoginID:  tokenInfo.LoginID,
-		Device:   tokenInfo.Device,
-		DeviceID: tokenInfo.DeviceID,
-		Token:    tokenValue,
-	}, &sess, permissions, false)
+	return m.checkPermissionList(ctx, subject, nil, permissions, false)
+}
+
+// matchPermission shares the decision and event without formatting a denial for boolean calls. matchPermission 统一单项权限判断和事件，布尔查询无需构造拒绝错误。
+func (m *Manager) matchPermission(ctx context.Context, subject AccessSubject, permission string) (bool, error) {
+	values, err := m.loadPermissions(ctx, nil, subject)
+	if err != nil {
+		return false, err
+	}
+	allowed := m.hasPermissionInList(values, permission)
+	if m.eventManager != nil && m.eventManager.NeedsDispatch(listener.EventPermissionCheck) {
+		m.triggerEvent(listener.EventPermissionCheck, subject.LoginID, subject.Device, subject.DeviceID, subject.Token, map[string]any{
+			listener.ExtraKeyPermission: permission,
+			listener.ExtraKeyResult:     allowed,
+		})
+	}
+	return allowed, nil
 }
 
 // hasPermissionInList checks if permission exists in permission list. hasPermissionInList 判断权限是否存在。

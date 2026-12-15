@@ -49,18 +49,21 @@ func readTokenMapping(value any) (tokenMapping, error) {
 	if err != nil {
 		return tokenMapping{}, err
 	}
-	if err = tokenStateError(TokenState(data)); err != nil {
-		return tokenMapping{}, err
+
+	// A normal mapping needs no marker lookup. 正常映射无需逐项匹配失效标记。
+	var revoked bool
+	payload, ok := strings.CutPrefix(data, tokenMappingPrefix)
+	if !ok {
+		if err := tokenStateError(TokenState(data)); err != nil {
+			return tokenMapping{}, err
+		}
+		payload, revoked = strings.CutPrefix(data, tokenRevokedPrefix)
+		if !revoked {
+			return tokenMapping{}, derror.ErrInvalidToken
+		}
 	}
-	revoked := strings.HasPrefix(data, tokenRevokedPrefix)
-	prefix := tokenMappingPrefix
-	if revoked {
-		prefix = tokenRevokedPrefix
-	}
-	if !strings.HasPrefix(data, prefix) {
-		return tokenMapping{}, derror.ErrInvalidToken
-	}
-	accessID, loginID, ok := strings.Cut(data[len(prefix):], "\n")
+
+	accessID, loginID, ok := strings.Cut(payload, "\n")
 	if !ok || accessID == "" || loginID == "" {
 		return tokenMapping{}, derror.ErrInvalidToken
 	}
@@ -89,32 +92,46 @@ func encodeActiveValue(at, timeout int64) any {
 
 // decodeActiveValue parses only activity numbers, never credential metadata. decodeActiveValue 仅解析活跃数值，不解析凭据元数据。
 func decodeActiveValue(value any) (int64, int64, error) {
-	if value == nil {
-		return 0, 0, derror.ErrInvalidToken
-	}
-	var text string
 	switch v := value.(type) {
+	case nil, bool:
+		return 0, 0, derror.ErrInvalidToken
 	case string:
-		text = v
+		return parseActiveText(v)
 	case []byte:
-		text = string(v)
+		return parseActiveText(string(v))
+	case float32:
+		value = float64(v)
 	}
-	if atText, timeoutText, ok := strings.Cut(text, ","); ok {
-		at, err := strconv.ParseInt(atText, 10, 64)
-		if err != nil || at < 0 {
-			return 0, 0, derror.ErrInvalidToken
-		}
-		timeout, err := strconv.ParseInt(timeoutText, 10, 64)
-		if err != nil || timeout < -1 || timeout == 0 {
-			return 0, 0, derror.ErrInvalidToken
-		}
-		return at, timeout, nil
-	}
+
+	// Numeric adapters may return whole seconds as floats. Never truncate fractional timestamps. 兼容以浮点数返回整秒的存储，拒绝截断小数时间戳。
 	at, err := utils.ToInt64(value)
 	if err != nil || at < 0 {
 		return 0, 0, derror.ErrInvalidToken
 	}
+	if f, ok := value.(float64); ok && f != float64(at) {
+		return 0, 0, derror.ErrInvalidToken
+	}
 	return at, 0, nil
+}
+
+// parseActiveText accepts a timestamp with an optional per-login timeout. parseActiveText 解析时间戳及可选的单次登录超时值。
+func parseActiveText(text string) (int64, int64, error) {
+	atText, timeoutText, dynamic := strings.Cut(text, ",")
+	if !dynamic {
+		atText = strings.TrimSpace(atText)
+	}
+	at, err := strconv.ParseInt(atText, 10, 64)
+	if err != nil || at < 0 {
+		return 0, 0, derror.ErrInvalidToken
+	}
+	if !dynamic {
+		return at, 0, nil
+	}
+	timeout, err := strconv.ParseInt(timeoutText, 10, 64)
+	if err != nil || timeout < -1 || timeout == 0 {
+		return 0, 0, derror.ErrInvalidToken
+	}
+	return at, timeout, nil
 }
 
 // getLoginActivity reads the timestamp and optional override without loading token details. getLoginActivity 读取时间戳和可选覆盖值，不加载 Token 详情。

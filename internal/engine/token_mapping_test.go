@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -159,6 +160,73 @@ func TestMappingActiveOverrides(t *testing.T) {
 			value, err := m.storage.Get(ctx, m.getTokenKey(token))
 			if err != nil || value != string(TokenStateActiveTimeout) {
 				t.Fatalf("timeout state = %v, %v", value, err)
+			}
+		})
+	}
+}
+
+// TestBasicLoginFailurePaths checks error precedence, reads and task admission across basic checks. TestBasicLoginFailurePaths 验证各基础校验入口的错误优先级、读取次数与任务提交。
+func TestBasicLoginFailurePaths(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, func(cfg *config.Config) {
+		cfg.AutoRenew = true
+		cfg.DynamicActiveTimeout = true
+	})
+	token, err := m.Login(ctx, "basic-failures")
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, activity := m.getTokenKey(token), m.getActiveKey(token)
+	if err := m.storage.Set(ctx, activity, 123.5, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.storage.Set(ctx, m.getTokenKey("kicked"), []byte(TokenStateKickOut), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.storage.Set(ctx, m.getTokenKey("revoked"), tokenRevokedPrefix+"batch\nowner", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	base := m.storage
+	both := map[string]int{primary: 4, activity: 4}
+	for _, tc := range []struct {
+		name, token, failKey string
+		want                 error
+		gets                 map[string]int
+	}{
+		{"empty", "", "", derror.ErrInvalidToken, nil},
+		{"missing", "missing", "", derror.ErrInvalidToken, map[string]int{m.getTokenKey("missing"): 4}},
+		{"kicked", "kicked", m.getActiveKey("kicked"), derror.ErrTokenKickout, map[string]int{m.getTokenKey("kicked"): 4}},
+		{"revoked", "revoked", m.getActiveKey("revoked"), derror.ErrInvalidToken, map[string]int{m.getTokenKey("revoked"): 4}},
+		{"primary unavailable", token, primary, derror.ErrStorageUnavailable, map[string]int{primary: 4}},
+		{"activity unavailable", token, activity, derror.ErrStorageUnavailable, both},
+		{"malformed activity", token, "", derror.ErrInvalidToken, both},
+		{"closed manager", token, "", derror.ErrManagerNotFound, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := &retirementCostStorage{Storage: base, gets: make(map[string]int), failGetKey: tc.failKey}
+			mgr := m
+			if tc.want == derror.ErrManagerNotFound {
+				mgr = newTestManager(t, nil)
+				BeginClose(mgr)
+			}
+			pool := &managerQueuedMaintenancePool{}
+			mgr.storage, mgr.pool = storage, pool
+			t.Cleanup(pool.runAll)
+			if mgr.IsLogin(ctx, tc.token) {
+				t.Fatal("IsLogin accepted an invalid credential")
+			}
+			if err := mgr.CheckLogin(ctx, tc.token); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckLogin = %v, want %v", err, tc.want)
+			}
+			if id, err := mgr.GetLoginID(ctx, tc.token); id != "" || !errors.Is(err, tc.want) {
+				t.Fatalf("GetLoginID = %q, %v, want empty ID and %v", id, err, tc.want)
+			}
+			if id, err := CheckTokenAccess(ctx, mgr, tc.token, nil, nil, false, false); id != "" || !errors.Is(err, tc.want) {
+				t.Fatalf("CheckTokenAccess = %q, %v, want empty ID and %v", id, err, tc.want)
+			}
+			if !maps.Equal(storage.gets, tc.gets) || pool.taskCount() != 0 {
+				t.Fatalf("reads = %v, tasks = %d, want %v and no tasks", storage.gets, pool.taskCount(), tc.gets)
 			}
 		})
 	}

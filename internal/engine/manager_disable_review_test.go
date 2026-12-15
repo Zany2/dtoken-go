@@ -13,6 +13,84 @@ import (
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
+// TestDisableRetriesInterruptedRevocation checks both write orders and verifies cleanup after retry. TestDisableRetriesInterruptedRevocation 验证两种写入顺序中断后的封禁重试及清理。
+func TestDisableRetriesInterruptedRevocation(t *testing.T) {
+	ctx := context.Background()
+	for _, stage := range []string{"primary", "detail", "legacy detail first", "session delete"} {
+		t.Run(stage, func(t *testing.T) {
+			m := newTestManager(t, func(cfg *config.Config) { cfg.ActiveTimeout = 60 })
+			pair, err := m.LoginWithRefreshToken(ctx, "disable-retry", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, id := pair.AccessToken, pair.LoginID
+			record, err := m.getTokenRecord(ctx, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			primary, detail, session := m.getTokenKey(token), m.getTokenDetailKey(record.AccessID), m.getSessionKey(id)
+			storage := &retirementCostStorage{Storage: m.storage, gets: make(map[string]int)}
+			m.storage = storage
+			events := registerTerminalLifecycleEvents(m)
+			switch stage {
+			case "primary":
+				storage.failSetKey = primary
+			case "detail":
+				storage.failSetKey = detail
+			case "legacy detail first":
+				record.Revoked = true
+				if err := m.updateStoredValue(ctx, detail, encodeTokenRecord(record)); err != nil {
+					t.Fatal(err)
+				}
+			case "session delete":
+				storage.failDeleteKey = session
+			}
+			if stage != "legacy detail first" {
+				if err := m.Disable(ctx, id, time.Hour); !errors.Is(err, derror.ErrStorageUnavailable) {
+					t.Fatalf("interrupted disable = %v", err)
+				}
+				if !m.IsDisable(ctx, id) || !storage.Exists(ctx, session) || len(events()) != 0 {
+					t.Fatal("failed disable lost the marker or retry index, or emitted success events")
+				}
+				storage.failSetKey, storage.failDeleteKey = "", ""
+			}
+			if stage == "detail" || stage == "legacy detail first" {
+				if _, err := m.getTokenRecord(ctx, token); !errors.Is(err, derror.ErrInvalidToken) {
+					t.Fatalf("ordinary read accepted partial revocation: %v", err)
+				}
+			}
+			if stage == "detail" && m.IsLogin(ctx, token) {
+				t.Fatal("primary was still active after the detail write failed")
+			}
+			// Rewriting a completed part would now fail. 重写已完成的部分会导致重试失败。
+			switch stage {
+			case "detail", "session delete":
+				storage.failSetKey = primary
+			case "legacy detail first":
+				storage.failSetKey = detail
+			}
+			if err := m.Disable(ctx, id, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if got := events(); len(got) != 2 || got[0].Event != listener.EventDestroySession || got[1].Event != listener.EventDisable {
+				t.Fatalf("retry events = %+v", got)
+			}
+			current, err := m.getTokenRecord(ctx, token)
+			if err != nil || !current.Revoked || current.AccessID != record.AccessID {
+				t.Fatalf("retry record = %+v, %v", current, err)
+			}
+			for _, key := range []string{session, m.getActiveKey(token), m.getTokenRefreshKey(token), m.getRefreshTokenKey(pair.RefreshToken)} {
+				if storage.Exists(ctx, key) {
+					t.Fatalf("retry retained %q", key)
+				}
+			}
+			if err := m.Untie(ctx, id); err != nil || m.IsLogin(ctx, token) {
+				t.Fatalf("untie failed or revived token: %v", err)
+			}
+		})
+	}
+}
+
 // TestManagerAccountDisableRetiresCredentials verifies untie and a new session cannot revive old credentials. TestManagerAccountDisableRetiresCredentials 验证解封及新建会话不会使旧凭证复活。
 func TestManagerAccountDisableRetiresCredentials(t *testing.T) {
 	ctx := context.Background()
@@ -148,8 +226,17 @@ func TestManagerDisablePreservesForeignTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := captureTerminalLifecycle(t, mgr, ctx, []string{mgr.getSessionKey(pair.LoginID), mgr.getTokenKey(pair.AccessToken), mgr.getActiveKey(pair.AccessToken), mgr.getTokenRefreshKey(pair.AccessToken), mgr.getRefreshTokenKey(pair.RefreshToken)})
+	record, err := mgr.getTokenRecord(ctx, pair.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := &retirementCostStorage{Storage: mgr.storage, gets: make(map[string]int), failGetKey: mgr.getTokenDetailKey(record.AccessID)}
+	mgr.storage = storage
 	if err := mgr.Disable(ctx, sess.LoginID, time.Hour); err != nil {
 		t.Fatal(err)
+	}
+	if storage.gets[storage.failGetKey] != 0 {
+		t.Fatal("disable read details of another account")
 	}
 	assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
 }

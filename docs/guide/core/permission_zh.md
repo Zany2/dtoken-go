@@ -21,17 +21,32 @@
 package main
 
 import (
-    dt "github.com/Zany2/dtoken-go"
+    "context"
+    "log"
 
-    "github.com/Zany2/dtoken-go/storage/memory"
+    dt "github.com/Zany2/dtoken-go"
 )
 
-func initDToken() {
-    _, err := dt.NewBuilder().
-        Storage(memory.NewStorage()).
-        Build()
+func main() {
+    auth, err := dt.NewBuilder().Build()
     if err != nil {
-        panic(err)
+        log.Print(err)
+        return
+    }
+    defer auth.Close()
+
+    ctx := context.Background()
+    token, err := auth.LoginID(ctx, "10001")
+    if err != nil {
+        log.Print(err)
+        return
+    }
+    if err := auth.AddPermissionsByToken(ctx, token, []string{"user:read"}); err != nil {
+        log.Print(err)
+        return
+    }
+    if err := auth.CheckPermission(ctx, dt.PermissionOptions{Token: token, Permission: "user:read"}); err != nil {
+        log.Print(err)
     }
 }
 ```
@@ -40,7 +55,9 @@ func initDToken() {
 
 按 Token 添加或删除权限、角色时，即使列表为 `nil`、空列表或仅含空字符串，也会校验凭据有效性。无效、已废弃或活跃超时的 Token 会返回对应错误；可解除的设备封禁需要入口显式检查。有效凭据的空变更不写入 Session、不触发变更事件，也不安排续期或活跃维护任务。
 
-权限和角色删除使用按请求值构造的集合单次筛选原列表，不再额外构造整份账号已有值集合。保留项保持原顺序；变更事件按请求首次出现顺序列出实际删除值，每个值只报告一次。未命中时复用原列表，不写回 Session、不发布变更事件。这些优化减少本地处理成本，存储读取及认证校验不变。
+按 Token 增删权限或角色时，正常路径只读取一次 Token 详情和一次 Session。需要写回时，框架会再次读取主记录，核对账号、登录批次（`AccessID`）和撤销状态。如果此时原登录已失效或 Token 已被复用，操作返回 `ErrInvalidToken`，不写回 Session、不发布变更事件，也不为该请求安排维护。复核和写回是两次独立的存储操作。
+
+重复添加已有值或删除不存在的值时，框架跳过写回复核、Session 写入和变更事件。按 Token 提交的非空请求仍按配置参与活跃维护和自动续期。批量删除按原顺序保留未删除项，事件按请求中首次出现的顺序列出实际删除值，每个值只报告一次。
 
 ### 添加权限
 
@@ -134,11 +151,6 @@ err := dt.CheckPermissionOr(ctx, "10001", []string{
 | `user:*:view` | 匹配三段式权限 | `user:profile:view` |
 | `admin/*` | 也支持 `/` 作为分隔符 | `admin/read` |
 
-当前实现的两个关键点：
-
-1. 分隔符会自动根据权限模式识别，优先使用 `:`，若模式里包含 `/` 则使用 `/`
-2. 分段数量必须一致，避免因为通配过宽造成越权
-
 ```go
 ctx := context.Background()
 
@@ -178,6 +190,8 @@ err = dt.CheckRoleAnd(ctx, "10001", []string{"admin", "editor"})
 
 ## 封禁管理
 
+权限与角色校验不会自动检查服务封禁。要限制发帖等操作，请在业务入口显式检查对应服务。各类封禁的生效范围和解封行为见[封禁体系](disable_zh.md)。
+
 ### 账号封禁
 
 ```go
@@ -194,11 +208,7 @@ ttl, err := dt.GetDisableTTL(ctx, "10001")
 _ = dt.Untie(ctx, "10001")
 ```
 
-`GetDisableTTL()` 返回值约定：
-
-- `-2`：未封禁
-- `-1`：永久封禁
-- `>0`：剩余秒数
+`GetDisableTTL` 按整秒返回，剩余不足一秒时可能为 `0`。完整返回值见[封禁体系](disable_zh.md)。
 
 ### 服务级封禁
 
@@ -213,7 +223,8 @@ _ = dt.DisableServiceLevelWithReason(ctx, "10001", "comment", 3, 30*time.Minute,
 serviceDisabled := dt.IsDisableService(ctx, "10001", "comment")
 levelDisabled := dt.IsDisableServiceLevel(ctx, "10001", "comment", 2)
 
-err := dt.CheckDisableService(ctx, "10001", []string{"comment", "post"})
+services := []string{"comment", "post"}
+err := dt.CheckDisableService(ctx, "10001", services...)
 err = dt.CheckDisableServiceLevel(ctx, "10001", "comment", 2)
 
 serviceInfo, err := dt.GetDisableServiceInfo(ctx, "10001", "comment")

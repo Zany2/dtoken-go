@@ -19,7 +19,7 @@ type LoginOptions struct {
 	// DeviceID stores the concrete device id DeviceID 存储具体设备 ID
 	DeviceID string `json:"deviceId"`
 
-	// Timeout overrides token timeout when positive; otherwise the global timeout applies. Timeout 为正数时覆盖本次 Token 有效期，否则沿用全局配置。
+	// Timeout overrides the initial lifetime when positive; renewal uses stored whole seconds rounded up. Timeout 为正时覆盖首次有效期，否则沿用全局配置；续期使用向上取整的存储秒数。
 	Timeout time.Duration `json:"timeout"`
 
 	// ActiveTimeout requires DynamicActiveTimeout for nonzero overrides; zero inherits config and negative values disable inactivity expiry. ActiveTimeout 非零覆盖要求开启 DynamicActiveTimeout；零继承配置，负数禁用不活跃过期。
@@ -103,8 +103,6 @@ type loginInternalOptions struct {
 
 // concurrencyResult describes the outcome of concurrency handling. concurrencyResult 描述并发策略处理结果。
 type concurrencyResult struct {
-	reuseToken string // reuseToken stores a shared token when login can reuse one. reuseToken 保存可复用的共享 Token。
-	handled    bool   // handled reports whether concurrency logic already took an action. handled 表示并发逻辑是否已经处理。
 	// destroyedSession requests a fresh session after pruning removed all old slots. destroyedSession 表示整理已移除所有旧名额，需要重建会话。
 	destroyedSession bool
 	// terminalEvents stores terminal lifecycle events emitted after releasing the login lock. terminalEvents 保存登录锁释放后触发的终端生命周期事件。

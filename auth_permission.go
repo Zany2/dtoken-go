@@ -1,13 +1,22 @@
 // @Author daixk 2025/12/22 15:56:00
 package dtoken
 
-import "context"
+import (
+	"context"
+
+	derror "github.com/Zany2/dtoken-go/errors"
+)
 
 // CheckPermission checks one permission. CheckPermission 校验单个权限。
 func (a *Auth) CheckPermission(ctx context.Context, opts PermissionOptions) error {
 	mgr, err := a.requireManager()
 	if err != nil {
 		return err
+	}
+
+	// Require an explicit AND or OR check for lists. 列表必须显式选择 AND 或 OR 校验。
+	if len(opts.Permissions) != 0 {
+		return derror.ErrInvalidParam
 	}
 	if opts.Token != "" {
 		return mgr.CheckPermissionByToken(ctx, opts.Token, opts.Permission)
@@ -21,7 +30,7 @@ func (a *Auth) CheckPermissionsAnd(ctx context.Context, opts PermissionOptions) 
 	if err != nil {
 		return err
 	}
-	permissions := normalizePermissions(opts)
+	permissions := mergeAccessValues(opts.Permission, opts.Permissions)
 	if opts.Token != "" {
 		return mgr.CheckPermissionAndByToken(ctx, opts.Token, permissions)
 	}
@@ -34,7 +43,7 @@ func (a *Auth) CheckPermissionsOr(ctx context.Context, opts PermissionOptions) e
 	if err != nil {
 		return err
 	}
-	permissions := normalizePermissions(opts)
+	permissions := mergeAccessValues(opts.Permission, opts.Permissions)
 	if opts.Token != "" {
 		return mgr.CheckPermissionOrByToken(ctx, opts.Token, permissions)
 	}
@@ -47,7 +56,7 @@ func (a *Auth) AddPermissions(ctx context.Context, opts PermissionOptions) error
 	if err != nil {
 		return err
 	}
-	permissions := normalizePermissions(opts)
+	permissions := mergeAccessValues(opts.Permission, opts.Permissions)
 	if opts.Token != "" {
 		return mgr.AddPermissionsByToken(ctx, opts.Token, permissions)
 	}
@@ -69,7 +78,7 @@ func (a *Auth) RemovePermissions(ctx context.Context, opts PermissionOptions) er
 	if err != nil {
 		return err
 	}
-	permissions := normalizePermissions(opts)
+	permissions := mergeAccessValues(opts.Permission, opts.Permissions)
 	if opts.Token != "" {
 		return mgr.RemovePermissionsByToken(ctx, opts.Token, permissions)
 	}
@@ -182,12 +191,4 @@ func (a *Auth) CheckPermissionOrByToken(ctx context.Context, token string, permi
 		return err
 	}
 	return mgr.CheckPermissionOrByToken(ctx, token, permissions)
-}
-
-// normalizePermissions merges single and multiple permission options. normalizePermissions 合并单个和多个权限选项。
-func normalizePermissions(opts PermissionOptions) []string {
-	if opts.Permission == "" {
-		return opts.Permissions
-	}
-	return append([]string{opts.Permission}, opts.Permissions...)
 }

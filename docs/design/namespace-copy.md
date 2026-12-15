@@ -9,13 +9,14 @@ The `migration` package explicitly migrates one AuthType in the same Storage. Th
 | `Prepare` | Raw copy at unversioned namespace boundaries; no format conversion |
 | `PrepareTokenUpgrade` | Stage token, Extra, and refresh conversion in an unversioned destination; copy restrictions unchanged |
 | `PrepareAuthUpgrade` | Migrate an unversioned source into the current `v2:` destination, including restriction normalization; use for runtime upgrades |
+| `PrepareRuntimeTokenUpgrade` | Upgrade credentials from an existing `v2:` namespace into an empty `v2:` namespace under a different prefix. Restrictions are copied unchanged. |
 
 ## Preconditions
 
-- Storage must implement `contract.ScannerStorage`. Both prefixes must be explicit. Omitting AuthType selects the builder default; names use builder normalization. `PrepareAuthUpgrade` allows equal configured prefixes because the destination adds a fixed `v2:` segment. Raw copying and token staging still require non-overlapping namespaces.
+- Storage must implement `contract.ScannerStorage`. Both prefixes must be explicit. Omitting AuthType selects the builder default; names use builder normalization. `PrepareAuthUpgrade` allows equal configured prefixes because the destination adds a fixed `v2:` segment. All other entry points require disjoint namespaces and reject equivalent normalized prefixes before scanning.
 - Stop request writes, auto-renewal, activity updates, scheduled maintenance, and independent capability writers on every instance before `Prepare`; keep them stopped through cutover. The tool does not detect source changes or support online incremental migration.
 - Closing Auth may close storage connections it owns. Drain requests and background work, then use a live connection managed by the migration program. The tool borrows Storage and does not close it.
-- The implementation enumerates all backend keys, filters literal namespace prefixes, and snapshots selected values in memory. Key-list memory depends on the whole backend; value memory depends on the selected namespace. Assess memory and maintenance-window capacity first. This is not a streaming or paginated large-scale migrator.
+- The implementation enumerates all backend keys, filters literal namespace prefixes, sorts and deduplicates only selected source keys, and snapshots selected values in memory. Key-list memory depends on the whole backend; value memory depends on the selected namespace. Assess memory and maintenance-window capacity first. This is not a streaming or paginated large-scale migrator.
 
 ## Prepare and apply
 
@@ -72,13 +73,13 @@ plan, err := migration.PrepareTokenUpgrade(ctx, store, migration.Options{
 }, sourceCodec)
 ```
 
-`sourceCodec` must match the source data. This entry point does not guess JSON, Base64, or other encodings. Check `err`, review `plan.Summary()`, then explicitly call `Apply`. Its unversioned staging result is not a current-runtime destination; use `PrepareAuthUpgrade` for deployment upgrades. Both conversion entry points share the following credential rules. Target applications must retain the same Codec for Session, Extra, refresh credentials, and capability data.
+`sourceCodec` must match the source data. This entry point does not guess JSON, Base64, or other encodings. Check `err`, review `plan.Summary()`, then explicitly call `Apply`. Its unversioned staging result is not a current-runtime destination; use `PrepareAuthUpgrade` for deployment upgrades. All three conversion entry points share the following credential rules. Target applications must retain the same Codec for Session, Extra, refresh credentials, and capability data.
 
-- Token primary records become `dtm:2:` lightweight mappings; fixed-field details move to `token-detail:<accessID>` with the primary deadline. AccessID, TerminalIndex, revocation and logical logout states are preserved; anonymous credentials receive new identities. Explicit token activity durations are stored alongside their timestamps.
+- Token primary records become `dtm:2:` lightweight mappings; newly split details move to `token-detail:<accessID>` with the primary deadline. Existing separate details retain their own deadlines. Conversion fills in a missing `AuthType` only after verifying that the mapping matches the detail. AccessID, TerminalIndex, revocation and logical logout states are preserved; anonymous credentials receive new identities. Explicit token activity durations are stored alongside their timestamps.
 - Non-nil inline Extra moves to `token-extra:<accessID>` with the access token's deadline. Empty maps remain distinct from nil if the source encoding preserved that distinction; information already omitted by a legacy encoder cannot be recovered. Existing separate Extra is checked for presence and decodability.
 - Original bindings are checked using the engine's `refreshMatchesAccessRecord` rule. Matching anonymous refresh records receive the token's new AccessID; anonymous refresh records without a matching token receive independent identities to avoid attaching them to reused token values. Refresh records retain their own TTL, Extra, and TerminalExtra. Natural access expiry still permits refresh under existing rules.
 - Preflight rejects foreign AuthType records, duplicate access lifecycle identities, invalid primary records, missing/corrupt required Extra, and reverse mappings that disagree with existing refresh records. Anonymous legacy matching remains limited by historical field precision; migration cannot reconstruct identities never stored by the source.
-- Session checks cover decoding, account ownership, and basic fields only. Missing sessions are not rebuilt, stale terminals are not pruned, and terminal indices are unchanged. Bans, capabilities, and custom records are copied unchanged; this is not full semantic validation of the namespace.
+- Session checks cover decoding, account ownership, and basic fields only. Missing sessions are not rebuilt, stale terminals are not pruned, and terminal indices are unchanged. Capabilities and custom records are copied unchanged. Only `PrepareAuthUpgrade` normalizes restrictions.
 
 The summary adds `UpgradedTokens`, `UpdatedRefreshTokens`, and `AddedTokenExtras`. `Records`, `Permanent`, and `Expiring` count planned destination writes, including new Extra records. Conversion performs no storage writes and returns no executable Plan on error. Conversion time is charged against captured deadlines. Already canonical credentials with complete identities do not have their snapshot payloads rewritten.
 

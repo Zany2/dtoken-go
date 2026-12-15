@@ -86,7 +86,9 @@ auth, err := dt.NewBuilder().
 
 - 单进程测试、示例项目、本地开发：使用 Memory Storage。
 - 多实例部署、跨服务共享登录态、生产环境：使用 Redis Storage。
-- 需要 `SearchTokenValue`、`SearchSessionId` 等搜索能力时，存储应实现 `ScannerStorage`。
+- `SearchTokenValue` 和 `SearchSessionId` 需要 `ScannerStorage`。引擎按当前认证体系、键类型和字面关键词筛选扫描结果，排序去重后再分页。
+- 登录在下线旧终端前通过 `TTL` 检查候选 Token。只有 `TTLNotFound` 表示键缺失，零值和 `TTLNoExpire` 均视为已占用。查询失败会中止登录。
+- 新建访问令牌和刷新令牌时优先使用 `AtomicStorage.SetIfAbsent`。普通存储先查 `TTL`，确认键缺失后再执行 `Set`，这两步无法保证跨实例原子性。
 - 需要跨实例原子消费时，存储应实现 `AtomicStorage`。Nonce 消费显式要求此扩展；其他能力是否提供普通存储回退，以各自契约为准。
 
 Redis 接入方式见 [Redis 存储](../integration/redis-storage_zh.md)。

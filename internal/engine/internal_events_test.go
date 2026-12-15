@@ -5,8 +5,75 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/config"
+	adapter "github.com/Zany2/dtoken-go/contract"
 	listener "github.com/Zany2/dtoken-go/event"
 )
+
+// managerEventPanicLogger simulates a broken custom diagnostic adapter. managerEventPanicLogger 模拟自定义诊断适配器异常。
+type managerEventPanicLogger struct{ *adapter.NopLogger }
+
+func (*managerEventPanicLogger) Infof(string, ...any)  { panic("log unavailable") }
+func (*managerEventPanicLogger) Errorf(string, ...any) { panic("log unavailable") }
+
+// TestEventDiagnosticsCannotBlockDelivery covers both synchronous and fallback dispatch. TestEventDiagnosticsCannotBlockDelivery 覆盖同步分发和异步回退中的诊断故障。
+func TestEventDiagnosticsCannotBlockDelivery(t *testing.T) {
+	for _, async := range []bool{false, true} {
+		cfg := config.DefaultConfig()
+		cfg.AsyncEvent = async
+		logger := &managerEventPanicLogger{NopLogger: adapter.NewNopLogger()}
+		m := NewManager(cfg, nil, nil, nil, logger, managerSubmitErrorPool{}, nil)
+		calls := 0
+		m.GetEventManager().RegisterFunc(listener.EventLogin, func(*listener.EventData) { panic("listener failure") })
+		m.GetEventManager().RegisterFunc(listener.EventLogin, func(data *listener.EventData) {
+			calls++
+			data.Extra["values"].([]string)[0] = "changed"
+		})
+		values := []string{"original"}
+		m.Emit(listener.EventLogin, "account", "", "", "", map[string]any{"values": values})
+		if calls != 1 || values[0] != "original" {
+			t.Fatalf("async=%v: deliveries=%d, caller values=%v", async, calls, values)
+		}
+		m.CloseManager()
+	}
+}
+
+// managerPanicSubmitPool retains the callback before failing submission. managerPanicSubmitPool 保留回调后在提交时触发异常。
+type managerPanicSubmitPool struct{ managerDeferredEventPool }
+
+func (p *managerPanicSubmitPool) Submit(task func()) error {
+	p.task = task
+	panic("submission failed")
+}
+
+// TestManagerEmitSubmissionPanic checks fallback, shutdown and a late pool callback. TestManagerEmitSubmissionPanic 验证提交异常后的回退、关闭和迟到回调。
+func TestManagerEmitSubmissionPanic(t *testing.T) {
+	pool := &managerPanicSubmitPool{}
+	cfg := config.DefaultConfig()
+	cfg.AsyncEvent = true
+	m := NewManager(cfg, nil, nil, nil, nil, pool, nil)
+	calls := 0
+	m.GetEventManager().RegisterFunc(listener.EventLogin, func(*listener.EventData) { calls++ })
+	m.Emit(listener.EventLogin, "account", "", "", "", nil)
+	if calls != 1 {
+		t.Fatalf("inline deliveries = %d, want 1", calls)
+	}
+	late := pool.task
+	if m.submitAsync("optional", func() { t.Error("rejected optional task ran") }) {
+		t.Fatal("optional work accepted after submission panic")
+	}
+	done := make(chan struct{})
+	go func() { m.CloseManager(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("submission panic blocked shutdown")
+	}
+	late()
+	pool.run(t)
+	if calls != 1 {
+		t.Fatalf("late callback repeated event: %d deliveries", calls)
+	}
+}
 
 // TestManagerEmitHonorsShutdown verifies public event admission while preserving already accepted work. TestManagerEmitHonorsShutdown 验证公开事件入口遵守关闭状态，同时保留已接收任务。
 func TestManagerEmitHonorsShutdown(t *testing.T) {

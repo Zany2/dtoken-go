@@ -20,7 +20,9 @@ DToken-Go 支持账号、服务、服务等级、设备类型和具体设备封�
 
 `Disable` 会销毁账号当前的 Session，并同步使其中记录的已有终端凭证失效、清理关联刷新令牌。基础校验对这些凭据返回 `ErrInvalidToken`；显式封禁检查在封禁期间返回账号封禁错误。解封或封禁到期后，它们仍然无效，需要重新登录。`Untie` 只解除封禁，不恢复已销毁的 Session。
 
-终端凭据清理对每个非空 Token 主键只读取一次，直接区分键缺失、下线标记和凭据归属；无法确认归属的已有值不会被当作键缺失清理。有效凭据保留原有详情与剩余 TTL，仅标记为已废弃，不读取 Extra 内容。访问凭据已经过期时，仍检查刷新关联归属后撤销刷新凭据；归属检查与刷新删除的读取成本另计。Session 在清理成功后才删除，清理失败会返回错误并保留索引供重试。
+清理时，每个非空 Token 的主记录只读取一次。框架核对账号和终端归属，跳过归属不明的记录，不读取 Extra。访问凭据已过期时，仍会核对刷新关联的归属后再撤销刷新凭据。
+
+对仍有效的凭据，框架先撤销基础登录校验使用的主记录，再更新详情。支持 `UpdateStorage` 的存储直接保留各键的有效期，其他存储分别查询剩余 TTL 后写回。清理完成后才删除已有 Session。多键写入不具备事务原子性。如果封禁标记已写入但后续清理失败，应先重试 `Disable`。重试会核实归属，补写尚未撤销的部分并继续清理。再次调用也会重新设置封禁期限和原因。
 
 封禁时长为 `0` 表示永久封禁，负数无效。重新设置封禁只更新规范键中的期限和原因；运行时查询、写入和解封均不探测或删除旧键。切换前须通过 [PrepareAuthUpgrade](../../design/namespace-copy_zh.md) 转换旧封禁。规范键中的记录无法解码、缺少 loginId/kind 或属于其他身份时，拒绝覆盖。
 
@@ -46,18 +48,21 @@ err = dt.Untie(ctx, "10001")
 | --- | --- |
 | `-2` | 未封禁 |
 | `-1` | 永久封禁 |
+| `0` | 已不足一秒，或存储返回零剩余时间 |
 | `> 0` | 剩余秒数 |
 
 ## 服务封禁
 
 服务封禁适合只限制某个业务能力，而不是踢掉整个账号。
 
+`CheckDisableService` 按传入顺序去除服务名首尾空白并去重，遇到首个封禁返回 `ErrServiceDisabled`，遇到空白名称返回 `ErrInvalidParam`，读取失败立即返回错误。Manager 可用且账号 ID 非空时，未传服务名会直接返回 `nil`，不会检查账号封禁。传入切片请使用 `services...`。
+
 ```go
 err := dt.DisableService(ctx, dt.ServiceDisableOptions{LoginID: "10001", Service: "comment", Duration: 30*time.Minute})
 err = dt.DisableServiceWithReason(ctx, "10001", "comment", 30*time.Minute, "spam")
 
 disabled := dt.IsDisableService(ctx, "10001", "comment")
-err = dt.CheckDisableService(ctx, "10001", []string{"comment", "post"})
+err = dt.CheckDisableService(ctx, "10001", "comment", "post")
 
 info, err := dt.GetDisableServiceInfo(ctx, "10001", "comment")
 ttl, err := dt.GetDisableServiceTTL(ctx, "10001", "comment")
@@ -66,6 +71,8 @@ err = dt.UntieService(ctx, "10001", "comment")
 ```
 
 ## 服务等级封禁
+
+封禁等级必须为非负整数。对于归属匹配但封禁时间戳为负、服务等级为负或非服务记录带有非零等级的数据，`CheckDisable*`、详情查询、TTL 查询、覆盖和解封会返回 `ErrInvalidParam`。需要区分读取错误和未封禁时，请使用返回错误的检查方法。
 
 服务等级封禁会记录一个整数等级。校验时，如果实际封禁等级大于等于目标等级，则认为命中封禁。
 

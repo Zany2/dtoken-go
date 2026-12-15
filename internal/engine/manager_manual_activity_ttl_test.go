@@ -17,7 +17,7 @@ import (
 // manualActivityStorage observes activity operations and intervenes after renewal validation. manualActivityStorage 记录活跃标记操作，并在续期校验后注入状态变化。
 type manualActivityStorage struct {
 	adapter.Storage
-	activeKey, tokenKey           string
+	activeKey, sessionKey         string
 	gets, sets, expires, persists int
 	afterValidation               func() error
 	failOperation                 string
@@ -34,15 +34,20 @@ func (s *manualActivityStorage) Get(ctx context.Context, key string) (any, error
 	return s.Storage.Get(ctx, key)
 }
 
-// Set counts activity writes and runs the hook when renewal writes its primary record. Set 统计活跃标记写入，并在续期写主记录时执行钩子。
-func (s *manualActivityStorage) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	if key == s.tokenKey && s.afterValidation != nil {
+// TTL runs the hook after validation without relying on a primary value rewrite. TTL 在校验后执行钩子，无需依赖主记录值重写。
+func (s *manualActivityStorage) TTL(ctx context.Context, key string) (time.Duration, error) {
+	if key == s.sessionKey && s.afterValidation != nil {
 		hook := s.afterValidation
 		s.afterValidation = nil
 		if err := hook(); err != nil {
-			return err
+			return 0, err
 		}
 	}
+	return s.Storage.TTL(ctx, key)
+}
+
+// Set counts activity writes. Set 统计活跃记录写入。
+func (s *manualActivityStorage) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	if key == s.activeKey {
 		s.sets++
 		if s.failOperation == "set" {
@@ -121,7 +126,7 @@ func TestManualRenewalActivityTTL(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			storage := &manualActivityStorage{Storage: base, activeKey: activeKey, tokenKey: mgr.getTokenKey(token)}
+			storage := &manualActivityStorage{Storage: base, activeKey: activeKey, sessionKey: mgr.getSessionKey(record.LoginID)}
 			if tc.advance {
 				activity += 30
 				storage.afterValidation = func() error { return base.Set(ctx, activeKey, activity, time.Hour) }
@@ -185,7 +190,7 @@ func TestManualRenewalActivityFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 				key := mgr.getActiveKey(token)
-				storage := &manualActivityStorage{Storage: base, activeKey: key, tokenKey: mgr.getTokenKey(token)}
+				storage := &manualActivityStorage{Storage: base, activeKey: key, sessionKey: mgr.getSessionKey("manual-failure")}
 				mgr.storage = storage
 				timeout := time.Duration(0)
 				switch mode {

@@ -51,6 +51,80 @@ func TestAuthenticationRequiresRequestBindings(t *testing.T) {
 	}
 }
 
+// TestAccessBindingErrors distinguishes binding failures from absent credentials. TestAccessBindingErrors 验证访问校验区分绑定错误与缺失凭证。
+func TestAccessBindingErrors(t *testing.T) {
+	ctx := context.Background()
+	scope, req, mgr := newTestDTokenContext(t)
+	_, _, closed := newTestDTokenContext(t)
+	closed.CloseManager()
+	var absent *testRequestContext
+	for _, tc := range []struct {
+		name  string
+		scope *DTokenContext
+		want  error
+	}{
+		{"missing manager", NewContext(req, nil), derror.ErrManagerNotFound},
+		{"uninitialized manager", NewContext(req, &manager.Manager{}), derror.ErrManagerNotFound},
+		{"closed manager", NewContext(req, closed), derror.ErrManagerNotFound},
+		{"missing request", NewContext(nil, mgr), derror.ErrInvalidParam},
+		{"typed nil request", NewContext(absent, mgr), derror.ErrInvalidParam},
+		{"missing token", scope, derror.ErrNotLogin},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			access := tc.scope.Access()
+			roles, permissions := []string{"admin"}, []string{"read"}
+			for name, err := range map[string]error{
+				"role":            access.CheckRole(ctx, "admin"),
+				"roles and":       access.CheckRolesAnd(ctx, roles),
+				"roles or":        access.CheckRolesOr(ctx, roles),
+				"permission":      access.CheckPermission(ctx, "read"),
+				"permissions and": access.CheckPermissionsAnd(ctx, permissions),
+				"permissions or":  access.CheckPermissionsOr(ctx, permissions),
+			} {
+				if !errors.Is(err, tc.want) {
+					t.Errorf("%s = %v, want %v", name, err, tc.want)
+				}
+			}
+			if access.HasRole(ctx, "admin") || access.HasRoles(ctx, roles) || access.HasRolesAnd(ctx, roles) ||
+				access.HasPermission(ctx, "read") || access.HasPermissions(ctx, permissions) || access.HasPermissionsAnd(ctx, permissions) {
+				t.Fatal("access check succeeded without credentials")
+			}
+		})
+	}
+}
+
+// TestExplicitOperationsRejectUninitializedManager checks operations that can skip request binding. TestExplicitOperationsRejectUninitializedManager 验证无需请求绑定的操作也会拒绝未初始化的管理器。
+func TestExplicitOperationsRejectUninitializedManager(t *testing.T) {
+	ctx := context.Background()
+	mgr := &manager.Manager{}
+	scope := NewContext(nil, mgr)
+	if scope.GetManager() != mgr {
+		t.Fatal("manager binding changed")
+	}
+	_, loginErr := scope.Auth().Login(ctx, "user")
+	_, timeoutErr := scope.Auth().LoginWithTimeout(ctx, "user", 0)
+	_, optsErr := scope.Auth().LoginWithOptions(ctx, manager.LoginOptions{})
+	refresh := scope.Refresh()
+	_, pairErr := refresh.Login(ctx, "user")
+	_, pairOptsErr := refresh.LoginWithOptions(ctx, manager.RefreshTokenOptions{})
+	_, refreshErr := refresh.Refresh(ctx, "refresh")
+	_, ttlErr := refresh.GetTTL(ctx, "refresh")
+	terminal := scope.Terminal()
+	_, tokensErr := terminal.SearchTokenValue(ctx, "", 0, 1)
+	_, sessionsErr := terminal.SearchSessionId(ctx, "", 0, 1)
+	for name, err := range map[string]error{
+		"login": loginErr, "timeout": timeoutErr, "options": optsErr,
+		"pair": pairErr, "pair options": pairOptsErr, "refresh": refreshErr,
+		"ttl": ttlErr, "revoke": refresh.Revoke(ctx, "refresh"),
+		"tokens": tokensErr, "sessions": sessionsErr,
+		"terminate": terminal.Terminate(ctx, manager.TerminateOptions{LoginID: "user"}),
+	} {
+		if !errors.Is(err, derror.ErrManagerNotFound) {
+			t.Errorf("%s = %v, want ErrManagerNotFound", name, err)
+		}
+	}
+}
+
 // TestExplicitLoginWithoutRequest verifies explicit login operations need no request adapter. TestExplicitLoginWithoutRequest 验证显式登录操作无需请求适配器。
 func TestExplicitLoginWithoutRequest(t *testing.T) {
 	_, _, mgr := newTestDTokenContext(t)
@@ -86,17 +160,20 @@ type (
 
 // TestBoundCapabilitiesRejectShutdown verifies every capability operation stops at the bound engine boundary. TestBoundCapabilitiesRejectShutdown 验证所有能力操作在绑定引擎关闭后停止执行。
 func TestBoundCapabilitiesRejectShutdown(t *testing.T) {
-	for _, phase := range []string{"closing", "closed"} {
+	for _, phase := range []string{"uninitialized", "closing", "closed"} {
 		t.Run(phase, func(t *testing.T) {
 			scope, _, mgr := newTestDTokenContext(t)
+			switch phase {
+			case "uninitialized":
+				scope = NewContext(nil, &manager.Manager{})
+			case "closing":
+				manager.BeginClose(mgr)
+			case "closed":
+				mgr.CloseManager()
+			}
 			scope.WithCapabilities(&Capabilities{
 				Nonce: shutdownNonce{}, OAuth2: shutdownOAuth2{}, Ticket: shutdownTicket{}, ShortKey: shutdownShortKey{},
 			})
-			if phase == "closing" {
-				manager.BeginClose(mgr)
-			} else {
-				mgr.CloseManager()
-			}
 			contextType := reflect.TypeOf((*context.Context)(nil)).Elem()
 			errorType := reflect.TypeOf((*error)(nil)).Elem()
 			for name, group := range map[string]any{

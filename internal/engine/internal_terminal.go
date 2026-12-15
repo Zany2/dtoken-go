@@ -1,33 +1,30 @@
 // @Author daixk 2025/12/22 15:56:00
 package engine
 
+import "slices"
+
 // terminalMatchFunc matches terminal info. terminalMatchFunc 匹配终端信息。
 type terminalMatchFunc func(TerminalInfo) bool
 
-// removeTerminals removes matched terminals. removeTerminals 移除匹配的终端信息。
+// sessionRemoveTerminals compacts the owned session in place and retains removal order. sessionRemoveTerminals 原地整理当前会话，保持移除顺序。
 func sessionRemoveTerminals(s *Session, match terminalMatchFunc) []TerminalInfo {
-	// kept stores remaining terminals. kept 存储保留终端。
-	var kept []TerminalInfo
-	// removed stores removed terminals. removed 存储被移除终端。
-	var removed []TerminalInfo
-
-	// Split terminals by matcher. 按匹配器拆分终端。
-	for _, ti := range s.TerminalInfos {
-		if match != nil && match(ti) {
-			removed = append(removed, ti)
-			continue
-		}
-		kept = append(kept, ti)
+	if match == nil {
+		return nil
 	}
-
-	// Replace terminal list. 替换终端列表。
-	s.TerminalInfos = kept
+	var removed []TerminalInfo
+	s.TerminalInfos = slices.DeleteFunc(s.TerminalInfos, func(t TerminalInfo) bool {
+		if !match(t) {
+			return false
+		}
+		removed = append(removed, t)
+		return true
+	})
 	return removed
 }
 
-// filterTerminals returns matched terminals. filterTerminals 返回匹配的终端信息。
+// sessionFilterTerminals returns an empty list when no terminal matches. sessionFilterTerminals 在无匹配终端时返回空列表。
 func sessionFilterTerminals(s *Session, match terminalMatchFunc) []TerminalInfo {
-	var matched []TerminalInfo
+	matched := []TerminalInfo{}
 
 	// Collect matched terminals. 收集匹配终端。
 	for _, ti := range s.TerminalInfos {
@@ -43,6 +40,12 @@ func addUniqueStrings(items []string, values ...string) []string {
 	// Return original list when no values provided. 没有新值时返回原列表。
 	if len(values) == 0 {
 		return items
+	}
+	if len(values) == 1 {
+		if values[0] == "" || slices.Contains(items, values[0]) {
+			return items
+		}
+		return append(items, values[0])
 	}
 
 	// Build existing set. 构建已有值集合。
@@ -97,7 +100,7 @@ func sessionRemoveTerminalByToken(s *Session, tokenValue string) (TerminalInfo, 
 			removed := ti
 
 			// Remove matched terminal while preserving order. 保持顺序移除匹配终端。
-			s.TerminalInfos = append(s.TerminalInfos[:i], s.TerminalInfos[i+1:]...)
+			s.TerminalInfos = slices.Delete(s.TerminalInfos, i, i+1)
 			return removed, true
 		}
 	}
@@ -120,7 +123,7 @@ func sessionRemoveLatestTerminalByToken(s *Session, tokenValue string) (Terminal
 			removed := ti
 
 			// Remove matched terminal while preserving order. 保持顺序移除匹配终端。
-			s.TerminalInfos = append(s.TerminalInfos[:i], s.TerminalInfos[i+1:]...)
+			s.TerminalInfos = slices.Delete(s.TerminalInfos, i, i+1)
 			return removed, true
 		}
 	}
@@ -153,6 +156,7 @@ func sessionRemoveOldestTerminal(s *Session, device ...string) (TerminalInfo, bo
 	// Remove first terminal when no device filter. 无设备过滤时移除第一个终端。
 	if len(device) == 0 {
 		first := s.TerminalInfos[0]
+		s.TerminalInfos[0] = TerminalInfo{}
 		s.TerminalInfos = s.TerminalInfos[1:]
 		return first, true
 	}
@@ -164,7 +168,7 @@ func sessionRemoveOldestTerminal(s *Session, device ...string) (TerminalInfo, bo
 			removed := ti
 
 			// Remove matched terminal while preserving order. 保持顺序移除匹配终端。
-			s.TerminalInfos = append(s.TerminalInfos[:i], s.TerminalInfos[i+1:]...)
+			s.TerminalInfos = slices.Delete(s.TerminalInfos, i, i+1)
 			return removed, true
 		}
 	}
@@ -175,9 +179,8 @@ func sessionRemoveOldestTerminal(s *Session, device ...string) (TerminalInfo, bo
 
 // removeAllTerminals removes all terminals. removeAllTerminals 移除全部终端信息。
 func sessionRemoveAllTerminals(s *Session) []TerminalInfo {
-	// Copy removed terminals. 拷贝被移除终端。
-	removed := make([]TerminalInfo, len(s.TerminalInfos))
-	copy(removed, s.TerminalInfos)
+	// Transfer the entire list without copying its entries. 整体移交列表，避免复制全部终端。
+	removed := s.TerminalInfos
 
 	// Clear terminal list. 清空终端列表。
 	s.TerminalInfos = []TerminalInfo{}

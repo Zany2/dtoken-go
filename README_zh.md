@@ -91,6 +91,7 @@ func main() {
         AuthType("user").
         TokenName("Authorization").
         Timeout(7200).
+        RenewMaxRefresh(3600).
         IsPrintBanner(false).
         Build()
     if err != nil {

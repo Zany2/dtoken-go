@@ -34,19 +34,23 @@ Auth.Manager() 返回共享的底层引擎，引擎开始关闭后返回 nil。N
 
 从已构建的 Auth 获取 Manager，不直接创建 Manager 零值。Manager.GetConfig() 与 Auth.Config() 均返回独立快照；构建时固定 AuthType、KeyPrefix 及其他配置。需要调整配置时构建新实例，再按生命周期约定替换。
 
-`Manager.GetStrategy()` 同样返回快照。修改返回值不会改变正在运行的 Session 创建、权限或角色匹配逻辑；自定义策略通过构建期 `WithStrategy` 注入。函数闭包捕获的状态不会被复制，其并发安全仍由调用方负责。
+`WithStrategy(s)` 在创建选项时复制策略并补齐默认钩子。之后修改 `s` 不会影响复用该选项的 Builder 或其克隆。每个 Manager 持有独立的策略副本，`Manager.GetStrategy()` 返回快照。函数闭包捕获的状态仍由调用方负责并发安全。
+
+构建器在执行 `ManagerOption` 前确定存储命名空间。若选项主动关闭候选 Manager，后续选项停止执行，`Build()` 和 `BuildInstance()` 返回 `ErrManagerNotFound`，不会注册该实例。
 
 ## 资源所有权
 
 | 场景 | 所有权与关闭行为 |
 | --- | --- |
 | 构建成功 | 存储、日志和任务池默认归引擎管理，包括显式传入的组件 |
-| 装配失败 | 工厂创建的组件会清理；显式传入的组件仍归调用方 |
+| 装配失败 | 构建器清理工厂返回的池、存储和日志器，包括与错误同时返回的非空组件。构建器不会关闭显式注入的组件 |
 | 注册竞争失败 | 已完成装配的候选实例按 ComponentOwnership 关闭，已注册的实例保持不变 |
 | WithComponentOwnership | 完整指定所有权，false 字段归调用方管理 |
 | Builder.Clone | 复制配置；显式传入的组件、访问提供器和回调内部状态仍共享 |
 | New(existingManager) | 与已有门面共享引擎生命周期；不会获得独立资源 |
 | 能力 Service | 借用构造器传入的组件，不关闭它们；事件发布器不会转移所有权 |
+
+工厂或构建选项发生 panic 时，构建器会先清理已取得的工厂资源，再向调用方传播原始 panic。选项直接调用 `CloseManager()` 时，关闭行为遵循当时生效的组件所有权设置。
 
 单个引擎的资源关闭是幂等的，但不会对多个引擎共享的组件做全局引用计数。多个 Auth 使用同一存储、日志或任务池时，应明确将相应所有权设为 false，由应用在全部使用者结束后关闭。需要独立组件时，使用每次创建新实例的组件工厂。
 
@@ -110,9 +114,11 @@ nonce、oauth2、ticket、shortkey 提供内置实现，通过编译期断言验
 
 Capabilities 的字段接受服务接口，自定义服务可直接注入。未绑定服务或带类型的 nil 返回原有模块未启用结果；布尔检查返回 false。请求上下文方法 `dCtx.WithCapabilities(nil)` 保留已有绑定，`dCtx.WithCapabilities(&requestcontext.Capabilities{})` 显式清空绑定。框架选项则接收值，例如 `gindt.WithCapabilities(requestcontext.Capabilities{Nonce: service})`。请求适配器更换时保留绑定，认证实例更换时清空能力绑定。
 
-独立 Service 的生命周期由调用方管理。向 NewService 传入 Auth 作为事件发布器，只建立事件联系；直接调用 Service 时仍须保证其借用的存储和编解码器可用。DTokenContext 绑定了 Manager 时，直接调用其 Nonce、OAuth2、Ticket、ShortKey 分组也会在引擎开始关闭后返回 ErrManagerNotFound，布尔检查返回 false；未绑定 Manager 的上下文仍可调用显式绑定的独立能力服务。需要当前登录身份的能力操作仍要求有效认证绑定。
+独立 Service 的生命周期由调用方管理。向 NewService 传入 Auth 作为事件发布器，只建立事件联系；直接调用 Service 时仍须保证其借用的存储和编解码器可用。DTokenContext 绑定了 Manager 时，直接调用其 Nonce、OAuth2、Ticket、ShortKey 分组会在 Manager 未初始化或已开始关闭时返回 `ErrManagerNotFound`，布尔检查返回 `false`。未绑定 Manager 的上下文仍可调用显式绑定的独立能力服务。需要当前登录身份的能力操作仍要求有效认证绑定。
 
-读取当前请求 Token 或操作 Cookie 的方法要求未关闭的 Manager 和有效请求适配器：Manager 缺失或关闭时返回 ErrManagerNotFound，请求适配器缺失（包括带类型的 nil）时返回 ErrInvalidParam。无错误返回值的 Token 提取返回空字符串，布尔认证检查返回 false，直接 Cookie 写入不执行操作。Cookie 登录在写入认证状态之前检查绑定。Auth.Login、Refresh 等使用显式参数的操作只要求未关闭的 Manager，不要求请求适配器。
+读取当前请求 Token 或操作 Cookie 前，框架先检查 Manager，再检查请求适配器。Manager 缺失、未初始化或已开始关闭时返回 `ErrManagerNotFound`。请求适配器缺失（包括带类型的 nil）时返回 `ErrInvalidParam`。绑定有效但未提取到 Token 时，`Auth.CheckLogin` 和角色、权限的 `Check*` 方法返回 `ErrNotLogin`。
+
+绑定无效时，`GetTokenValue` 返回空字符串，布尔认证检查返回 `false`，直接 Cookie 写入不执行操作。Cookie 登录在写入认证状态之前检查绑定。`Auth.Login`、`Refresh` 等使用显式参数的操作只要求已初始化且未关闭的 Manager，无需请求适配器。
 
 Ticket 和 ShortKey 的 AuthType 身份比较与存储键一致：`user` 与 `user:` 等价，已有载荷无需迁移；创建结果保留调用方传入的 AuthType 形式。比较只忽略一个末尾冒号，不合并空白或其他不同名称。组合能力时建议使用 Auth.Config() 中的 AuthType 和 KeyPrefix。
 
