@@ -25,8 +25,8 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	frameworks := []string{"gin", "beego", "chi", "echo", "fiber", "gf", "hertz", "kratos"}
-	gfIdentity := map[string]bool{"GetCurrentIdentity": true, "GetCurrentLoginID": true, "GetCurrentAuthType": true}
+	frameworks := []string{"gin", "beego", "chi", "echo", "fiber", "gf", "go-zero", "hertz", "kratos"}
+	verifiedIdentity := map[string]bool{"GetCurrentIdentity": true, "GetCurrentLoginID": true, "GetCurrentAuthType": true}
 	coverage := make(map[string]map[string]bool)
 	operations := make(map[string]bool)
 	for _, framework := range frameworks {
@@ -56,8 +56,8 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 					continue
 				}
 				methods[operation] = true
-				// Only GoFrame publishes a verified middleware identity in its native request context. 仅 GoFrame 在原生请求上下文中提供中间件已验证的身份。
-				if framework == "gf" && gfIdentity[operation] {
+				// Verified identities are available in GoFrame and go-zero. GoFrame 和 go-zero 提供已验证的请求身份。
+				if (framework == "gf" || framework == "go-zero") && verifiedIdentity[operation] {
 					continue
 				}
 				operations[operation] = true
@@ -69,9 +69,11 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 		coverage[framework] = methods
 	}
 
-	for operation := range gfIdentity {
-		if !coverage["gf"][operation] {
-			t.Errorf("gf missing verified request identity operation %s", operation)
+	for _, framework := range []string{"gf", "go-zero"} {
+		for operation := range verifiedIdentity {
+			if !coverage[framework][operation] {
+				t.Errorf("%s missing verified request identity operation %s", framework, operation)
+			}
 		}
 	}
 

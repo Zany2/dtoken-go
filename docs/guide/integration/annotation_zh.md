@@ -118,7 +118,9 @@ r.GET("/comment/send",
 | Echo、Chi | OR | AND | AND |
 | Kratos、Beego | AND | AND | 无路由组助手 |
 
-八个框架都在创建静态中间件和注解处理器时保存规则快照。Beego 使用 `RouteAccessHandlerFromAnnotations` 保存首个注解，其他七个框架使用 `GetHandler`。后续修改注解、角色或权限切片不会改变已注册的规则。按请求改变规则时，请使用 `AccessMiddleware` 和 `WithRouteAccessHandler`。
+上表中的八个框架都在创建静态中间件和注解处理器时保存规则快照。Beego 使用 `RouteAccessHandlerFromAnnotations` 保存首个注解，其他七个框架使用 `GetHandler`。后续修改注解、角色或权限切片不会改变已注册的规则。按请求改变规则时，请使用 `AccessMiddleware` 和 `WithRouteAccessHandler`。
+
+go-zero 通过 [`.api` 中的 `@doc` 或原生中间件](go-zero_zh.md) 声明鉴权条件。
 
 GoFrame 的注解列指 `Annotation`。使用 [GoFrame V2 结构体路由](goframe_zh.md) 时，`g.Meta` 的角色和权限标签分别用 `|` 表示 OR、`&` 表示 AND，同一标签内不能混用。
 

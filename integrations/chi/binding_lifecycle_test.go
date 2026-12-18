@@ -16,7 +16,7 @@ func TestMemoryCapabilityRebinding(t *testing.T) {
 		req.Header.Set(name, token)
 		c := NewChiContext(httptest.NewRecorder(), req).(*ChiContext)
 		return func(mgr *manager.Manager) *corecontext.DTokenContext {
-			c = NewChiContext(c.w, c.r).(*ChiContext)
+			c = NewChiContext(c.GetRawResponseWriter(), c.GetRawRequest()).(*ChiContext)
 			return getDTokenContext(c, mgr)
 		}
 	})

@@ -602,7 +602,7 @@ func TestChiReviewClosedRequestManager(t *testing.T) {
 			chiCtx := NewChiContext(w, r).(*ChiContext)
 			getDTokenContext(chiCtx, closed)
 			called := false
-			check.build()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })).ServeHTTP(w, chiCtx.r)
+			check.build()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })).ServeHTTP(w, chiCtx.GetRawRequest())
 			if called || w.Code != http.StatusNotFound {
 				t.Fatalf("called=%v status=%d, want false,404", called, w.Code)
 			}

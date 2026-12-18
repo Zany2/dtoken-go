@@ -37,6 +37,7 @@ Documentation conventions: `dt` or `dtoken` names the root package, `auth` is a 
 
 - [Framework Integration](guide/integration/framework-integration.md) - core API plus `integrations/*` middleware usage
 - [GoFrame V2 controller authorization](guide/integration/goframe.md) - login, role, permission and restriction checks with g.Meta
+- [go-zero REST route authorization](guide/integration/go-zero.md) - generate rules from `@doc` or use native middleware
 - [Annotations](guide/integration/annotation.md) - Annotation-style middleware guide
 - [Component Ecosystem](guide/integration/component-ecosystem.md) - Storage, codec, logger, Token generator, and goroutine pool
 - [Redis Storage](guide/integration/redis-storage.md) - Redis storage configuration guide
@@ -70,6 +71,7 @@ The November 2026 [performance](design/performance-acceptance_zh.md), [memory re
 - [gin](../examples/gin/) - Gin integration example
 - [gin_core_app](../tests/gin_core_app/) - Gin core flow testing app
 - [gf](../examples/gf/) - GoFrame integration example
+- [go-zero](../examples/go-zero/) - go-zero integration example
 - [beego](../examples/beego/) - Beego integration example
 - [echo](../examples/echo/) - Echo integration example
 - [fiber](../examples/fiber/) - Fiber integration example

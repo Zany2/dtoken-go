@@ -10,14 +10,14 @@
 
 实例选择顺序：显式 WithAuth/WithManager；已有请求实例；显式配置的 ManagerResolver。WithAuthType 通过配置的解析器切换认证类型，未配置解析器时只能匹配当前请求的认证类型。请求未绑定实例且未配置解析器时返回 ErrManagerNotFound。未指定覆盖的中间件保留请求实例与能力绑定；切换实例时清空能力绑定。
 
-`BeforeAuthHandler` 用于查看 `AuthHandleRequest` 元数据并控制流程：`req.Next()` 跳过当前 DToken 校验并继续下游处理；`req.Exit()` 在自定义处理后结束当前 DToken 流程。正常返回且未处理或中止请求时，继续按原中间件规则校验。修改该请求的 `AuthType`、`CheckLogin`、`CheckDisable`、`Permissions`、`Roles` 或 `LogicType` 不会改变校验规则。需要动态规则时，使用 `AccessMiddleware` 配合 `WithRouteAccessHandler`，修改其中的 `RouteAccessRequest`。八个框架适配器均遵循这一约定。
+`BeforeAuthHandler` 用于查看 `AuthHandleRequest` 元数据并控制流程：`req.Next()` 跳过当前 DToken 校验并继续下游处理；`req.Exit()` 在自定义处理后结束当前 DToken 流程。正常返回且未处理或中止请求时，继续按原中间件规则校验。修改该请求的 `AuthType`、`CheckLogin`、`CheckDisable`、`Permissions`、`Roles` 或 `LogicType` 不会改变校验规则。需要动态规则时，使用 `AccessMiddleware` 配合 `WithRouteAccessHandler`，修改其中的 `RouteAccessRequest`。go-zero 有独立的 [RouteRule 与 DynamicAccessMiddleware 接入方式](go-zero_zh.md)。
 
 WithAuth 返回 (AuthOption, error)，Context 返回 (中间件, error)。启动服务前应检查绑定错误；下文初始化片段放在返回 error 的函数中使用。
 
 
 ## 登录校验与封禁检查
 
-`AuthMiddleware` 只检查凭据有效性，不隐式读取账号或设备封禁。需要这些访问限制时，使用 `AccessMiddleware` 显式设置 `CheckDisable`；该选项同时检查账号、设备类型与具体设备，并复用已读取的 Token 身份。服务封禁仍由业务入口按服务名称检查。
+`AuthMiddleware` 只检查凭据有效性，不隐式读取账号或设备封禁。需要这些访问限制时，使用 `AccessMiddleware` 显式设置 `CheckDisable`；该选项同时检查账号、设备类型与具体设备，并复用已读取的 Token 身份。GoFrame 和 go-zero 可在路由元数据中直接声明服务封禁检查。
 
 下面的 Gin 示例假定已通过 `RegisterDTokenContextMiddleware` 绑定实例：
 
@@ -46,6 +46,7 @@ go get github.com/Zany2/dtoken-go/integrations/echo
 go get github.com/Zany2/dtoken-go/integrations/fiber
 go get github.com/Zany2/dtoken-go/integrations/chi
 go get github.com/Zany2/dtoken-go/integrations/gf
+go get github.com/Zany2/dtoken-go/integrations/go-zero
 go get github.com/Zany2/dtoken-go/integrations/hertz
 go get github.com/Zany2/dtoken-go/integrations/kratos
 go get github.com/Zany2/dtoken-go/integrations/beego
@@ -56,6 +57,10 @@ go get github.com/Zany2/dtoken-go/integrations/beego
 以下片段使用已构建的实例，省略服务启动与业务凭据验证。完整示例中的演示账号应在真实应用中替换为经过验证的身份。
 
 框架包提供中间件、请求上下文助手及共享 HTTP 类型，`NewBuilder` 转发根包构建器。实例、默认体系和 AuthType 选择 API 均从根包导入。下面的示例显式绑定实例，完整可运行示例位于 `examples/`。
+
+### go-zero
+
+参见 [go-zero REST 接入](go-zero_zh.md)，支持 `.api` 的 `@doc` 声明、原生 `rest.Middleware` 和 Logic 身份复用。
 
 ### GoFrame
 
@@ -450,6 +455,7 @@ Query Token 仅读取 URL 查询参数，Body Token 仅读取 URL 编码或 mult
 | Fiber | `github.com/Zany2/dtoken-go/integrations/fiber` | `fiberdt` |
 | Chi | `github.com/Zany2/dtoken-go/integrations/chi` | `chidt` |
 | GoFrame | `github.com/Zany2/dtoken-go/integrations/gf` | `gfdt` |
+| go-zero | `github.com/Zany2/dtoken-go/integrations/go-zero` | `gozerodt` |
 | Hertz | `github.com/Zany2/dtoken-go/integrations/hertz` | `hertzdt` |
 | Kratos | `github.com/Zany2/dtoken-go/integrations/kratos` | `kratosdt` |
 | Beego | `github.com/Zany2/dtoken-go/integrations/beego` | `beegodt` |

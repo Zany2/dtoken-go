@@ -27,7 +27,7 @@ func TestIntegrationFacadeForwarding(t *testing.T) {
 	if len(canonical) == 0 {
 		t.Fatal("no canonical request forwarding methods found")
 	}
-	for _, framework := range []string{"beego", "chi", "echo", "fiber", "gf", "hertz", "kratos"} {
+	for _, framework := range []string{"beego", "chi", "echo", "fiber", "gf", "go-zero", "hertz", "kratos"} {
 		t.Run(framework, func(t *testing.T) {
 			actual := integrationForwarding(t, filepath.Join(root, framework))
 			for name, want := range canonical {

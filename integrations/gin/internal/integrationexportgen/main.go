@@ -16,7 +16,15 @@ const (
 
 var exportFiles = []string{"error_export.go", "export.go"}
 
-var targetPackages = []string{"beego", "chi", "echo", "fiber", "gf", "hertz", "kratos"}
+var targetPackages = []string{"beego", "chi", "echo", "fiber", "gf", "gozero", "hertz", "kratos"}
+
+// targetDirectory maps package identifiers to integration module directories. targetDirectory 将包标识符映射到适配模块目录。
+func targetDirectory(pkg string) string {
+	if pkg == "gozero" {
+		return "go-zero"
+	}
+	return pkg
+}
 
 func main() {
 	checkOnly := flag.Bool("check", false, "verify repository exports without writing / 只检查仓库导出，不写文件")
@@ -33,7 +41,7 @@ func main() {
 				fail("render "+packageName+" "+exportFile, err)
 			}
 
-			targetPath := filepath.Join("..", packageName, exportFile)
+			targetPath := filepath.Join("..", targetDirectory(packageName), exportFile)
 			if err = writeOrCheck(targetPath, output, *checkOnly); err != nil {
 				fail("write "+targetPath, err)
 			}
@@ -45,7 +53,7 @@ func main() {
 		fail("read canonical request facades", err)
 	}
 	for _, packageName := range targetPackages {
-		if err := syncFacades(filepath.Join("..", packageName), canonical, packageName, *checkOnly); err != nil {
+		if err := syncFacades(filepath.Join("..", targetDirectory(packageName)), canonical, packageName, *checkOnly); err != nil {
 			fail("sync "+packageName+" request facades", err)
 		}
 	}

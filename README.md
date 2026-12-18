@@ -28,7 +28,7 @@ DToken-Go is an authentication and authorization framework for Go applications, 
 You can use it for:
 
 - Admin systems, user centers, open platforms, and other systems that need unified authentication and authorization.
-- Login and permission integration for Gin, Echo, Fiber, Chi, GoFrame, Hertz, Kratos, Beego, and other Go Web projects.
+- Login and permission integration for Gin, Echo, Fiber, Chi, GoFrame, go-zero, Hertz, Kratos, Beego, and other Go Web projects.
 - Microservice gateways, centralized authentication centers, cross-system SSO, and unified logout.
 - Login state and session management across apps, mini-programs, web clients, multiple devices, and multiple terminals.
 - QR confirmation, one-time access, temporary authorization, short-link credentials, and third-party Token validation.
@@ -182,7 +182,7 @@ On application shutdown, stop accepting requests and drain active handlers befor
 
 ## Web Framework Integration
 
-Gin, Echo, Fiber, Chi, GoFrame, Hertz, Kratos, and Beego are supported. Build instances from the root package and inject them through framework `WithAuth`. The Gin example below uses `Context(auth)` to bind an instance to requests and `RequireLogin()` to protect routes.
+Gin, Echo, Fiber, Chi, GoFrame, go-zero, Hertz, Kratos, and Beego are supported. Build instances from the root package and inject them through framework `WithAuth`. The Gin example below uses `Context(auth)` to bind an instance to requests and `RequireLogin()` to protect routes.
 
 The example `/login` endpoint uses a fixed demo account to illustrate token issuance. Applications should verify identity before calling `LoginID`.
 
@@ -343,6 +343,7 @@ Maintainers can start with [architecture](docs/design/architecture.md), then use
 | [examples/fiber](examples/fiber/) | Fiber framework integration example |
 | [examples/chi](examples/chi/) | Chi framework integration example |
 | [examples/gf](examples/gf/) | GoFrame framework integration example |
+| [examples/go-zero](examples/go-zero/) | [go-zero REST and `@doc` route checks](docs/guide/integration/go-zero.md) |
 | [examples/hertz](examples/hertz/) | Hertz framework integration example |
 | [examples/kratos](examples/kratos/) | Kratos framework integration example |
 | [examples/beego](examples/beego/) | Beego framework integration example |

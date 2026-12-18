@@ -7,7 +7,7 @@ go generate
 go run ./internal/integrationexportgen -check
 ```
 
-The generator synchronizes common exports and grouped request forwarding to Beego, Chi, Echo, Fiber, GoFrame, Hertz and Kratos. It adds no runtime dependency between integrations. 生成器向七个框架同步公共导出和分组请求转发，不增加框架之间的运行时依赖。
+The generator synchronizes common exports and grouped request forwarding to Beego, Chi, Echo, Fiber, GoFrame, go-zero, Hertz and Kratos. It adds no runtime dependency between integrations. 生成器向八个框架同步公共导出和分组请求转发，不增加框架之间的运行时依赖。
 
 ## Canonical source / 标准源
 

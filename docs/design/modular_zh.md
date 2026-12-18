@@ -38,7 +38,8 @@
 | --- | --- | --- |
 | 根模块 | 根门面、internal、contract、config、errors、event、四个能力包、httpauth，以及下列子模块之外的基础组件 | 保持认证核心及基础能力的统一版本 |
 | 可选组件 | codec/jsonv2、codec/msgpack、logging/gf、storage/redis | 隔离可选依赖或工具链要求 |
-| 框架集成 | integrations 下的八个框架目录 | 隔离框架依赖并单独发布 |
+| 框架集成 | integrations 下的九个框架目录 | 隔离框架依赖并单独发布 |
+| 路由规则生成器 | tools/goctl-dtoken | 在开发阶段读取 goctl 插件输入，生成 go-zero 规则 |
 | SSO | sso、sso/storage/redis | 独立子系统和存储扩展 |
 | 示例与应用测试 | examples 下的应用、tests/gin_core_app、tests/gin_core_flow | 隔离应用依赖，不作为核心运行时依赖 |
 
@@ -57,7 +58,7 @@
 - 根目录 architecture_test.go 通过仓库内直接导入白名单约束契约、配置、错误、事件、内部工具、引擎、能力、HTTP 公共层、组件及 internal/builder 装配代码；HTTP 与框架另有禁止依赖规则。
 - 检查扫描非 _test.go 的 Go 文件，源码仓库中存在的独立组件和框架子模块也参与扫描。发布后的根模块没有 integrations 目录时跳过框架扫描；组件父目录仍检查其保留的内置实现。
 - architecture_integrations_test.go 检查各框架请求操作名称的覆盖范围，不替代签名或行为验证。
-- Gin 导出生成器同步两个共享导出文件，以及其他七个框架的分组请求转发。Gin 为标准源，原生适配器、中间件、上下文解析和支持命名空间的查询继续手动维护。扩展生成器后应先执行一次生成，再使用 `-check`；检查模式只报告尚未迁移或不同步的转发，不修改文件。见[生成器说明](../../integrations/gin/internal/integrationexportgen/README.md)。
+- Gin 导出生成器同步两个共享导出文件，以及其他八个框架的分组请求转发。Gin 为标准源，原生适配器、中间件、上下文解析和支持命名空间的查询继续手动维护。扩展生成器后应先执行一次生成，再使用 `-check`；检查模式只报告尚未迁移或不同步的转发，不修改文件。见[生成器说明](../../integrations/gin/internal/integrationexportgen/README.md)。
 - CI 中的独立模块及仓库外消费者检查验证工作区之外的依赖解析和公开使用方式。
 
 导入检查不分析第三方依赖的传递关系，不替代公开 API、编译或功能行为验证。功能校验按对应模块另行进行。

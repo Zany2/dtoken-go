@@ -30,6 +30,7 @@ var facadeTargets = map[string]facadeTarget{
 	"echo":   {"echo4.Context", `echo4 "github.com/labstack/echo/v4"`, "Echo", false},
 	"fiber":  {"*gofiber.Ctx", `gofiber "github.com/gofiber/fiber/v2"`, "Fiber", false},
 	"gf":     {"context.Context", `"context"`, "GF", true},
+	"gozero": {"context.Context", `"context"`, "go-zero", true},
 	"hertz":  {"*hertzapp.RequestContext", `hertzapp "github.com/cloudwego/hertz/pkg/app"`, "Hertz", false},
 	"kratos": {"context.Context", `"context"`, "Kratos", true},
 }
