@@ -117,7 +117,7 @@ Manager owns account coordination, Token maintenance, and runtime shutdown state
 
 `httpauth` owns common checks, Manager resolution, and error mapping. `httpauth/context` owns request token extraction, Cookie operations, authentication operations, and capability bindings. Frameworks supply request adapters rather than reimplementing domain rules.
 
-The eight framework directories are `beego`, `chi`, `echo`, `fiber`, `gf`, `gin`, `hertz`, and `kratos`. They share this file layout:
+The nine framework directories are `beego`, `chi`, `echo`, `fiber`, `gf`, `gin`, `go-zero`, `hertz`, and `kratos`. Most follow this layout.
 
 | File | Responsibility |
 | --- | --- |
@@ -127,6 +127,8 @@ The eight framework directories are `beego`, `chi`, `echo`, `fiber`, `gf`, `gin`
 | `annotation.go` | Translate annotations into request checks |
 | `context_facade.go`, `context_*_facade.go` | Expose operations accepting native framework contexts |
 | `export.go`, `error_export.go` | Consistent convenience exports of public types, constants, and errors |
+
+go-zero binds instances in `options.go` and handles route tables in `rules.go`. `tools/goctl-dtoken` and GoFrame share `internal/accessrule`. Chi and go-zero share the standard HTTP adapter in `internal/httpadapter`.
 
 The two Gin export files are canonical sources. `integrations/gin/internal/integrationexportgen` maintains their generated counterparts in other frameworks. It does not generate middleware, request adapters, or all facade methods. New shared operations require corresponding framework entry points and maintenance of existing coverage checks.
 

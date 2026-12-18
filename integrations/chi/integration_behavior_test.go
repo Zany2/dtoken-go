@@ -194,7 +194,7 @@ func TestChiContextFacadeUsesCachedManager(t *testing.T) {
 	request.Header.Set(mgr.GetConfig().TokenName, token)
 	chiContext := NewChiContext(httptest.NewRecorder(), request).(*ChiContext)
 	getDTokenContext(chiContext, mgr)
-	requestContext := chiContext.r.Context()
+	requestContext := chiContext.GetRawRequest().Context()
 
 	if got, err := GetTokenValueByCtx(requestContext); err != nil || got != token {
 		t.Fatalf("GetTokenValueByCtx() = %q, %v, want token", got, err)

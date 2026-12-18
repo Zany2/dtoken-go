@@ -64,7 +64,7 @@ func GetHandler(handler http.HandlerFunc, annotations ...*Annotation) http.Handl
 			}
 		}
 		if handler != nil {
-			handler(w, c.r)
+			handler(w, c.GetRawRequest())
 		}
 	}
 }
@@ -184,7 +184,7 @@ func requestScope(w http.ResponseWriter, r *http.Request, authType ...string) (*
 	}
 	c := NewChiContext(w, r).(*ChiContext)
 	scope := getDTokenContext(c, mgr)
-	return scope, c.r.Context(), nil
+	return scope, c.GetRawRequest().Context(), nil
 }
 
 // GetLoginIDFromRequest gets login ID from request GetLoginIDFromRequest 从请求获取登录 ID

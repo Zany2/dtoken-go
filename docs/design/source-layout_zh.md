@@ -117,7 +117,7 @@ Manager 分别持有账号协调、Token 维护和运行时关闭状态。这些
 
 `httpauth` 负责公共检查、Manager 解析和错误映射；`httpauth/context` 负责请求中的 Token 获取、Cookie 操作、认证操作和能力绑定。框架提供请求适配器，不在框架目录中重写领域规则。
 
-八个框架目录为 `beego`、`chi`、`echo`、`fiber`、`gf`、`gin`、`hertz`、`kratos`。共同的文件组织如下：
+九个框架目录为 `beego`、`chi`、`echo`、`fiber`、`gf`、`gin`、`go-zero`、`hertz`、`kratos`。多数适配器采用以下文件组织。
 
 | 文件 | 职责 |
 | --- | --- |
@@ -127,6 +127,8 @@ Manager 分别持有账号协调、Token 维护和运行时关闭状态。这些
 | `annotation.go` | 将注解配置转换为请求鉴权检查 |
 | `context_facade.go`、`context_*_facade.go` | 提供框架原生上下文的操作快捷入口 |
 | `export.go`、`error_export.go` | 统一公共类型、常量及错误的便捷导出 |
+
+go-zero 使用 `options.go` 绑定实例，`rules.go` 处理路由表。`tools/goctl-dtoken` 和 GoFrame 复用 `internal/accessrule` 解析规则，Chi 与 go-zero 复用 `internal/httpadapter` 适配标准 HTTP 请求。
 
 Gin 的两个导出文件是标准源，`integrations/gin/internal/integrationexportgen` 维护其余框架的对应生成文件。该生成器不生成中间件、请求适配器或全部门面方法。新增共享操作需要同步对应框架入口，并维护现有覆盖检查。
 

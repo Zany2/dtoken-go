@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+// TestTargetDirectory checks package names that differ from their module path. TestTargetDirectory 校验包名与模块路径不同的目录映射。
+func TestTargetDirectory(t *testing.T) {
+	if targetDirectory("gozero") != "go-zero" || targetDirectory("chi") != "chi" {
+		t.Fatal("unexpected integration directory")
+	}
+}
+
 const testSource = `// source-only comment
 //go:generate go run ./internal/integrationexportgen
 package gin

@@ -228,14 +228,14 @@ func RegisterDTokenContextMiddleware(opts ...AuthOption) func(http.Handler) http
 				return
 			}
 
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
+			mgr, err := resolveRequestManager(chiCtx.GetRawRequest(), options.Manager, options.AuthType, options.ManagerResolver)
 			if err != nil {
 				failAuthentication(chiCtx, err, options.FailFunc)
 				return
 			}
 
 			_ = getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			next.ServeHTTP(w, chiCtx.r)
+			next.ServeHTTP(w, chiCtx.GetRawRequest())
 		})
 	}
 }
@@ -277,7 +277,7 @@ func staticMiddleware(options *AuthOptions, rules authcheck.Request, includePath
 			if options.BeforeAuthHandler != nil {
 				hook := newAuthHandleRequest(options, func() {
 					if !c.IsAborted() {
-						next.ServeHTTP(w, c.r)
+						next.ServeHTTP(w, c.GetRawRequest())
 					}
 				}, nil)
 				hook.CheckLogin = rules.CheckLogin
@@ -286,7 +286,7 @@ func staticMiddleware(options *AuthOptions, rules authcheck.Request, includePath
 				if includePath {
 					hook.Permissions = append(hook.Permissions, c.GetPath())
 				}
-				if runBeforeAuthHandler(w, c.r, options, hook) || c.IsAborted() {
+				if runBeforeAuthHandler(w, c.GetRawRequest(), options, hook) || c.IsAborted() {
 					return
 				}
 			}
@@ -308,7 +308,7 @@ func staticMiddleware(options *AuthOptions, rules authcheck.Request, includePath
 					return
 				}
 			}
-			next.ServeHTTP(w, c.r)
+			next.ServeHTTP(w, c.GetRawRequest())
 		})
 	}
 }
@@ -324,7 +324,7 @@ func AccessMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
 			}
 			access := newRouteAccessRequest(options)
 			if options.RouteAccessHandler != nil {
-				options.RouteAccessHandler(w, c.r, access)
+				options.RouteAccessHandler(w, c.GetRawRequest(), access)
 				if c.IsAborted() {
 					return
 				}
@@ -339,30 +339,30 @@ func AccessMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
 					return
 				}
 			}
-			next.ServeHTTP(w, c.r)
+			next.ServeHTTP(w, c.GetRawRequest())
 		})
 	}
 }
 
 // checkRequest uses the request updated by context binding and hooks. checkRequest 使用上下文绑定及钩子更新后的请求。
 func checkRequest(c *ChiContext, options *AuthOptions, authType string, req authcheck.Request) error {
-	mgr, err := resolveRequestManager(c.r, options.Manager, authType, options.ManagerResolver)
+	mgr, err := resolveRequestManager(c.GetRawRequest(), options.Manager, authType, options.ManagerResolver)
 	if err != nil {
 		return err
 	}
 	scope := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
 	req.TokenValue = scope.GetTokenValue()
-	_, err = authcheck.CheckAndGetLoginID(c.r.Context(), mgr, req, authcheck.AccessOptions{})
+	_, err = authcheck.CheckAndGetLoginID(c.GetRawRequest().Context(), mgr, req, authcheck.AccessOptions{})
 	return err
 }
 
 // failAuthentication passes the latest request to the failure handler. failAuthentication 将最新请求传给失败处理器。
 func failAuthentication(c *ChiContext, err error, failFunc func(http.ResponseWriter, *http.Request, error)) {
 	if failFunc != nil {
-		failFunc(c.w, c.r, err)
+		failFunc(c.GetRawResponseWriter(), c.GetRawRequest(), err)
 		return
 	}
-	writeErrorResponse(c.w, err)
+	writeErrorResponse(c.GetRawResponseWriter(), err)
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -457,8 +457,8 @@ func resolveRequestManager(r *http.Request, explicit *manager.Manager, authType 
 func prepareRequestContext(w http.ResponseWriter, r *http.Request) *ChiContext {
 	c := NewChiContext(w, r).(*ChiContext)
 	if cached, ok := GetDTokenContext(r); ok {
-		if previous := cached.GetRequestContext(); previous != nil {
-			c.aborted = previous.IsAborted()
+		if previous := cached.GetRequestContext(); previous != nil && previous.IsAborted() {
+			c.Abort()
 		}
 		c.Set(DTokenCtxKey, cached.WithRequestContext(c))
 	}
@@ -467,7 +467,7 @@ func prepareRequestContext(w http.ResponseWriter, r *http.Request) *ChiContext {
 
 // getDTokenContext preserves bindings only when adapting the same authentication instance. getDTokenContext 仅在适配同一认证实例时保留能力绑定。
 func getDTokenContext(c *ChiContext, mgr *manager.Manager) *DContext.DTokenContext {
-	previous, ok := GetDTokenContext(c.r)
+	previous, ok := GetDTokenContext(c.GetRawRequest())
 	if ok && previous.GetManager() == mgr {
 		if previous.GetRequestContext() == c {
 			return previous

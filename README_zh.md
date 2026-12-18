@@ -28,7 +28,7 @@ DToken-Go 是一个面向 Go 应用的认证与授权框架，提供登录校验
 你可以把它用于：
 
 - 后台管理系统、用户中心、开放平台等需要统一认证授权的业务系统。
-- Gin、Echo、Fiber、Chi、GoFrame、Hertz、Kratos、Beego 等 Go Web 项目的登录与权限接入。
+- Gin、Echo、Fiber、Chi、GoFrame、go-zero、Hertz、Kratos、Beego 等 Go Web 项目的登录与权限接入。
 - 微服务网关、统一认证中心、跨系统单点登录和统一登出场景。
 - App、小程序、Web、多设备、多终端的登录态与会话管理。
 - 扫码确认、一次性访问、临时授权、短链接凭证和第三方系统 Token 校验。
@@ -182,7 +182,7 @@ func main() {
 
 ## Web 框架接入
 
-支持 Gin、Echo、Fiber、Chi、GoFrame、Hertz、Kratos 和 Beego。根包构建实例，框架通过 `WithAuth` 注入；下面的 Gin 示例使用 `Context(auth)` 绑定请求实例，再用 `RequireLogin()` 保护路由。
+支持 Gin、Echo、Fiber、Chi、GoFrame、go-zero、Hertz、Kratos 和 Beego。根包构建实例，框架通过 `WithAuth` 注入；下面的 Gin 示例使用 `Context(auth)` 绑定请求实例，再用 `RequireLogin()` 保护路由。
 
 示例的 `/login` 固定使用演示账号，只展示 Token 签发。实际应用应先验证身份，再调用 `LoginID`。
 
@@ -343,6 +343,7 @@ router.Use(gindt.RegisterDTokenContextMiddleware(context.Background(), options..
 | [examples/fiber](examples/fiber/) | Fiber 框架接入示例 |
 | [examples/chi](examples/chi/) | Chi 框架接入示例 |
 | [examples/gf](examples/gf/) | GoFrame 框架接入示例 |
+| [examples/go-zero](examples/go-zero/) | [go-zero REST 与 `@doc` 路由鉴权](docs/guide/integration/go-zero_zh.md) |
 | [examples/hertz](examples/hertz/) | Hertz 框架接入示例 |
 | [examples/kratos](examples/kratos/) | Kratos 框架接入示例 |
 | [examples/beego](examples/beego/) | Beego 框架接入示例 |

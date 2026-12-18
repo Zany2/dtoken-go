@@ -118,7 +118,9 @@ The defaults below apply within each list. When both roles and permissions are c
 | Echo, Chi | OR | AND | AND |
 | Kratos, Beego | AND | AND | No group helpers |
 
-All eight frameworks capture rules when creating static middleware and annotation handlers. Beego uses `RouteAccessHandlerFromAnnotations` to capture the first annotation. The other seven frameworks use `GetHandler`. Later changes to annotations or input slices leave registered rules unchanged. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`.
+The eight frameworks listed above capture rules when creating static middleware and annotation handlers. Beego uses `RouteAccessHandlerFromAnnotations` to capture the first annotation. The other seven frameworks use `GetHandler`. Later changes to annotations or input slices leave registered rules unchanged. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`.
+
+For go-zero use [`@doc` or native middleware](go-zero.md).
 
 The GoFrame annotation column refers to `Annotation`. For [GoFrame V2 struct routes](goframe.md), each `g.Meta` role or permission tag uses `|` for OR or `&` for AND. Use only one operator within each tag.
 

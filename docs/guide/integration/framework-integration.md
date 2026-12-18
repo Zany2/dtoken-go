@@ -10,11 +10,11 @@ Frameworks provide HTTP adapters, middleware, and request helpers. Their NewBuil
 
 Selection order: explicit WithAuth/WithManager, the bound request instance, then an explicitly configured ManagerResolver. WithAuthType selects a namespace through that resolver; without one, it must match the bound instance. A request without either a binding or a resolver returns ErrManagerNotFound. Checks without an override preserve instance and capability bindings; switching instances clears capability bindings.
 
-`BeforeAuthHandler` observes the `AuthHandleRequest` metadata and controls flow: `req.Next()` skips the current DToken checks and continues downstream; `req.Exit()` ends the current DToken flow after custom handling. Returning without handling or aborting the request continues the original middleware checks. Changing `AuthType`, `CheckLogin`, `CheckDisable`, `Permissions`, `Roles`, or `LogicType` on this request does not change those rules. For dynamic rules, use `AccessMiddleware` with `WithRouteAccessHandler` and modify its `RouteAccessRequest`. This distinction applies to all eight framework integrations.
+`BeforeAuthHandler` observes the `AuthHandleRequest` metadata and controls flow: `req.Next()` skips the current DToken checks and continues downstream; `req.Exit()` ends the current DToken flow after custom handling. Returning without handling or aborting the request continues the original middleware checks. Changing `AuthType`, `CheckLogin`, `CheckDisable`, `Permissions`, `Roles`, or `LogicType` on this request does not change those rules. For dynamic rules, use `AccessMiddleware` with `WithRouteAccessHandler` and modify its `RouteAccessRequest`. For go-zero, use [RouteRule and DynamicAccessMiddleware](go-zero.md) instead of the hooks described here.
 
 ## Login validation and restriction checks
 
-`AuthMiddleware` validates credentials without implicit account or device restriction reads. To enforce these restrictions, use `AccessMiddleware` and explicitly set `CheckDisable`. This checks the account, device type, and concrete device while reusing the token identity already read. Service restrictions still require service-specific business checks.
+`AuthMiddleware` validates credentials without implicit account or device restriction reads. To enforce these restrictions, use `AccessMiddleware` and explicitly set `CheckDisable`. This checks the account, device type, and concrete device while reusing the token identity already read. Service restrictions can be declared in GoFrame and go-zero route metadata.
 
 This Gin example assumes an instance is already bound through `RegisterDTokenContextMiddleware`:
 
@@ -43,6 +43,7 @@ go get github.com/Zany2/dtoken-go/integrations/echo
 go get github.com/Zany2/dtoken-go/integrations/fiber
 go get github.com/Zany2/dtoken-go/integrations/chi
 go get github.com/Zany2/dtoken-go/integrations/gf
+go get github.com/Zany2/dtoken-go/integrations/go-zero
 go get github.com/Zany2/dtoken-go/integrations/hertz
 go get github.com/Zany2/dtoken-go/integrations/kratos
 go get github.com/Zany2/dtoken-go/integrations/beego
@@ -53,6 +54,10 @@ WithAuth returns (AuthOption, error); Context returns (middleware, error). Check
 ## Minimal Framework Examples
 
 The following examples bind an Auth instance explicitly. Full runnable examples live under examples/.
+
+### go-zero
+
+See [go-zero REST integration](go-zero.md) for `.api` declarations, native `rest.Middleware` and identity access in Logic.
 
 ### GoFrame
 
@@ -449,6 +454,7 @@ Recommended aliases:
 | Fiber | `github.com/Zany2/dtoken-go/integrations/fiber` | `fiberdt` |
 | Chi | `github.com/Zany2/dtoken-go/integrations/chi` | `chidt` |
 | GoFrame | `github.com/Zany2/dtoken-go/integrations/gf` | `gfdt` |
+| go-zero | `github.com/Zany2/dtoken-go/integrations/go-zero` | `gozerodt` |
 | Hertz | `github.com/Zany2/dtoken-go/integrations/hertz` | `hertzdt` |
 | Kratos | `github.com/Zany2/dtoken-go/integrations/kratos` | `kratosdt` |
 | Beego | `github.com/Zany2/dtoken-go/integrations/beego` | `beegodt` |

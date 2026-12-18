@@ -46,7 +46,7 @@ Construction and required context reads now return errors for the caller to hand
 - BuildAndSetManager has been removed. Use Builder.AuthType(name).Build() for initialization, or BuildInstance() followed by SetAuth with error handling for explicit replacement.
 - SetAuth and SetManager now return error. Nil or closed instances return ErrManagerNotFound; a Manager without configuration returns ErrManagerInvalidType. Failed registration preserves the existing engine; registering the same open instance again returns nil.
 - Manager.GetConfig() and Auth.Config() return independent snapshots. Configure a new instance to change authentication settings; changing AuthType or KeyPrefix does not migrate stored data.
-- HTTP request paths borrow internal/engine configuration read-only, avoiding a copy on each check. integration_facade_architecture_test.go checks grouped facade destinations and arguments across all eight adapters.
+- HTTP request paths borrow internal/engine configuration read-only, avoiding a copy on each check. integration_facade_architecture_test.go checks grouped facade destinations and arguments across all nine adapters.
 
 ## Current boundaries
 

@@ -1,0 +1,37 @@
+syntax = "v1"
+
+type ProfileReq {
+    ID string `path:"id"`
+}
+
+@server (
+    prefix: /api
+)
+service user-api {
+    @handler Health
+    get /health
+
+    @doc (
+        authType: "user"
+    )
+    @handler Login
+    post /login
+
+    @doc (
+        auth: "true"
+        authType: "user"
+    )
+    @handler Me
+    get /me
+
+    @doc (
+        authType: "user"
+        role: "admin|editor"
+        permission: "profile:read&profile:export"
+        disable: "true"
+        service: "export"
+        level: "2"
+    )
+    @handler Export
+    get /profiles/:id (ProfileReq)
+}

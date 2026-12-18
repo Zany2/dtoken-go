@@ -10,6 +10,7 @@ use (
 	./examples/fiber
 	./examples/gf
 	./examples/gin
+	./examples/go-zero
 	./examples/hertz
 	./examples/kratos
 	./examples/quick_start
@@ -24,6 +25,7 @@ use (
 	./integrations/fiber
 	./integrations/gf
 	./integrations/gin
+	./integrations/go-zero
 	./integrations/hertz
 	./integrations/kratos
 	./logging/gf
@@ -32,6 +34,7 @@ use (
 	./storage/redis
 	./tests/gin_core_app
 	./tests/gin_core_flow
+	./tools/goctl-dtoken
 )
 
 replace (
@@ -44,6 +47,7 @@ replace (
 	github.com/Zany2/dtoken-go/integrations/fiber v0.0.1 => ./integrations/fiber
 	github.com/Zany2/dtoken-go/integrations/gf v0.0.1 => ./integrations/gf
 	github.com/Zany2/dtoken-go/integrations/gin v0.0.1 => ./integrations/gin
+	github.com/Zany2/dtoken-go/integrations/go-zero v0.0.1 => ./integrations/go-zero
 	github.com/Zany2/dtoken-go/integrations/hertz v0.0.1 => ./integrations/hertz
 	github.com/Zany2/dtoken-go/integrations/kratos v0.0.1 => ./integrations/kratos
 	github.com/Zany2/dtoken-go/logging/gf v0.0.1 => ./logging/gf

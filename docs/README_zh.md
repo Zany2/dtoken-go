@@ -37,6 +37,7 @@
 
 - [框架集成](guide/integration/framework-integration_zh.md) - 核心 API 与 integrations 中间件用法
 - [GoFrame V2 结构体路由鉴权](guide/integration/goframe_zh.md) - 用 g.Meta 声明登录、角色、权限与封禁检查
+- [go-zero REST 路由鉴权](guide/integration/go-zero_zh.md) - 通过 `@doc` 生成规则，或直接使用原生中间件
 - [注解使用](guide/integration/annotation_zh.md) - 注解式中间件使用说明
 - [组件生态](guide/integration/component-ecosystem_zh.md) - 存储、编解码、日志、Token 生成器和协程池
 - [Redis 存储](guide/integration/redis-storage_zh.md) - Redis 存储配置详解
@@ -70,6 +71,7 @@
 - [gin](../examples/gin/) - Gin 集成示例
 - [gin_core_app](../tests/gin_core_app/) - Gin 核心流程测试应用
 - [gf](../examples/gf/) - GoFrame 集成示例
+- [go-zero](../examples/go-zero/) - go-zero 接入示例
 - [beego](../examples/beego/) - Beego 集成示例
 - [echo](../examples/echo/) - Echo 集成示例
 - [fiber](../examples/fiber/) - Fiber 集成示例

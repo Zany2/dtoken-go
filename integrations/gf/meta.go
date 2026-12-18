@@ -1,14 +1,10 @@
 package gf
 
 import (
-	"fmt"
-	"slices"
-	"strconv"
-	"strings"
 	"sync"
 
-	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
+	"github.com/Zany2/dtoken-go/internal/accessrule"
 	"github.com/gogf/gf/v2/net/ghttp"
 	"github.com/gogf/gf/v2/util/gmeta"
 )
@@ -46,73 +42,6 @@ func loadMetaRule(cache *sync.Map, route *ghttp.HandlerItemParsed) *metaRule {
 
 // parseMetaRule infers login from any required grant or restriction check. parseMetaRule 在要求角色、权限或封禁检查时隐式启用登录校验。
 func parseMetaRule(tags map[string]string) *metaRule {
-	rule := &metaRule{}
-	for _, key := range []string{"auth", "disable"} {
-		if value, ok := tags[key]; ok && value != "true" && value != "false" {
-			rule.err = fmt.Errorf("%w: g.Meta %s must be true or false", derror.ErrInvalidParam, key)
-			return rule
-		}
-	}
-	if name, ok := tags["authType"]; ok {
-		rule.authType = strings.TrimSpace(name)
-		if strings.Trim(rule.authType, ":") == "" {
-			rule.err = fmt.Errorf("%w: empty g.Meta authType", derror.ErrInvalidParam)
-			return rule
-		}
-	}
-
-	if name, ok := tags["service"]; ok {
-		rule.access.Service = strings.TrimSpace(name)
-		if rule.access.Service == "" || strings.ContainsAny(rule.access.Service, "&|(),") {
-			rule.err = fmt.Errorf("%w: g.Meta service requires one name", derror.ErrInvalidParam)
-			return rule
-		}
-	}
-	if value, ok := tags["level"]; ok {
-		level, err := strconv.Atoi(strings.TrimSpace(value))
-		if rule.access.Service == "" || err != nil || level < 0 {
-			rule.err = fmt.Errorf("%w: g.Meta level requires service and a non-negative integer", derror.ErrInvalidParam)
-			return rule
-		}
-		rule.access.Level = level
-	}
-
-	req := &rule.request
-	req.Permissions, rule.access.PermissionLogic, rule.err = parseMetaList(tags, "permission")
-	if rule.err != nil {
-		return rule
-	}
-	req.Roles, rule.access.RoleLogic, rule.err = parseMetaList(tags, "role")
-	if rule.err != nil {
-		return rule
-	}
-	req.CheckDisable = tags["disable"] == "true"
-	req.CheckLogin = tags["auth"] == "true" || rule.access.Service != "" || authcheck.NeedAuth(*req)
-	if req.CheckLogin && tags["auth"] == "false" {
-		rule.err = fmt.Errorf("%w: g.Meta auth=false conflicts with access requirements", derror.ErrInvalidParam)
-	}
-	return rule
-}
-
-// parseMetaList accepts one operator per group and rejects empty operands. parseMetaList 每组只允许一种运算符，拒绝空操作数。
-func parseMetaList(tags map[string]string, key string) ([]string, LogicType, error) {
-	value, ok := tags[key]
-	if !ok {
-		return nil, "", nil
-	}
-	separator, logic := "&", LogicAnd
-	if strings.Contains(value, "|") {
-		separator, logic = "|", LogicOr
-	}
-	var values []string
-	for part := range strings.SplitSeq(value, separator) {
-		part = strings.TrimSpace(part)
-		if part == "" || strings.ContainsAny(part, "&|(),") {
-			return nil, "", fmt.Errorf("%w: invalid g.Meta %s expression", derror.ErrInvalidParam, key)
-		}
-		if !slices.Contains(values, part) {
-			values = append(values, part)
-		}
-	}
-	return values, logic, nil
+	parsed, err := accessrule.Parse(tags, "g.Meta")
+	return &metaRule{authType: parsed.AuthType, request: parsed.Request, access: parsed.Access, err: err}
 }

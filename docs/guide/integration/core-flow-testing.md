@@ -28,7 +28,7 @@ httptest.NewServer(app.Router())
 | Package-local `*_test.go` files | Component, engine, and framework-adapter behavior |
 | Root `architecture*_test.go` files | Package dependency rules and framework facade coverage |
 
-Run the commands below from the repository root with `go.work` enabled; the workspace requires Go 1.27+. Running `go test ./...` in the root module does not recursively test every independent submodule. This suite primarily verifies the composed application; middleware and request-adapter behavior across all eight frameworks also needs the corresponding integration tests. The coverage list describes existing scenarios, not tests executed during this documentation revision.
+Run the commands below from the repository root with `go.work` enabled; the workspace requires Go 1.27+. Running `go test ./...` in the root module does not recursively test every independent submodule. This suite primarily verifies the composed application; middleware and request-adapter behavior across all nine frameworks also needs the corresponding integration tests. The coverage list describes existing scenarios, not tests executed during this documentation revision.
 
 ## Running
 

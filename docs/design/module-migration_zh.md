@@ -46,7 +46,7 @@ Session 内容及未续期的活跃值更新优先使用可选 `contract.UpdateS
 - BuildAndSetManager 已删除。普通初始化使用 Builder.AuthType(name).Build()；显式替换使用 BuildInstance() 后调用 SetAuth，并检查错误。
 - SetAuth、SetManager 现在返回 error。空实例、已关闭实例返回 ErrManagerNotFound，无配置的 Manager 返回 ErrManagerInvalidType；失败不会替换原注册实例。同一有效实例重复注册返回 nil。
 - Manager.GetConfig() 与 Auth.Config() 都返回独立配置快照，构建后的认证配置不再通过指针修改。需要更改配置时创建新实例；AuthType 或 KeyPrefix 变更不会迁移旧存储数据。
-- HTTP 请求路径借用 internal/engine 的只读配置，避免每次校验复制配置。八个适配器的分组快捷方法由 integration_facade_architecture_test.go 检查转发目标和参数一致性。
+- HTTP 请求路径借用 internal/engine 的只读配置，避免每次校验复制配置。九个适配器的分组快捷方法由 integration_facade_architecture_test.go 检查转发目标和参数一致性。
 
 ## 当前边界
 

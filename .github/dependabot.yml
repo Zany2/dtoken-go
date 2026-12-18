@@ -24,12 +24,14 @@ updates:
       - /integrations/fiber
       - /integrations/gf
       - /integrations/gin
+      - /integrations/go-zero
       - /integrations/hertz
       - /integrations/kratos
       - /examples/*
       - /sso
       - /sso/storage/*
       - /tests/*
+      - /tools/goctl-dtoken
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
