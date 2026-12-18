@@ -263,11 +263,62 @@ func TestCheckLoginLoadsSessionOnlyForAccessChecks(t *testing.T) {
 	if codec.sessions != 1 {
 		t.Fatalf("combined login/access session decodes = %d, want 1", codec.sessions)
 	}
+
+	// Different operators must not force another identity or session lookup. 不同匹配方式仍应共用本次鉴权的身份与会话。
+	if err := mgr.AddRoles(ctx, "lightweight-http", []string{"member"}); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{TokenValue: token, CheckLogin: true, Permissions: []string{"profile:read"}, Roles: []string{"member", "admin"}}
+	codec.sessions = 0
+	opts := AccessOptions{PermissionLogic: LogicAnd, RoleLogic: LogicOr}
+	result, err := CheckWithOptions(ctx, mgr, req, opts)
+	if err != nil || result.LoginID != "lightweight-http" || codec.sessions != 1 {
+		t.Fatalf("mixed rules: result=%+v err=%v session decodes=%d", result, err, codec.sessions)
+	}
+	req.Permissions = append(req.Permissions, "profile:write")
+	if _, err := CheckWithOptions(ctx, mgr, req, opts); !errors.Is(err, derror.ErrPermissionDenied) {
+		t.Fatalf("missing required permission: %v", err)
+	}
+	if _, err := CheckWithOptions(ctx, mgr, req, AccessOptions{PermissionLogic: LogicOr, RoleLogic: LogicAnd}); !errors.Is(err, derror.ErrRoleDenied) {
+		t.Fatalf("missing required role: %v", err)
+	}
+	if _, err := CheckWithOptions(ctx, mgr, req, AccessOptions{RoleLogic: "invalid"}); !errors.Is(err, derror.ErrInvalidParam) {
+		t.Fatalf("invalid role mode: %v", err)
+	}
+
+	// Service restrictions must short-circuit even when the grant check would also fail. 服务封禁应在授权数据读取前短路，即使请求同时缺少权限。
+	if err := mgr.DisableServiceLevel(ctx, "lightweight-http", "export", 2, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	codec.sessions = 0
+	opts.Service, opts.Level = "export", 1
+	if _, err := CheckWithOptions(ctx, mgr, req, opts); !errors.Is(err, derror.ErrServiceDisabled) || codec.sessions != 0 {
+		t.Fatalf("blocked export: err=%v session decodes=%d", err, codec.sessions)
+	}
+	result, err = CheckWithOptions(ctx, mgr, Request{TokenValue: token}, AccessOptions{Service: "comment"})
+	if err != nil || result.LoginID != "lightweight-http" || codec.sessions != 0 {
+		t.Fatalf("service-only check: result=%+v err=%v session decodes=%d", result, err, codec.sessions)
+	}
+
 	if err := mgr.Logout(ctx, token); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Check(ctx, mgr, Request{TokenValue: token, CheckLogin: true}); !errors.Is(err, derror.ErrNotLogin) {
 		t.Fatalf("revoked middleware token = %v, want ErrNotLogin", err)
+	}
+}
+
+// TestServiceCheckOptions checks implicit login and invalid service options. TestServiceCheckOptions 验证服务检查隐式要求登录并拒绝无效配置。
+func TestServiceCheckOptions(t *testing.T) {
+	ctx := context.Background()
+	mgr := newAuthcheckTestManager(t)
+	for _, opts := range []AccessOptions{{Level: 1}, {Service: " "}, {Service: "comment", Level: -1}} {
+		if _, err := CheckWithOptions(ctx, mgr, Request{}, opts); !errors.Is(err, derror.ErrInvalidParam) {
+			t.Errorf("options %+v: %v", opts, err)
+		}
+	}
+	if _, err := CheckWithOptions(ctx, mgr, Request{}, AccessOptions{Service: "comment"}); !errors.Is(err, derror.ErrNotLogin) {
+		t.Fatalf("service without credentials: %v", err)
 	}
 }
 

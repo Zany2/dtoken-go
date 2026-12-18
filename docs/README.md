@@ -36,6 +36,7 @@ Documentation conventions: `dt` or `dtoken` names the root package, `auth` is a 
 ### Integration And Components
 
 - [Framework Integration](guide/integration/framework-integration.md) - core API plus `integrations/*` middleware usage
+- [GoFrame V2 controller authorization](guide/integration/goframe.md) - login, role, permission and restriction checks with g.Meta
 - [Annotations](guide/integration/annotation.md) - Annotation-style middleware guide
 - [Component Ecosystem](guide/integration/component-ecosystem.md) - Storage, codec, logger, Token generator, and goroutine pool
 - [Redis Storage](guide/integration/redis-storage.md) - Redis storage configuration guide

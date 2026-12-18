@@ -39,6 +39,18 @@ type Request struct {
 	LoginError error
 }
 
+// AccessOptions adds independent grant modes and an optional service check to a request. AccessOptions 为请求补充独立的授权匹配方式与可选的服务封禁检查。
+type AccessOptions struct {
+	// PermissionLogic defaults to Request.LogicType. PermissionLogic 默认沿用 Request.LogicType。
+	PermissionLogic LogicType
+	// RoleLogic defaults to Request.LogicType. RoleLogic 默认沿用 Request.LogicType。
+	RoleLogic LogicType
+	// Service requires login and checks the named service when set. Service 非空时要求登录并检查指定服务封禁。
+	Service string
+	// Level defaults to zero, matching any active service restriction. Level 默认是零，匹配任意等级的有效服务封禁。
+	Level int
+}
+
 // Result stores useful auth check output Result 保存认证检查后可复用的结果。
 type Result struct {
 	// LoginID is resolved lazily only when needed LoginID 仅在需要时才解析。
@@ -108,7 +120,21 @@ func NeedAuth(req Request) bool {
 
 // Check performs common integration auth checks Check 执行集成层公共认证检查。
 func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, error) {
+	return CheckWithOptions(ctx, mgr, req, AccessOptions{})
+}
+
+// CheckWithOptions requires all configured groups and restrictions to pass. CheckWithOptions 要求配置的各组授权和封禁检查均通过。
+func CheckWithOptions(ctx context.Context, mgr *manager.Manager, req Request, opts AccessOptions) (*Result, error) {
 	result := &Result{}
+
+	if opts.Service != "" {
+		if strings.TrimSpace(opts.Service) == "" || opts.Level < 0 {
+			return nil, derror.ErrInvalidParam
+		}
+		req.CheckLogin = true
+	} else if opts.Level != 0 {
+		return nil, derror.ErrInvalidParam
+	}
 
 	if !NeedAuth(req) {
 		return result, nil
@@ -120,10 +146,18 @@ func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, err
 
 	// Reject misspelled access logic instead of silently weakening it to OR. 拒绝错误的权限逻辑配置，避免静默放宽为 OR。
 	if len(req.Permissions) > 0 || len(req.Roles) > 0 {
-		switch req.LogicType {
-		case "", LogicOr, LogicAnd:
-		default:
-			return nil, derror.ErrInvalidParam
+		if opts.PermissionLogic == "" {
+			opts.PermissionLogic = req.LogicType
+		}
+		if opts.RoleLogic == "" {
+			opts.RoleLogic = req.LogicType
+		}
+		for _, logic := range [...]LogicType{opts.PermissionLogic, opts.RoleLogic} {
+			switch logic {
+			case "", LogicOr, LogicAnd:
+			default:
+				return nil, derror.ErrInvalidParam
+			}
 		}
 	}
 
@@ -132,7 +166,11 @@ func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, err
 	}
 
 	// One check reuses the token identity and optional session across all access rules. 单次检查在全部访问规则之间复用 Token 身份及可选 Session。
-	loginID, err := manager.CheckTokenAccess(ctx, mgr, req.TokenValue, req.Permissions, req.Roles, req.LogicType == LogicAnd, req.CheckDisable)
+	loginID, err := manager.CheckTokenAccessWithRules(ctx, mgr, req.TokenValue, manager.TokenAccessRules{
+		Permissions: req.Permissions, Roles: req.Roles,
+		AllPermissions: opts.PermissionLogic == LogicAnd, AllRoles: opts.RoleLogic == LogicAnd,
+		CheckDisable: req.CheckDisable, Service: opts.Service, Level: opts.Level,
+	})
 	if err != nil {
 		// Only initial credential failures use LoginError; provider and session errors retain their causes. 仅初始凭证失败映射 LoginError，提供器与 Session 错误保留原始原因。
 		if req.CheckLogin && loginID == "" {
@@ -148,7 +186,7 @@ func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, err
 	}
 
 	// Preserve lazy identity output after the declared checks have passed. 声明的检查通过后，保留延迟身份输出约定。
-	if req.CheckDisable || (req.CheckLogin && (len(req.Permissions) > 0 || len(req.Roles) > 0)) {
+	if req.CheckDisable || opts.Service != "" || (req.CheckLogin && (len(req.Permissions) > 0 || len(req.Roles) > 0)) {
 		result.LoginID = loginID
 	}
 	return result, nil

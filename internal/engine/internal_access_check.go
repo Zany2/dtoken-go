@@ -7,29 +7,67 @@ import (
 	listener "github.com/Zany2/dtoken-go/event"
 )
 
+// TokenAccessRules groups checks that share one token identity. TokenAccessRules 汇总复用同一 Token 身份的检查条件。
+type TokenAccessRules struct {
+	// Permissions lists required permissions. Permissions 列出所需权限。
+	Permissions []string
+	// Roles lists required roles. Roles 列出所需角色。
+	Roles []string
+	// AllPermissions requires every listed permission. AllPermissions 要求满足全部权限。
+	AllPermissions bool
+	// AllRoles requires every listed role. AllRoles 要求满足全部角色。
+	AllRoles bool
+	// CheckDisable checks account and device restrictions. CheckDisable 检查账号与设备封禁。
+	CheckDisable bool
+	// Service selects an optional service restriction. Service 指定可选的封禁检查服务。
+	Service string
+	// Level is the minimum service restriction level that denies access. Level 是拒绝访问的最低服务封禁等级。
+	Level int
+}
+
 // CheckTokenAccess validates a token once for a combined check; a nonempty login ID distinguishes subsequent session or provider errors from credential failures. CheckTokenAccess 为组合检查单次校验 Token；非空登录 ID 用于区分后续 Session、提供器错误与凭证失败。
 func CheckTokenAccess(ctx context.Context, m *Manager, tokenValue string, permissions, roles []string, matchAll, checkDisable bool) (string, error) {
-	if !checkDisable && len(permissions) == 0 && len(roles) == 0 {
-		return m.checkLogin(ctx, tokenValue)
+	return CheckTokenAccessWithRules(ctx, m, tokenValue, TokenAccessRules{
+		Permissions: permissions, Roles: roles, AllPermissions: matchAll, AllRoles: matchAll, CheckDisable: checkDisable,
+	})
+}
+
+// CheckTokenAccessWithRules checks restrictions before loading grants. CheckTokenAccessWithRules 在加载授权数据之前检查封禁。
+func CheckTokenAccessWithRules(ctx context.Context, m *Manager, tokenValue string, rules TokenAccessRules) (string, error) {
+	var subject AccessSubject
+	var err error
+
+	// Service checks only need the account ID, so keep the lightweight login path. 单独检查服务封禁只需账号 ID，沿用轻量登录校验。
+	if !rules.CheckDisable && len(rules.Permissions) == 0 && len(rules.Roles) == 0 {
+		subject.LoginID, err = m.checkLogin(ctx, tokenValue)
+		if rules.Service == "" {
+			return subject.LoginID, err
+		}
+	} else {
+		if m.IsClosed() {
+			return "", derror.ErrManagerNotFound
+		}
+		subject, err = m.tokenAccessSubject(ctx, tokenValue, rules.CheckDisable)
 	}
-	if m.IsClosed() {
-		return "", derror.ErrManagerNotFound
-	}
-	subject, err := m.tokenAccessSubject(ctx, tokenValue, checkDisable)
 	if err != nil {
 		return "", err
 	}
 	loginID := subject.LoginID
-	var sess *Session
-
-	// Share fallback only within this operation, preserving permission-first short circuiting. 仅在本次操作内共享回退数据，保留权限优先的短路顺序。
-	if len(permissions) > 0 {
-		if err := m.checkPermissionList(ctx, subject, &sess, permissions, matchAll); err != nil {
+	if rules.Service != "" {
+		if err := m.CheckDisableServiceLevel(ctx, loginID, rules.Service, rules.Level); err != nil {
 			return loginID, err
 		}
 	}
-	if len(roles) > 0 {
-		if err := m.checkRoleList(ctx, subject, &sess, roles, matchAll); err != nil {
+
+	// Share fallback only within this operation, preserving permission-first short circuiting. 仅在本次操作内共享回退数据，保留权限优先的短路顺序。
+	var sess *Session
+	if len(rules.Permissions) > 0 {
+		if err := m.checkPermissionList(ctx, subject, &sess, rules.Permissions, rules.AllPermissions); err != nil {
+			return loginID, err
+		}
+	}
+	if len(rules.Roles) > 0 {
+		if err := m.checkRoleList(ctx, subject, &sess, rules.Roles, rules.AllRoles); err != nil {
 			return loginID, err
 		}
 	}

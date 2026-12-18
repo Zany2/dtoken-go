@@ -313,14 +313,9 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc
 			return
 		}
 
-		dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
 		req := authcheck.Request{
-			TokenValue:   tokenValue,
 			CheckLogin:   true,
 			CheckDisable: accessReq.CheckDisable,
-			LoginError:   derror.ErrTokenExpired,
 		}
 
 		if !accessReq.skipPermission {
@@ -329,14 +324,22 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc
 			req.LogicType = accessReq.LogicType
 		}
 
-		_, err = authcheck.Check(r.Context(), mgr, req)
-		if err != nil {
+		runAccessCheck(r, options, mgr, req, authcheck.AccessOptions{})
+	}
+}
+
+// runAccessCheck binds the request and checks all rules against one token identity. runAccessCheck 绑定请求上下文，用同一 Token 身份校验所有规则。
+func runAccessCheck(r *ghttp.Request, options *AuthOptions, mgr *manager.Manager, req authcheck.Request, access authcheck.AccessOptions) {
+	dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	if authcheck.NeedAuth(req) {
+		req.TokenValue = dCtx.GetTokenValue()
+		req.LoginError = derror.ErrTokenExpired
+		if _, err := authcheck.CheckWithOptions(r.Context(), mgr, req, access); err != nil {
 			dispatchFail(r, options, err)
 			return
 		}
-
-		nextRequest(r)
 	}
+	nextRequest(r)
 }
 
 // PermissionMiddleware checks permissions PermissionMiddleware 校验权限

@@ -59,6 +59,8 @@ go get github.com/Zany2/dtoken-go/integrations/beego
 
 ### GoFrame
 
+使用 `group.Bind(user.NewV1())` 的项目请先看 [GoFrame V2 结构体路由鉴权](goframe_zh.md)。下文演示普通函数路由的显式中间件接入。
+
 ```go
 ctx := context.Background()
 authInstance, err := gfdt.NewBuilder().IsPrintBanner(false).Build()
