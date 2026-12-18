@@ -61,6 +61,88 @@ func newGinReviewManager(t *testing.T, authType string, storage adapter.Storage)
 	return mgr
 }
 
+// TestGinStaticRuleIsolation verifies that caller and hook changes cannot weaken registered rules. TestGinStaticRuleIsolation 验证调用方及钩子的修改不会削弱已注册的校验规则。
+func TestGinStaticRuleIsolation(t *testing.T) {
+	ctx := context.Background()
+	storage := &ginReviewContextStorage{Storage: memory.NewStorage()}
+	mgr := newGinReviewManager(t, "gin-rules", storage)
+	token, err := mgr.Login(ctx, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddRoles(ctx, "reader", []string{"reader"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddPermissions(ctx, "reader", []string{"read"}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := gingonic.New()
+	r.Use(RegisterDTokenContextMiddleware(ctx, WithManager(mgr)))
+	ok := func(c *gingonic.Context) { c.Status(http.StatusNoContent) }
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ *gingonic.Context, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	r.GET("/login", AuthMiddleware(ctx), ok)
+	r.GET("/role", RoleMiddleware(ctx, roles, hook), ok)
+	r.GET("/permission", PermissionMiddleware(ctx, perms, hook), ok)
+	r.GET("/annotation", GetHandler(ctx, ok, nil, ann))
+	RoleAndPermissionGroup(ctx, r.Group("/combined"), []string{"admin", "reader"}, []string{"write", "read"}, nil, nil).GET("/ok", ok)
+	ann.Ignore = true
+	roles[0], perms[0] = "reader", "read"
+
+	// Reuse one handler across requests with different route policies. 同一处理器按请求选择不同的访问规则。
+	dynamic := AccessMiddleware(ctx, WithRouteAccessHandler(func(_ context.Context, c *gingonic.Context, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch c.Query("mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+	r.GET("/dynamic", dynamic, ok)
+
+	// With idle checks and renewal disabled, combined checks read the mapping, detail and one Session. 关闭活跃校验和续期后，组合鉴权仅读取主映射、详情和一份 Session。
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		path          string
+		status, reads int
+	}{
+		{"/login", http.StatusNoContent, 1},
+		{"/role", http.StatusForbidden, 3},
+		{"/permission", http.StatusForbidden, 3},
+		{"/annotation", http.StatusForbidden, 3},
+		{"/combined/ok", http.StatusNoContent, 3},
+		{"/dynamic?mode=public", http.StatusNoContent, 0},
+		{"/dynamic?mode=login", http.StatusNoContent, 1},
+		{"/dynamic?mode=any", http.StatusNoContent, 3},
+		{"/dynamic", http.StatusForbidden, 3},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reads = 0
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set(mgr.GetConfig().TokenName, token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != tc.status || reads != tc.reads {
+				t.Fatalf("status=%d reads=%d, want %d and %d", rec.Code, reads, tc.status, tc.reads)
+			}
+		})
+	}
+}
+
 // TestGinReviewRequestContextAndManager verifies request values/cancellation and inherited explicit managers. TestGinReviewRequestContextAndManager 验证请求上下文值、取消信号及显式 Manager 的继承。
 func TestGinReviewRequestContextAndManager(t *testing.T) {
 	gingonic.SetMode(gingonic.TestMode)

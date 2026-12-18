@@ -3,6 +3,7 @@ package hertz
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -37,65 +38,37 @@ func GetHandler(
 	failFunc func(c context.Context, reqCtx *hertzapp.RequestContext, err error),
 	annotations ...*Annotation,
 ) hertzapp.HandlerFunc {
+	// Snapshot static rules before the handler is shared by requests. 在请求共享处理器之前保存静态规则快照。
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	var options AuthOptions
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: ann.LogicType, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
+
 	return func(c context.Context, reqCtx *hertzapp.RequestContext) {
 		if reqCtx.IsAborted() {
 			return
 		}
 		defer bindRequestContext(c, reqCtx)()
 
-		if len(annotations) > 0 && annotations[0] == nil {
+		if invalid {
 			failAuthentication(c, reqCtx, derror.ErrInvalidParam, failFunc)
 			return
 		}
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if handler != nil {
-				handler(c, reqCtx)
-			} else {
-				reqCtx.Next(c)
+		if req.CheckLogin {
+			if err := checkRequest(c, reqCtx, &options, options.AuthType, req); err != nil {
+				failAuthentication(c, reqCtx, err, failFunc)
+				return
 			}
-			return
 		}
-
-		ann := &Annotation{}
-		if len(annotations) > 0 {
-			ann = annotations[0]
-		}
-
-		needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-		if !needAuth {
-			if handler != nil {
-				handler(c, reqCtx)
-			} else {
-				reqCtx.Next(c)
-			}
-			return
-		}
-
-		cached, _ := GetDTokenContext(reqCtx)
-		mgr, err := authcheck.ResolveManagerFromContext(ann.AuthType, cached, ann.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, failFunc)
-			return
-		}
-
-		// Get DTokenContext Get DTokenContext 获取缓存上下文
-		dCtx := getDTokenContext(reqCtx, mgr).WithManagerResolver(ann.ManagerResolver)
-		token := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(c, mgr, authcheck.Request{
-			TokenValue:   token,
-			CheckLogin:   true,
-			CheckDisable: ann.CheckDisable,
-			Permissions:  ann.CheckPermission,
-			Roles:        ann.CheckRole,
-			LogicType:    ann.LogicType,
-			LoginError:   derror.ErrNotLogin,
-		})
-		if err != nil {
-			failAuthentication(c, reqCtx, err, failFunc)
-			return
-		}
-
 		if handler != nil {
 			handler(c, reqCtx)
 		} else {

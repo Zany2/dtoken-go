@@ -4,7 +4,7 @@
 
 本文维护旧路径与 API 的升级步骤、发布顺序和消费者验证方式。当前系统分层见[架构设计](architecture_zh.md)，包与模块边界见[模块化设计](modular_zh.md)，代码位置见[源码目录](source-layout_zh.md)。
 
-当前 Manager 及 Nonce/OAuth2/Ticket/ShortKey 均在编码后的 KeyPrefix、AuthType 之后增加固定 `v2:` 段，不回退读取无版本空间。部署前参见[离线迁移](namespace-copy_zh.md)，使用 `PrepareAuthUpgrade` 将旧数据转换到实际版本化目标；两个前缀可以相同。`Prepare` 和 `PrepareTokenUpgrade` 保留无版本复制或暂存语义，不能代替完整升级。归属歧义和目标冲突会使预检失败；工具不会启动应用或清理旧数据，新空间内部的兼容解析清理仍待完成。
+Manager、Nonce、OAuth2、Ticket 和 ShortKey 在编码后的 KeyPrefix、AuthType 之后统一追加 `v1:`。首次使用请选用干净的命名空间。框架不读取或转换此前开发阶段的存储格式。
 
 ## 登录校验与封禁拆分
 

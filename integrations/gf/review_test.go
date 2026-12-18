@@ -132,6 +132,100 @@ func (s *gfReviewStorage) Get(ctx context.Context, key string) (any, error) {
 	return s.Storage.Get(ctx, key)
 }
 
+// TestGFRuleIsolation verifies rule snapshots and reads across repeated requests. TestGFRuleIsolation 验证多次请求之间的规则隔离与存储读取次数。
+func TestGFRuleIsolation(t *testing.T) {
+	ctx := context.Background()
+	storage := &gfReviewStorage{Storage: memory.NewStorage()}
+	mgr := newGFReviewManager(t, "gf-rules", storage)
+	const token = "gf-rules-token"
+	gfReviewLogin(t, mgr, token)
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ *ghttp.Request, req *AuthHandleRequest) {
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+	})
+	permission := PermissionMiddleware(ctx, perms, hook)
+	role := RoleMiddleware(ctx, roles, hook)
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	annotation := GetHandler(ctx, nil, nil, ann)
+	roles[0], perms[0], ann.Ignore = "reader", "read", true
+
+	path := PermissionPathMiddleware(ctx, []string{"read"}, WithBeforeAuthHandler(func(_ context.Context, r *ghttp.Request, req *AuthHandleRequest) {
+		if strings.Join(req.Permissions, ",") != "read,/" {
+			t.Errorf("unexpected permissions %v", req.Permissions)
+		}
+		r.URL.Path = "/changed"
+	}))
+	combined := CheckAllMiddleware(ctx, []string{"admin", "reader"}, []string{"write", "read"}, nil, nil)
+	dynamic := AccessMiddleware(ctx, WithRouteAccessHandler(func(_ context.Context, r *ghttp.Request, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch r.Header.Get("X-Mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		name          string
+		check         ghttp.HandlerFunc
+		status, reads int
+	}{
+		{"auth", AuthMiddleware(ctx), http.StatusNoContent, 1},
+		{"permission", permission, http.StatusForbidden, 3},
+		{"role", role, http.StatusForbidden, 3},
+		{"annotation", annotation, http.StatusForbidden, 3},
+		{"combined", combined, http.StatusNoContent, 3},
+		{"path", path, http.StatusNoContent, 3},
+		{"public", dynamic, http.StatusNoContent, 0},
+		{"login", dynamic, http.StatusNoContent, 1},
+		{"any", dynamic, http.StatusNoContent, 3},
+		{"all", dynamic, http.StatusForbidden, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads = 0
+			s := newGFReviewServer(t, func(r *ghttp.Request) {
+				if tc.name != "public" {
+					if id, err := GetCurrentLoginIDByCtx(r.Context()); err != nil || id != "reader" {
+						t.Errorf("verified ID=%q,%v", id, err)
+					}
+				}
+				r.Response.WriteHeader(http.StatusNoContent)
+			}, RegisterDTokenContextMiddleware(ctx, WithManager(mgr)), tc.check)
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set(mgr.GetConfig().TokenName, token)
+			req.Header.Set("X-Mode", tc.name)
+			response := httptest.NewRecorder()
+			s.ServeHTTP(response, req)
+			if response.Code != tc.status || reads != tc.reads {
+				t.Fatalf("status=%d reads=%d, want %d and %d", response.Code, reads, tc.status, tc.reads)
+			}
+		})
+	}
+}
+
+// TestGFPathRequired rejects missing paths even if a fixed permission matches. TestGFPathRequired 验证固定权限匹配时仍拒绝缺失路径。
+func TestGFPathRequired(t *testing.T) {
+	r := &ghttp.Request{Request: httptest.NewRequest(http.MethodGet, "/", nil)}
+	r.URL.Path = " "
+	var failure error
+	gfReviewExpectExit(t, r, PermissionPathMiddleware(context.Background(), []string{"read"},
+		WithLogicType(LogicOr), WithFailFunc(func(_ *ghttp.Request, err error) { failure = err })))
+	if !errors.Is(failure, ErrInvalidParam) {
+		t.Fatalf("missing path error=%v", failure)
+	}
+}
+
 // TestGFReviewRequestContextAndManager verifies inheritance, cancellation and request values through real routing. TestGFReviewRequestContextAndManager 通过真实路由验证 Manager 继承、取消信号与请求上下文值。
 func TestGFReviewRequestContextAndManager(t *testing.T) {
 	dtoken.DeleteAllManager()
@@ -155,8 +249,21 @@ func TestGFReviewRequestContextAndManager(t *testing.T) {
 			storage.inspect = func(ctx context.Context) { reads++; inspect(ctx) }
 			s := newGFReviewServer(t, func(r *ghttp.Request) {
 				handled++
+				before := reads
+				if id, err := GetCurrentLoginIDByCtx(r.Context()); err != nil || id != "reader" {
+					t.Errorf("verified ID=%q,%v", id, err)
+				}
+				if name, err := GetCurrentAuthTypeByCtx(r.Context()); err != nil || name != "gf-request:" {
+					t.Errorf("verified auth type=%q,%v", name, err)
+				}
+				if reads != before {
+					t.Errorf("identity snapshot caused %d extra storage reads", reads-before)
+				}
 				if id, err := GetLoginIDByCtx(r.Context()); err != nil || id != "reader" {
 					t.Errorf("GetLoginIDByCtx=%q,%v", id, err)
+				}
+				if reads == before {
+					t.Error("GetLoginIDByCtx did not revalidate the token")
 				}
 				r.Response.WriteHeader(http.StatusNoContent)
 			}, RegisterDTokenContextMiddleware(context.Background(), WithManager(mgr)),
@@ -463,9 +570,11 @@ func TestGFReviewBodyAndClientIP(t *testing.T) {
 	r := &ghttp.Request{Request: httptest.NewRequest(http.MethodPost, "/?token=query", strings.NewReader("hello"))}
 	ctx := NewGFContext(r)
 	for i := 0; i < 2; i++ {
-		if body, err := ctx.GetBody(); err != nil || string(body) != "hello" {
+		body, err := ctx.GetBody()
+		if err != nil || string(body) != "hello" {
 			t.Fatalf("GetBody=%q,%v", body, err)
 		}
+		body[0] = 'x'
 	}
 	if body, err := io.ReadAll(r.Body); err != nil || string(body) != "hello" {
 		t.Fatalf("request body=%q,%v", body, err)

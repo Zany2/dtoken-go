@@ -33,7 +33,13 @@ func (f *FiberContext) Get(key string) (interface{}, bool) {
 
 // GetHeaders implements adapter.RequestContext GetHeaders 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetHeaders() map[string][]string {
-	return f.c.GetReqHeaders()
+	// Detach keys and values from fasthttp's pooled buffers. 将键和值从 fasthttp 的复用缓冲区中复制出来。
+	headers := make(map[string][]string)
+	f.c.Request().Header.VisitAll(func(key, value []byte) {
+		name := string(key)
+		headers[name] = append(headers[name], string(value))
+	})
+	return headers
 }
 
 // GetHeader implements adapter.RequestContext GetHeader 实现 adapter.RequestContext 接口。
@@ -51,7 +57,8 @@ func (f *FiberContext) GetQuery(key string) string {
 func (f *FiberContext) GetQueryAll() map[string][]string {
 	result := make(map[string][]string)
 	f.c.Context().QueryArgs().VisitAll(func(key, value []byte) {
-		result[string(key)] = append(result[string(key)], string(value))
+		name := string(key)
+		result[name] = append(result[name], string(value))
 	})
 	return result
 }
@@ -83,27 +90,27 @@ func (f *FiberContext) GetBody() ([]byte, error) {
 
 // GetClientIP implements adapter.RequestContext GetClientIP 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetClientIP() string {
-	return f.c.IP()
+	return strings.Clone(f.c.IP())
 }
 
 // GetMethod implements adapter.RequestContext GetMethod 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetMethod() string {
-	return f.c.Method()
+	return strings.Clone(f.c.Method())
 }
 
 // GetPath implements adapter.RequestContext GetPath 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetPath() string {
-	return f.c.Path()
+	return strings.Clone(f.c.Path())
 }
 
 // GetURL implements adapter.RequestContext GetURL 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetURL() string {
-	return f.c.OriginalURL()
+	return strings.Clone(f.c.OriginalURL())
 }
 
 // GetUserAgent implements adapter.RequestContext GetUserAgent 实现 adapter.RequestContext 接口。
 func (f *FiberContext) GetUserAgent() string {
-	return f.c.Get("User-Agent")
+	return f.GetHeader("User-Agent")
 }
 
 // IsTLS implements adapter.RequestContext IsTLS 实现 adapter.RequestContext 接口。

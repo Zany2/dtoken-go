@@ -53,7 +53,6 @@
 
 ### 设计文档
 
-- [离线数据迁移](design/namespace-copy_zh.md) - 命名空间复制、凭据升级与切换前检查
 - [架构设计](design/architecture_zh.md) - 职责分层、依赖方向与装配路径
 - [源码目录](design/source-layout_zh.md) - 目录职责、引擎文件索引与代码放置规则
 - [模块化设计](design/modular_zh.md) - 包依赖、Go 模块边界与结构检查

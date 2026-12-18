@@ -188,6 +188,16 @@ err = dt.CheckRoleOr(ctx, "10001", []string{"admin", "manager"})
 err = dt.CheckRoleAnd(ctx, "10001", []string{"admin", "editor"})
 ```
 
+### 一次获取角色和权限
+
+已知账号 ID 时，可以通过根包、`Auth` 实例或 `Manager` 同时获取两份列表。此方法不校验 Token，查询当前用户时应使用鉴权通过的账号 ID 和对应的认证体系。
+
+```go
+roles, permissions, err := dt.GetRolesAndPermissions(ctx, loginID)
+```
+
+两份列表分别遵循 `AccessProvider` 的返回约定。返回 `nil` 时从 Session 读取，返回空列表时保留空结果。一次调用最多读取并解码一次 Session，两份列表都由提供器返回时无需读取 Session。任一查询失败时，两份结果都为 `nil`。
+
 ## 封禁管理
 
 权限与角色校验不会自动检查服务封禁。要限制发帖等操作，请在业务入口显式检查对应服务。各类封禁的生效范围和解封行为见[封禁体系](disable_zh.md)。

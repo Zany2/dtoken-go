@@ -188,6 +188,16 @@ err = dt.CheckRoleOr(ctx, "10001", []string{"admin", "manager"})
 err = dt.CheckRoleAnd(ctx, "10001", []string{"admin", "editor"})
 ```
 
+### Read roles and permissions together
+
+With a known account ID, call the root package, an `Auth` instance or a `Manager` to retrieve both lists. This method does not validate a token. For the current user, use the verified account ID and its authentication namespace.
+
+```go
+roles, permissions, err := dt.GetRolesAndPermissions(ctx, loginID)
+```
+
+Each list follows the `AccessProvider` contract independently. A `nil` result falls back to the Session and an empty list stays empty. A call reads and decodes at most one Session. It skips the Session entirely when the provider supplies both lists. If either lookup fails, both results are `nil`.
+
 ## Disable APIs
 
 Permission and role checks do not automatically check service restrictions. Check the relevant service at the business entry point. See [restrictions](disable.md) for the scope and lifetime of each type.

@@ -109,6 +109,123 @@ func beegoReviewRouter(t *testing.T, handler web.FilterFunc, filters ...web.Filt
 	return router
 }
 
+// TestBeegoRuleIsolation checks registration snapshots, dynamic rules and storage reads. TestBeegoRuleIsolation 验证注册时规则快照、动态规则与存储读取次数。
+func TestBeegoRuleIsolation(t *testing.T) {
+	storage := &beegoReviewStorage{Storage: memory.NewStorage()}
+	mgr := newBeegoReviewManager(t, "beego-rules", storage)
+	const token = "beego-rules-token"
+	beegoReviewLogin(t, mgr, token)
+	ctx := context.Background()
+	var failure error
+	fail := WithFailFunc(func(_ *beegocontext.Context, err error) { failure = err })
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ *beegocontext.Context, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	roles, perms := []string{"admin"}, []string{"write"}
+	role := RoleMiddleware(ctx, roles, hook, fail)
+	permission := PermissionMiddleware(ctx, perms, hook, fail)
+	ann := &Annotation{CheckPermission: perms, CheckRole: roles}
+	handler := RouteAccessHandlerFromAnnotations(ann)
+	annotation := AccessMiddleware(ctx, WithRouteAccessHandler(handler), fail)
+	roles[0], perms[0], ann.Ignore = "reader", "read", true
+	first := &RouteAccessRequest{}
+	handler(ctx, nil, first)
+	if first.skipAuth || len(first.Permissions) != 1 || first.Permissions[0] != "write" || len(first.Roles) != 1 || first.Roles[0] != "admin" {
+		t.Fatalf("annotation changed after registration: %+v", first)
+	}
+	first.Permissions[0], first.Roles[0] = "read", "reader"
+
+	combined := AccessMiddleware(ctx, fail, WithRouteAccessHandler(RouteAccessHandlerFromAnnotations(
+		&Annotation{CheckPermission: []string{"read"}, CheckRole: []string{"reader"}},
+	)))
+	dynamic := AccessMiddleware(ctx, fail, WithRouteAccessHandler(func(_ context.Context, c *beegocontext.Context, req *RouteAccessRequest) {
+		req.RequireRoles("reader", "admin")
+		req.RequirePermissions("read", "write")
+		switch c.Request.Header.Get("X-Mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		name   string
+		filter web.FilterFunc
+		want   error
+		reads  int
+	}{
+		{"auth", AuthMiddleware(ctx, fail), nil, 1},
+		{"role", role, ErrRoleDenied, 3},
+		{"permission", permission, ErrPermissionDenied, 3},
+		{"annotation", annotation, ErrPermissionDenied, 3},
+		{"combined", combined, nil, 3},
+		{"path", PermissionPathMiddleware(ctx, []string{"read"}, fail), nil, 3},
+		{"public", dynamic, nil, 0},
+		{"login", dynamic, nil, 1},
+		{"any", dynamic, nil, 3},
+		{"all", dynamic, ErrPermissionDenied, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, failure = 0, nil
+			handled := false
+			router := beegoReviewRouter(t, func(*beegocontext.Context) { handled = true },
+				RegisterDTokenContextMiddleware(ctx, WithManager(mgr)), tc.filter)
+			req := httptest.NewRequest(http.MethodGet, "/review", nil)
+			req.Header.Set(mgr.GetConfig().TokenName, token)
+			req.Header.Set("X-Mode", tc.name)
+			router.ServeHTTP(httptest.NewRecorder(), req)
+			if !errors.Is(failure, tc.want) || handled != (tc.want == nil) || reads != tc.reads {
+				t.Fatalf("handled=%v error=%v reads=%d, want %v and %d", handled, failure, reads, tc.want, tc.reads)
+			}
+		})
+	}
+}
+
+// TestBeegoPathAfterHook checks the current path and rejects missing paths. TestBeegoPathAfterHook 验证钩子执行后的路径并拒绝缺失路径。
+func TestBeegoPathAfterHook(t *testing.T) {
+	mgr := newBeegoReviewManager(t, "beego-path", nil)
+	beegoReviewLogin(t, mgr, "path-token")
+	for _, tc := range []struct {
+		path string
+		want error
+	}{
+		{"/review", nil},
+		{"/other", ErrPermissionDenied},
+		{" ", ErrInvalidParam},
+		{"", ErrInvalidParam},
+	} {
+		c, _ := newBeegoBehaviorContext(http.MethodGet, "/review", mgr.GetConfig().TokenName, "path-token")
+		var failure error
+		PermissionPathMiddleware(context.Background(), []string{"read"}, WithManager(mgr),
+			WithBeforeAuthHandler(func(_ context.Context, c *beegocontext.Context, req *AuthHandleRequest) {
+				if len(req.Permissions) != 2 || req.Permissions[1] != "/review" {
+					t.Fatalf("hook permissions=%v", req.Permissions)
+				}
+				req.Permissions[1] = "/other"
+				if tc.path == "" {
+					c.Request.URL = nil
+				} else {
+					c.Request.URL.Path = tc.path
+				}
+			}),
+			WithFailFunc(func(_ *beegocontext.Context, err error) { failure = err }),
+		)(c)
+		if !errors.Is(failure, tc.want) || c.ResponseWriter.Started != (tc.want != nil) {
+			t.Fatalf("path=%q started=%v error=%v want=%v", tc.path, c.ResponseWriter.Started, failure, tc.want)
+		}
+	}
+}
+
 // TestBeegoReviewRequestContext verifies request values, deadlines and cancellation reach checks and hooks. TestBeegoReviewRequestContext 验证请求值、截止时间及取消信号传入鉴权和钩子。
 func TestBeegoReviewRequestContext(t *testing.T) {
 	dtoken.DeleteAllManager()
@@ -531,9 +648,14 @@ func TestBeegoReviewBodyAndPeer(t *testing.T) {
 	}
 	c.Request.Body = io.NopCloser(strings.NewReader("body"))
 	for i := 0; i < 2; i++ {
-		if body, err := a.GetBody(); err != nil || string(body) != "body" {
+		body, err := a.GetBody()
+		if err != nil || string(body) != "body" {
 			t.Fatalf("body=%q,%v", body, err)
 		}
+		body[0] = 'x'
+	}
+	if downstream, err := io.ReadAll(c.Request.Body); err != nil || string(downstream) != "body" {
+		t.Fatalf("downstream body=%q,%v", downstream, err)
 	}
 	c.Input.RequestBody = []byte("cached")
 	body, err := a.GetBody()

@@ -2,23 +2,21 @@
 package chi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
+	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
 // ChiContext adapts request context ChiContext 适配 Chi 请求上下文
 type ChiContext struct {
 	w       http.ResponseWriter
 	r       *http.Request
-	ctx     context.Context
 	aborted bool
 }
 
@@ -31,15 +29,14 @@ var (
 // NewChiContext creates request context adapter NewChiContext 创建请求上下文适配器
 func NewChiContext(w http.ResponseWriter, r *http.Request) adapter.RequestContext {
 	return &ChiContext{
-		w:   w,
-		r:   r,
-		ctx: r.Context(),
+		w: w,
+		r: r,
 	}
 }
 
 // Get implements adapter.RequestContext Get 实现 adapter.RequestContext 接口
 func (c *ChiContext) Get(key string) (interface{}, bool) {
-	value := c.ctx.Value(key)
+	value := c.r.Context().Value(key)
 	return value, value != nil
 }
 
@@ -79,12 +76,7 @@ func (c *ChiContext) GetCookie(key string) string {
 
 // GetBody implements adapter.RequestContext GetBody 实现 adapter.RequestContext 接口
 func (c *ChiContext) GetBody() ([]byte, error) {
-	body, err := io.ReadAll(c.r.Body)
-	if err != nil {
-		return nil, err
-	}
-	c.r.Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	return utils.ReadAndRestoreBody(&c.r.Body)
 }
 
 // GetClientIP implements adapter.RequestContext GetClientIP 实现 adapter.RequestContext 接口
@@ -104,6 +96,9 @@ func (c *ChiContext) GetMethod() string {
 
 // GetPath implements adapter.RequestContext GetPath 实现 adapter.RequestContext 接口
 func (c *ChiContext) GetPath() string {
+	if c.r == nil || c.r.URL == nil {
+		return ""
+	}
 	return c.r.URL.Path
 }
 
@@ -178,13 +173,12 @@ func (c *ChiContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 
 // Set implements adapter.RequestContext Set 实现 adapter.RequestContext 接口
 func (c *ChiContext) Set(key string, value interface{}) {
-	c.ctx = context.WithValue(c.ctx, key, value)
-	c.r = c.r.WithContext(c.ctx)
+	c.r = c.r.WithContext(context.WithValue(c.r.Context(), key, value))
 }
 
 // GetString implements adapter.RequestContext GetString 实现 adapter.RequestContext 接口
 func (c *ChiContext) GetString(key string) string {
-	value := c.ctx.Value(key)
+	value := c.r.Context().Value(key)
 	if value == nil {
 		return ""
 	}

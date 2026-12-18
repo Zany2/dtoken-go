@@ -23,9 +23,13 @@ The server listens on `http://localhost:8080`.
 - `GET /articles`: requires the `article:read` permission.
 - `POST /logout`: logs out the current access token and revokes its associated refresh token.
 - `GET /access/public`: skips authentication through route access rules.
-- `GET /access/me`: requires login only through route access rules.
+- `GET /access/me`: checks login and account or device restrictions without requiring a permission.
 - `GET /access/articles`: requires `article:read` through route access rules.
 - `GET /access/admin`: requires `admin` through route access rules.
+
+Both route groups use one `AccessMiddleware` check per protected request. It checks login, account and device restrictions, and any role or permission required by the matched route.
+
+Both profile routes use `gfdt.GetCurrentLoginIDByCtx(r.Context())` to reuse the verified account ID. They call `mgr.GetRolesAndPermissions(ctx, loginID)` to read both lists from a single Session in this example. The [g.Meta example](meta/main.go) uses `gfdt.GetCurrentIdentityByCtx(ctx)` to read the account ID and auth type together. Use `gfdt.GetLoginIDByCtx(ctx)` when you need to validate the token again.
 
 The example uses bundled memory storage through `dtoken.NewBuilder()`, so no Redis service is required. Login state and authorization data are lost on restart. Access tokens last two hours, automatic renewal uses a one-hour threshold, and refresh tokens last 30 days. Registered Managers are closed when `main` returns.
 
@@ -35,7 +39,7 @@ Login and refresh credentials must be strings in the request body, using `applic
 
 Protected routes read access tokens from the `dtoken` header, falling back to `Authorization`; both raw tokens and `Bearer <access-token>` are supported. Cookie, Query, and Body access-token extraction are disabled by default. The JSON/form fields on `/login` and `/refresh` are separate from that access-token extraction policy.
 
-The `/access` rules use GoFrame's matched handler route. Repeated slashes or an `X-Url-Path` routing override therefore retain the target handler's login, role, and permission checks.
+The access rules use GoFrame's matched handler route. Repeated slashes or an `X-Url-Path` routing override therefore retain the target handler's login, role, and permission checks.
 
 ## Try
 

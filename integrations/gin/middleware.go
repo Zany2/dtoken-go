@@ -4,6 +4,7 @@ package gin
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -219,6 +220,9 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) gi
 	}
 
 	return func(c *gin.Context) {
+		if c.IsAborted() {
+			return
+		}
 		mgr, err := resolveMiddlewareManager(c, options.Manager, options.AuthType, options.ManagerResolver)
 		if err != nil {
 			failAuthentication(c, err, options.FailFunc)
@@ -229,50 +233,57 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) gi
 	}
 }
 
-// AuthMiddleware checks login status AuthMiddleware 校验登录状态
+// AuthMiddleware checks login status. AuthMiddleware 校验登录状态。
 func AuthMiddleware(ctx context.Context, opts ...AuthOption) gin.HandlerFunc {
+	return staticMiddleware(authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}, opts...)
+}
+
+// PermissionMiddleware checks the permissions captured at registration. PermissionMiddleware 校验注册时指定的权限。
+func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) gin.HandlerFunc {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, opts...)
+}
+
+// RoleMiddleware checks the roles captured at registration. RoleMiddleware 校验注册时指定的角色。
+func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) gin.HandlerFunc {
+	return staticMiddleware(authcheck.Request{Roles: roles}, opts...)
+}
+
+// staticMiddleware owns its rules and only builds mutable hook metadata when a hook is installed. staticMiddleware 持有独立规则，仅在配置钩子时创建可修改的元数据。
+func staticMiddleware(req authcheck.Request, opts ...AuthOption) gin.HandlerFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	req.Permissions = slices.Clone(req.Permissions)
+	req.Roles = slices.Clone(req.Roles)
+	req.LogicType = options.LogicType
+	needAuth := authcheck.NeedAuth(req)
 
 	return func(c *gin.Context) {
-		// Authentication follows the current HTTP request's values, deadline, and cancellation. 鉴权使用当前 HTTP 请求的上下文值、截止时间和取消信号。
-		ctx := requestContext(c)
-		authReq := newAuthHandleRequest(options, func() {
-			c.Next()
-		}, func() {
-			c.Abort()
-		})
-		authReq.CheckLogin = true
-		if runBeforeAuthHandler(ctx, c, options, authReq) {
+		if c.IsAborted() {
 			return
 		}
-
-		mgr, err := resolveMiddlewareManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
+		if options.BeforeAuthHandler != nil {
+			hook := newAuthHandleRequest(options, c.Next, c.Abort)
+			hook.CheckLogin = req.CheckLogin
+			hook.Permissions = slices.Clone(req.Permissions)
+			hook.Roles = slices.Clone(req.Roles)
+			if runBeforeAuthHandler(requestContext(c), c, options, hook) {
+				return
+			}
 		}
 
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			CheckLogin: true,
-			LoginError: derror.ErrTokenExpired,
-		})
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
+		if needAuth {
+			if err := checkRequest(c, options, options.AuthType, req); err != nil {
+				failAuthentication(c, err, options.FailFunc)
+				return
+			}
 		}
-
 		c.Next()
 	}
 }
 
-// AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
+// AccessMiddleware resolves dynamic rules once per request. AccessMiddleware 每次请求解析一次动态规则。
 func AccessMiddleware(ctx context.Context, opts ...AuthOption) gin.HandlerFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
@@ -280,154 +291,40 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) gin.HandlerFunc {
 	}
 
 	return func(c *gin.Context) {
-		ctx := requestContext(c)
-		accessReq := newRouteAccessRequest(options)
-		if options.RouteAccessHandler != nil {
-			options.RouteAccessHandler(ctx, c, accessReq)
-		}
 		if c.IsAborted() {
 			return
 		}
-
-		if accessReq.skipAuth {
-			c.Next()
-			return
+		access := newRouteAccessRequest(options)
+		if options.RouteAccessHandler != nil {
+			options.RouteAccessHandler(requestContext(c), c, access)
+			if c.IsAborted() {
+				return
+			}
 		}
-
-		mgr, err := resolveMiddlewareManager(c, options.Manager, accessReq.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
+		if !access.skipAuth {
+			req := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: derror.ErrTokenExpired}
+			if !access.skipPermission {
+				req.Permissions, req.Roles, req.LogicType = access.Permissions, access.Roles, access.LogicType
+			}
+			if err := checkRequest(c, options, access.AuthType, req); err != nil {
+				failAuthentication(c, err, options.FailFunc)
+				return
+			}
 		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		req := authcheck.Request{
-			TokenValue:   tokenValue,
-			CheckLogin:   true,
-			CheckDisable: accessReq.CheckDisable,
-			LoginError:   derror.ErrTokenExpired,
-		}
-
-		if !accessReq.skipPermission {
-			req.Permissions = append([]string{}, accessReq.Permissions...)
-			req.Roles = append([]string{}, accessReq.Roles...)
-			req.LogicType = accessReq.LogicType
-		}
-
-		_, err = authcheck.Check(requestContext(c), mgr, req)
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
-		}
-
 		c.Next()
 	}
 }
 
-// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
-func PermissionMiddleware(
-	ctx context.Context,
-	permissions []string,
-	opts ...AuthOption,
-) gin.HandlerFunc {
-
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// checkRequest binds the selected manager and fills only the request-local copy with the token. checkRequest 绑定选定的 Manager，仅在本次请求的规则副本中填入 Token。
+func checkRequest(c *gin.Context, options *AuthOptions, authType string, req authcheck.Request) error {
+	mgr, err := resolveMiddlewareManager(c, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		return err
 	}
-
-	return func(c *gin.Context) {
-		ctx := requestContext(c)
-		authReq := newAuthHandleRequest(options, func() {
-			c.Next()
-		}, func() {
-			c.Abort()
-		})
-		authReq.Permissions = append([]string{}, permissions...)
-		if runBeforeAuthHandler(ctx, c, options, authReq) {
-			return
-		}
-
-		if len(permissions) == 0 {
-			c.Next()
-			return
-		}
-
-		mgr, err := resolveMiddlewareManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: permissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
-		}
-
-		c.Next()
-	}
-}
-
-// RoleMiddleware checks roles RoleMiddleware 校验角色
-func RoleMiddleware(
-	ctx context.Context,
-	roles []string,
-	opts ...AuthOption,
-) gin.HandlerFunc {
-
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(c *gin.Context) {
-		ctx := requestContext(c)
-		authReq := newAuthHandleRequest(options, func() {
-			c.Next()
-		}, func() {
-			c.Abort()
-		})
-		authReq.Roles = append([]string{}, roles...)
-		if runBeforeAuthHandler(ctx, c, options, authReq) {
-			return
-		}
-
-		if len(roles) == 0 {
-			c.Next()
-			return
-		}
-
-		mgr, err := resolveMiddlewareManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			Roles:      roles,
-			LogicType:  options.LogicType,
-		})
-		if err != nil {
-			failAuthentication(c, err, options.FailFunc)
-			return
-		}
-
-		c.Next()
-	}
+	scope := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	req.TokenValue = scope.GetTokenValue()
+	_, err = authcheck.CheckAndGetLoginID(requestContext(c), mgr, req, authcheck.AccessOptions{})
+	return err
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -475,16 +372,16 @@ func GetDTokenContext(c *gin.Context) (*DContext.DTokenContext, bool) {
 
 // getDContext gets or creates DToken context getDContext 获取或创建 DToken 上下文
 func getDContext(c *gin.Context, mgr *manager.Manager) *DContext.DTokenContext {
-	if dCtx, ok := GetDTokenContext(c); ok && dCtx.GetManager() == mgr {
-		return dCtx
+	previous, ok := GetDTokenContext(c)
+	if ok && previous.GetManager() == mgr {
+		return previous
 	}
 
 	dCtx := DContext.NewContext(NewGinContext(c), mgr)
-	if previous, ok := GetDTokenContext(c); ok {
+	if ok {
 		dCtx.WithManagerResolver(previous.GetManagerResolver())
 	}
 	c.Set(DTokenCtxKey, dCtx)
-
 	return dCtx
 }
 

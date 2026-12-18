@@ -8,6 +8,7 @@ import (
 
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
+	"github.com/Zany2/dtoken-go/internal/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -101,7 +102,7 @@ func (g *GinContext) GetPostForm(key string) string {
 
 // GetBody implements adapter.RequestContext 实现 adapter.RequestContext 接口
 func (g *GinContext) GetBody() ([]byte, error) {
-	return g.c.GetRawData()
+	return utils.ReadAndRestoreBody(&g.c.Request.Body)
 }
 
 // GetURL implements adapter.RequestContext 实现 adapter.RequestContext 接口

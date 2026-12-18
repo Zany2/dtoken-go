@@ -90,6 +90,10 @@ s.Group("/", func(group *ghttp.RouterGroup) {
 
 ### Gin
 
+Gin and Echo capture static rules when creating middleware or annotation handlers. Later edits to the supplied role and permission slices or the `Annotation` leave registered checks unchanged. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`. Calling `SkipPermission()` retains login and explicitly enabled disable checks. Calling `SkipAuth()` skips all checks in that middleware.
+
+Both adapters buffer the remaining request body on `GetBody()` and return an independent byte slice. Downstream handlers can still read the original content. Call it before any other handler consumes the body if you need the full payload. Apply a size limit first for large requests.
+
 Gin authentication middleware, annotation checks, and authentication hooks use the current `c.Request.Context()`, preserving request values, deadlines, and cancellation. The registration functions retain their `ctx` parameter for source compatibility.
 
 If a hook replaces `c.Request`, subsequent authentication checks use the replacement request context. Hook calls to `req.Next()` and `req.Exit()` honor the first decision; repeated calls or a later opposite choice do not advance or abort the chain again.
@@ -129,6 +133,8 @@ auth.GET("/me", func(c *gin.Context) {
 ```
 
 ### Echo
+
+Echo follows the Gin rules above for static checks, dynamic rules, and `GetBody()`. Its `RoleAndPermissionGroup` checks login, permissions, and roles in one engine call. With the default Session-backed grants, both lists share one Session read. All items in each list must match. A permission failure skips the role check, so the failure callback receives `ErrPermissionDenied` when both lists would fail.
 
 ```go
 ctx := context.Background()
@@ -350,6 +356,10 @@ r.GET("/console",
 
 ## Chi Request Handling
 
+Without `WithBeforeAuthHandler`, `RoleGroup`, `PermissionGroup`, and `RoleAndPermissionGroup` combine login and authorization in one engine call. Combined checks evaluate permissions before roles and share one Session read with default grants. If both lists fail, the failure callback receives `ErrPermissionDenied`. With a before-auth hook, configured stages still run separately in login, role, then permission order. Calling `req.Next()` skips only the current stage.
+
+`PermissionPathMiddleware` appends the current `r.URL.Path` to the fixed permission list for each request. A path rewritten by the before-auth hook is checked using its new value. A missing or whitespace-only path returns `ErrInvalidParam` even when other permissions are configured. `GetBody()` returns an independent copy of the remaining payload and preserves downstream reads and the original close operation.
+
 After `RegisterDTokenContextMiddleware(WithManager(mgr))`, Chi authentication middleware without an explicit manager or auth type inherits that request manager. `WithManager` takes precedence; an explicit `WithAuthType` selects a manager through the explicitly configured ManagerResolver. Authentication middleware and annotation handlers bind their context to the current request and response writer, including changes made by earlier middleware. Install middleware that replaces requests or wraps response writers before the DToken middleware used by your handlers.
 
 `GetPostForm` reads body fields only, so disabling `IsReadQuery` also excludes query-only tokens when `IsReadBody` is enabled. `GetClientIP` reads `RemoteAddr` and does not trust `X-Real-IP` or `X-Forwarded-For` directly. Behind a proxy, use middleware that validates trusted proxy addresses and normalizes `RemoteAddr` before DToken runs.
@@ -366,6 +376,10 @@ Client IP extraction follows Echo's `IPExtractor`. Configure `e.IPExtractor = ec
 
 ## Fiber Request Handling
 
+Fiber group helpers use the annotation default of any match within each list. Ordinary role and permission middleware require all items by default. Static rules are captured at registration. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`.
+
+The adapter returns headers, path, URL, and User-Agent independently of Fiber's pooled buffers. Do not retain the `*fiber.Ctx` or its adapter after the request ends.
+
 Fiber authentication, annotations, hooks, and context facades use `c.UserContext()`. Set a standard context with `c.SetUserContext(ctx)` in upstream middleware to propagate request values, deadlines, and cancellation. Without one, Fiber supplies `context.Background()`; client disconnects do not automatically cancel it. The registration-time `ctx` parameter remains for API compatibility. `Locals` remains accessible through the request adapter and is not merged into `UserContext`.
 
 Authentication inherits the registered request manager unless `WithManager` or `WithAuthType` explicitly selects another one through a configured resolver; `WithManager` has precedence. Renewal through the context facade uses that same request manager. Header, query, cookie, and form token values are copied so asynchronous maintenance does not retain Fiber's reusable request buffers. Body token extraction excludes query parameters, including for multipart forms. `GetBody` returns a copy of the raw body without automatic decompression or replacement with decoding error text.
@@ -378,9 +392,13 @@ GoFrame authentication middleware, annotation handlers, and hooks use the curren
 
 Authentication failures mark the entire GoFrame chain as exited with `ExitAll()` before invoking the failure callback. Calling `r.Middleware.Next()` from that callback cannot resume protected handlers. Default failures return JSON with the corresponding HTTP status. Hook `req.Next()` continues at most once; `req.Exit()` exits the chain. Calling `Abort()` on the registered adapter stops DToken processing, but does not itself interrupt the current Go function: return after writing your response and do not invoke the native `r.Middleware.Next()` afterward. An explicitly nil annotation is rejected as an invalid parameter.
 
-Response headers are written to `r.Response`, and setting a status code does not append status text to the body. `GetBody()` retains GoFrame's repeatable reads and returns framework body-read failures as errors. Body token lookup retains GoFrame `GetForm` semantics, including supported JSON/XML bodies, without falling back to query parameters. `GetClientIP()` uses the connection's `RemoteAddr` because GoFrame's `GetClientIp()` trusts forwarding headers without verifying proxy addresses. Behind a proxy, validate trusted proxy addresses and normalize `RemoteAddr` in upstream middleware before DToken runs.
+GoFrame matches the handler before running middleware. `PermissionPathMiddleware` checks the path captured at middleware entry, even when the before-auth hook changes the URL. A missing or whitespace-only path returns `ErrInvalidParam`. Static middleware and `GetHandler` copy the rules at creation. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`.
+
+Response headers are written to `r.Response`, and setting a status code does not append status text to the body. `GetBody()` returns an independent copy of GoFrame’s cached body on each read and reports framework body-read failures as errors. Body token lookup retains GoFrame `GetForm` semantics, including supported JSON/XML bodies, without falling back to query parameters. `GetClientIP()` uses the connection's `RemoteAddr` because GoFrame's `GetClientIp()` trusts forwarding headers without verifying proxy addresses. Behind a proxy, validate trusted proxy addresses and normalize `RemoteAddr` in upstream middleware before DToken runs.
 
 ## Hertz Request Handling
+
+Hertz annotations and group helpers default to OR within each list. Ordinary role and permission middleware default to AND. Fixed rules are copied at registration. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`. The adapter returns independent bytes from `GetBody()`, so edits to the result leave downstream reads unchanged.
 
 Hertz authentication checks, annotations, and hooks use the standard `context.Context` passed to the current handler, preserving its values, deadline, and cancellation. The registration-time `ctx` argument remains for API compatibility. DToken middleware and annotations also bind that standard context for downstream `...ByContext` facades and restore the outer binding when a nested call returns. Register DToken middleware after middleware that derives the standard context. If a later handler derives a new context without entering another DToken middleware or annotation, pass it explicitly to `dCtx.Auth()` or another context facade group. Without a DToken binding, `...ByContext` retains its `context.Background()` fallback. Hertz request keys are not automatically merged into the standard context, and this binding does not create client-disconnect cancellation.
 
@@ -394,9 +412,11 @@ Client IP extraction follows Hertz's configured `ClientIP` function. Its default
 
 Kratos HTTP and unary gRPC authentication middleware, annotations, hooks, and context facades use the current handler's `context.Context`, preserving values, deadlines, and cancellation. After `RegisterDTokenContextMiddleware(WithManager(mgr))`, checks without an explicit selection inherit the request manager. Context facades reject nil or closed cached managers; renewal stays within the selected manager. Changing the manager preserves the request adapter's values and abort state. Registry lookup requires an explicit ManagerResolver; unbound requests never select a global instance implicitly.
 
-Hook `req.Next()` invokes the downstream handler at most once and preserves its result and error. `req.Exit()` stops after custom handling. DToken entries and hooks honor `Abort()` on the registered adapter. Failure dispatch marks that adapter aborted before calling `FailFunc`; the callback's returned error is returned to Kratos, while returning nil means the callback has handled the response. The protected handler is not invoked in either case. Default failures retain their original cause and map to Kratos HTTP/gRPC status errors. An explicitly nil annotation is rejected; an omitted annotation remains a pass-through. Default AND logic is applied to a local annotation copy, without modifying shared route configuration.
+Hook `req.Next()` invokes the downstream handler at most once and preserves its result and error. `req.Exit()` stops after custom handling. DToken entries and hooks honor `Abort()` on the registered adapter. Failure dispatch marks that adapter aborted before calling `FailFunc`; the callback's returned error is returned to Kratos, while returning nil means the callback has handled the response. The protected handler is not invoked in either case. Default failures retain their original cause and map to Kratos HTTP/gRPC status errors. An explicitly nil annotation is rejected; an omitted annotation remains a pass-through. Annotations and ordinary middleware default to AND and capture fixed rules at registration. For per-request rules, use `AccessMiddleware` with `WithRouteAccessHandler`.
 
-HTTP request and cookie operations support the public Kratos transport interfaces, including transport wrappers. Install middleware that replaces the transport before DToken registration so the adapter captures the intended transport. Body token extraction supports URL-encoded and multipart form fields without falling back to Query. Cookie writes retain the standard `net/http` value and SameSite behavior. Cookies and raw HTTP response writing apply only to HTTP; gRPC uses request and reply metadata, and path permission checks use the RPC operation name.
+`PermissionPathMiddleware` adds the HTTP path or RPC operation to the permissions after the before-auth hook runs. A missing or blank path or operation returns `ErrInvalidParam` even when fixed permissions are present. Use `PermissionMiddleware` for fixed permissions alone.
+
+HTTP request and cookie operations support the public Kratos transport interfaces, including transport wrappers. When middleware replaces the transport in a derived context, pass that context to subsequent checks and helpers. The native adapter uses the current credentials and response writer while preserving request values and abort state. `GetBody()` returns independent bytes and preserves downstream reads and the original HTTP body closer. Body token extraction supports URL-encoded and multipart form fields without falling back to Query. Cookie writes retain the standard `net/http` value and SameSite behavior. Cookies and raw HTTP response writing apply only to HTTP; gRPC uses request and reply metadata, and path permission checks use the RPC operation name.
 
 HTTP client IP extraction uses `RemoteAddr`; gRPC uses the peer address. Forwarding headers are not trusted automatically. Behind HTTP proxies, validate trusted proxy addresses and normalize `RemoteAddr` upstream. TLS detection uses the HTTP request's TLS state or gRPC peer TLS credentials, rather than forwarding headers or URL schemes.
 
@@ -410,7 +430,11 @@ Authentication failures mark `ResponseWriter.Started` before invoking `FailFunc`
 
 Register authentication filters before the protected handler and keep Beego's default `WithReturnOnOutput(true)`. The `RegisterAuthFilter`, `RegisterAccessFilter`, `RegisterPermissionFilter`, and `RegisterRoleFilter` helpers set this option explicitly at `BeforeRouter`. Setting it to false can allow Beego to continue into the controller after a rejected request. Static files can be served before `BeforeRouter`; protect them with an appropriate `BeforeStatic` filter when needed.
 
-Query token lookup reads only the URL query; body lookup reads only URL-encoded or multipart form fields. Neither source falls back to the other or to route parameters. Client IP comes from `RemoteAddr`; deployments behind proxies should validate trusted proxy addresses and normalize `RemoteAddr` upstream. TLS detection uses the actual HTTP request TLS state. `SetStatusCode` followed by adapter `Write` commits the pending Beego status. `GetBody` preserves Beego's cached-body semantics: when `Input.RequestBody` is available it returns a copy; otherwise it reads and restores the current request body. Beego may already have transformed that body according to `CopyRequestBody` settings.
+Static filters copy role and permission lists at creation. `RouteAccessHandlerFromAnnotations` captures the first annotation when you create the handler. `BeforeAuthHandler` receives a copy of the rules. For per-request rules, use one `AccessMiddleware` with `WithRouteAccessHandler` so login, permission, and role checks share the same identity lookup and session.
+
+`PermissionPathMiddleware` adds the current `c.Request.URL.Path` to the permission list after the hook runs. A missing or whitespace-only path returns `ErrInvalidParam`. Complete path rewrites before authorization so later filters cannot change the target route after the check.
+
+Query token lookup reads only the URL query; body lookup reads only URL-encoded or multipart form fields. Neither source falls back to the other or to route parameters. Client IP comes from `RemoteAddr`; deployments behind proxies should validate trusted proxy addresses and normalize `RemoteAddr` upstream. TLS detection uses the actual HTTP request TLS state. `SetStatusCode` followed by adapter `Write` commits the pending Beego status. `GetBody` returns a copy of a nonempty `Input.RequestBody`. Without cached data, it reads and restores the current body and preserves the original `Close` method. Editing the returned bytes leaves subsequent reads unchanged. Beego may already have transformed that body according to `CopyRequestBody` settings.
 
 `RouteAccessHandlerFromAnnotations(nil)` produces an invalid-parameter failure through the configured `FailFunc`. Omitting annotations retains `AccessMiddleware`'s login check; an empty annotation or `Ignore: true` skips authentication, preserving the existing Beego annotation policy.
 

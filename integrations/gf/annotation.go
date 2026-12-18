@@ -3,6 +3,7 @@ package gf
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -29,69 +30,48 @@ type Annotation struct {
 	LogicType LogicType `json:"logicType"`
 }
 
-// GetHandler gets annotation handler GetHandler 获取注解处理器
+// GetHandler captures the first annotation when creating the handler. GetHandler 在创建处理器时保存首个注解的快照。
 func GetHandler(ctx context.Context, handler ghttp.HandlerFunc, failFunc func(r *ghttp.Request, err error), annotations ...*Annotation) ghttp.HandlerFunc {
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	options := &AuthOptions{FailFunc: failFunc}
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: ann.LogicType, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
+
 	return func(r *ghttp.Request) {
 		if isRequestAborted(r) {
 			return
 		}
-		if len(annotations) > 0 && annotations[0] == nil {
-			dispatchFail(r, &AuthOptions{FailFunc: failFunc}, derror.ErrInvalidParam)
+		if invalid {
+			dispatchFail(r, options, derror.ErrInvalidParam)
 			return
 		}
 
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if handler != nil {
-				handler(r)
-			} else {
-				r.Middleware.Next()
+		if req.CheckLogin {
+			mgr, err := resolveRequestManager(r, nil, options.AuthType, options.ManagerResolver)
+			if err != nil {
+				dispatchFail(r, options, err)
+				return
 			}
-			return
-		}
-
-		ann := &Annotation{}
-		if len(annotations) > 0 {
-			ann = annotations[0]
-		}
-
-		needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-		if !needAuth {
-			if handler != nil {
-				handler(r)
-			} else {
-				r.Middleware.Next()
+			scope := getDContext(r, mgr).WithManagerResolver(options.ManagerResolver)
+			if err := checkRequestAccess(r, scope, req, authcheck.AccessOptions{}); err != nil {
+				dispatchFail(r, options, err)
+				return
 			}
-			return
-		}
-
-		cached, _ := GetDTokenContext(r)
-		mgr, err := authcheck.ResolveManagerFromContext(ann.AuthType, cached, ann.ManagerResolver)
-		if err != nil {
-			dispatchFail(r, &AuthOptions{FailFunc: failFunc}, err)
-			return
-		}
-
-		dCtx := getDContext(r, mgr).WithManagerResolver(ann.ManagerResolver)
-		token := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue:   token,
-			CheckLogin:   true,
-			CheckDisable: ann.CheckDisable,
-			Permissions:  ann.CheckPermission,
-			Roles:        ann.CheckRole,
-			LogicType:    ann.LogicType,
-			LoginError:   derror.ErrNotLogin,
-		})
-		if err != nil {
-			dispatchFail(r, &AuthOptions{FailFunc: failFunc}, err)
-			return
 		}
 
 		if handler != nil {
 			handler(r)
 		} else {
-			r.Middleware.Next()
+			nextRequest(r)
 		}
 	}
 }

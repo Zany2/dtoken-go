@@ -99,6 +99,78 @@ func (s *hertzReviewStorage) Get(c context.Context, key string) (any, error) {
 	return s.Storage.Get(c, key)
 }
 
+// TestHertzRuleIsolation verifies route snapshots and the storage cost of each check. TestHertzRuleIsolation 验证路由规则快照及各类校验的存储读取次数。
+func TestHertzRuleIsolation(t *testing.T) {
+	c := context.Background()
+	storage := &hertzReviewStorage{Storage: memory.NewStorage()}
+	mgr := newHertzReviewManager(t, "hertz-rules", storage)
+	const token = "hertz-rules-token"
+	hertzReviewLogin(t, mgr, token)
+	register := RegisterDTokenContextMiddleware(c, WithManager(mgr))
+
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ *hertzapp.RequestContext, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	annotation := GetHandler(c, nil, nil, ann)
+	role := RoleMiddleware(c, roles, hook)
+	permission := PermissionMiddleware(c, perms, hook)
+	ann.Ignore = true
+	roles[0], perms[0] = "reader", "read"
+
+	dynamic := AccessMiddleware(c, WithRouteAccessHandler(func(_ context.Context, ctx *hertzapp.RequestContext, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch ctx.Query("mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+	combined := CheckAllMiddleware(c, []string{"reader", "admin"}, []string{"read", "write"}, nil, nil)
+
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		name          string
+		handler       hertzapp.HandlerFunc
+		status, reads int
+	}{
+		{"auth", AuthMiddleware(c), http.StatusNoContent, 1},
+		{"role", role, http.StatusForbidden, 3},
+		{"permission", permission, http.StatusForbidden, 3},
+		{"annotation", annotation, http.StatusForbidden, 3},
+		{"combined", combined, http.StatusNoContent, 3},
+		{"public", dynamic, http.StatusNoContent, 0},
+		{"login", dynamic, http.StatusNoContent, 1},
+		{"any", dynamic, http.StatusNoContent, 3},
+		{"all", dynamic, http.StatusForbidden, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads = 0
+			ctx := hertzapp.NewContext(0)
+			ctx.Request.SetRequestURI("/?mode=" + tc.name)
+			ctx.Request.Header.Set(mgr.GetConfig().TokenName, token)
+			ctx.SetHandlers(hertzapp.HandlersChain{register, tc.handler, func(_ context.Context, ctx *hertzapp.RequestContext) {
+				ctx.SetStatusCode(http.StatusNoContent)
+			}})
+			ctx.Next(c)
+			if status := ctx.Response.StatusCode(); status != tc.status || reads != tc.reads || ctx.IsAborted() != (tc.status == http.StatusForbidden) {
+				t.Fatalf("status=%d reads=%d aborted=%v, want %d and %d", status, reads, ctx.IsAborted(), tc.status, tc.reads)
+			}
+		})
+	}
+}
+
 // TestHertzReviewRequestContext verifies values, deadlines and cancellation reach checks, hooks and facades. TestHertzReviewRequestContext 验证值、截止时间及取消信号传入鉴权、钩子和门面。
 func TestHertzReviewRequestContext(t *testing.T) {
 	dtoken.DeleteAllManager()
@@ -599,8 +671,13 @@ func TestHertzReviewRequestData(t *testing.T) {
 	}
 	ctx.Request.SetBodyString("raw-body")
 	ctx.Request.Header.Set("Content-Encoding", "gzip")
-	if body, err := adapterCtx.GetBody(); err != nil || string(body) != "raw-body" {
+	body, err := adapterCtx.GetBody()
+	if err != nil || string(body) != "raw-body" {
 		t.Fatalf("raw body=%q,%v", body, err)
+	}
+	body[0] = 'X'
+	if again, err := adapterCtx.GetBody(); err != nil || string(again) != "raw-body" {
+		t.Fatalf("returned bytes changed the request body: %q, %v", again, err)
 	}
 	wantErr := errors.New("stream failed")
 	ctx.Request.SetBodyStream(iotest.ErrReader(wantErr), -1)

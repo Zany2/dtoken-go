@@ -17,7 +17,7 @@
 
 ### 异步续签策略
 
-`IsLogin`、`CheckLogin`、`GetLoginID` 和 HTTP 纯登录检查共用 `internal_login_check.go` 中的 `checkLogin`：读取主记录、检查启用的不活跃超时，再调度维护。主记录是 `dtm:2:` 轻量映射，仅识别状态、账号和登录批次，不解码完整 TokenInfo、Extra 或 Session。全局活跃检测及动态配置均关闭时，前台只需一次 Token GET；否则另读一次活跃记录，不包含后续维护及同步回退的读取。设备查询、显式封禁检查及权限检查按需读取详情，不能套用基础校验的读取次数。
+`IsLogin`、`CheckLogin`、`GetLoginID` 和 HTTP 纯登录检查共用 `internal_login_check.go` 中的 `checkLogin`：读取主记录、检查启用的不活跃超时，再调度维护。主记录是 `dtg:v1:` 轻量映射，仅识别状态、账号和登录批次，不解码完整 TokenInfo、Extra 或 Session。全局活跃检测及动态配置均关闭时，前台只需一次 Token GET；否则另读一次活跃记录，不包含后续维护及同步回退的读取。设备查询、显式封禁检查及权限检查按需读取详情，不能套用基础校验的读取次数。
 
 `prepareLoginMaintenance` 将同一 Token 生命周期的并发请求合并为一个待执行任务。队列和任务闭包只捕获 `LoginID + AccessID`，不保留完整 TokenInfo 或 Extra。仅按配置决定是否调度自动续期资格检查或活跃维护；Token TTL、续期阈值和间隔检查放在工作线程中执行。启用活跃跟踪时，接收任务会记录最近一次成功请求的时间。既不满足续期条件又无需刷新活跃时间时，工作线程直接结束，不加载 Token 和 Session 记录。
 
@@ -288,4 +288,4 @@ defer auth.Close()
 
 当前验收步骤及最近一次内存回归见[逻辑正确性与稳定性验收](../guide/integration/validation_zh.md)。[真实工作池用例](../../memory_maintenance_acceptance_test.go)先暂停维护任务，对比校验返回时和任务完成后的存储状态。
 
-续期、活跃维护、池拒绝回退及生命周期隔离的代表性测试结果，统一记录在 [Memory 全模块验收](memory-test-acceptance-20261128_zh.md)和 [engine 逐方法审计](engine-method-audit-20261129_zh.md)。两份记录均为 2026-11-29 的验证结果，不代表穷尽所有并发时序；Redis 联机、race、实际部署负载和迁移仍需单独验收。
+续期、活跃维护、池拒绝回退及生命周期隔离的代表性测试结果，统一记录在 [Memory 全模块验收](memory-test-acceptance-20261128_zh.md)和 [engine 逐方法审计](engine-method-audit-20261129_zh.md)。两份记录均为 2026-11-29 的验证结果，不代表穷尽所有并发时序；Redis 联机、race、实际部署负载仍需单独验收。

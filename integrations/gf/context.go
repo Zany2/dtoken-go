@@ -2,6 +2,7 @@
 package gf
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 
@@ -60,7 +61,15 @@ func (g *GFContext) GetMethod() string {
 
 // GetPath implements adapter.RequestContext 实现 adapter.RequestContext 接口
 func (g *GFContext) GetPath() string {
-	return g.c.Request.URL.Path
+	return requestPath(g.c)
+}
+
+// requestPath returns an empty path for incomplete requests. requestPath 在请求信息不完整时返回空路径。
+func requestPath(r *ghttp.Request) string {
+	if r == nil || r.Request == nil || r.URL == nil {
+		return ""
+	}
+	return r.URL.Path
 }
 
 // GetQuery implements adapter.RequestContext 实现 adapter.RequestContext 接口
@@ -124,7 +133,8 @@ func (g *GFContext) GetBody() (body []byte, err error) {
 			body, err = nil, g.bodyErr
 		}
 	}()
-	return g.c.GetBody(), nil
+	// GoFrame shares the cached bytes with downstream readers. GoFrame 与下游读取者共享缓存正文，返回独立副本。
+	return bytes.Clone(g.c.GetBody()), nil
 }
 
 // GetURL implements adapter.RequestContext 实现 adapter.RequestContext 接口

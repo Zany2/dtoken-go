@@ -3,7 +3,6 @@ package oauth2
 import (
 	"context"
 	"errors"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,7 +72,45 @@ func TestPKCERejectsIncompleteAndMalformedInput(t *testing.T) {
 	}
 }
 
-// TestAuthorizationCodePreciseDeadline verifies exact deadlines take precedence over rounded legacy fields. TestAuthorizationCodePreciseDeadline 验证精确截止时间优先于旧秒级字段。
+// TestPKCERequiresStoredMethod checks that exchange never supplies a default for incomplete stored challenges. TestPKCERequiresStoredMethod 验证兑换时不为残缺的已存挑战补默认方法。
+func TestPKCERequiresStoredMethod(t *testing.T) {
+	ctx := context.Background()
+	s := newOAuth2TestServer(t)
+	client := oauth2TestClient()
+	if err := s.RegisterClient(client); err != nil {
+		t.Fatal(err)
+	}
+	verifier := strings.Repeat("v", 43)
+	code, err := s.GenerateAuthorizationCodeWithPKCE(ctx, client.ClientID, "user", client.RedirectURIs[0], nil, verifier, "")
+	if err != nil || code.CodeChallengeMethod != CodeChallengeMethodPlain {
+		t.Fatalf("issuance = %+v, %v", code, err)
+	}
+	key := s.getCodeKey(code.Code)
+	for _, field := range []string{"method", "challenge"} {
+		incomplete := *code
+		if field == "method" {
+			incomplete.CodeChallengeMethod = ""
+		} else {
+			incomplete.CodeChallenge = ""
+		}
+		raw, err := s.serializer.Encode(&incomplete)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.storage.Set(ctx, key, raw, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		token, err := s.ExchangeCodeForTokenWithPKCE(ctx, code.Code, client.ClientID, client.ClientSecret, code.RedirectURI, verifier)
+		if token != nil || !errors.Is(err, derror.ErrInvalidAuthCode) {
+			t.Fatalf("missing %s: token=%v, err=%v", field, token, err)
+		}
+		if stored, _, err := s.getAuthorizationCode(ctx, code.Code); err != nil || stored.Used || stored.CodeChallengeMethod != incomplete.CodeChallengeMethod || stored.CodeChallenge != incomplete.CodeChallenge {
+			t.Fatalf("missing %s: stored record changed: %+v, %v", field, stored, err)
+		}
+	}
+}
+
+// TestAuthorizationCodePreciseDeadline verifies expiry uses the exact deadline. TestAuthorizationCodePreciseDeadline 验证授权码按精确截止时间过期。
 func TestAuthorizationCodePreciseDeadline(t *testing.T) {
 	ctx := context.Background()
 	s := newOAuth2TestServer(t)
@@ -91,13 +128,13 @@ func TestAuthorizationCodePreciseDeadline(t *testing.T) {
 	if code.ExpiresAt.Before(before.Add(s.codeExpiration)) || code.ExpiresAt.After(after.Add(s.codeExpiration)) || code.ExpiresIn != 2 {
 		t.Fatalf("incorrect precise deadline or public lifetime: %+v", code)
 	}
-	stored, err := s.getAuthorizationCode(ctx, code.Code)
+	stored, _, err := s.getAuthorizationCode(ctx, code.Code)
 	if err != nil || stored == nil || !stored.ExpiresAt.Equal(code.ExpiresAt) {
 		t.Fatalf("deadline did not survive encoding: %v, %v", stored, err)
 	}
 
 	for _, expired := range []bool{false, true} {
-		// Deliberately disagree with the legacy fields to exercise deadline precedence. 特意让旧字段与精确截止时间不一致，以验证优先级。
+		// Rounded seconds must not override the deadline. 取整后的秒数不能覆盖精确截止时间。
 		code.Used = false
 		code.CreateTime = time.Now().Unix() - 60
 		code.ExpiresIn = 1
@@ -123,8 +160,8 @@ func TestAuthorizationCodePreciseDeadline(t *testing.T) {
 			t.Fatalf("valid exact deadline: %v, %v", token, err)
 		}
 	}
-	if got := remainingAuthCodeDuration(&AuthorizationCode{CreateTime: math.MaxInt64, ExpiresIn: 1}); got != 0 {
-		t.Fatalf("overflowed legacy deadline: %v", got)
+	if got := remainingAuthCodeDuration(&AuthorizationCode{CreateTime: time.Now().Unix(), ExpiresIn: 60}); got != 0 {
+		t.Fatalf("missing precise deadline: %v", got)
 	}
 }
 
@@ -262,6 +299,42 @@ func TestAtomicRefreshRejectsStaleRead(t *testing.T) {
 		}
 		if strings.HasPrefix(key, first.getRefreshKey("")) && key != first.getRefreshKey(winner.RefreshToken) {
 			t.Fatalf("unexpected refresh token remains: %s", key)
+		}
+	}
+}
+
+// TestAtomicRefreshRejectsChangedRecord checks that a replaced grant cannot complete rotation. TestAtomicRefreshRejectsChangedRecord 验证授权记录被替换时无法完成轮换。
+func TestAtomicRefreshRejectsChangedRecord(t *testing.T) {
+	ctx := context.Background()
+	storage := &oauth2ClaimStorage{oauth2TestStorage: newOAuth2TestStorage()}
+	server, err := NewOAuth2Server("auth:", "dt:", storage, oauth2TestCodec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := oauth2TestClient()
+	if err := server.RegisterClient(client); err != nil {
+		t.Fatal(err)
+	}
+	original, err := server.ClientCredentialsToken(ctx, client.ClientID, client.ClientSecret, []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := server.getRefreshKey(original.RefreshToken)
+	storage.afterReadKey = key
+	storage.afterRead = func() {
+		if err := storage.Set(ctx, key, []byte("{}"), time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if token, err := server.RefreshAccessToken(ctx, client.ClientID, original.RefreshToken, client.ClientSecret); token != nil || !errors.Is(err, derror.ErrInvalidRefreshToken) {
+		t.Fatalf("changed refresh = %v, %v", token, err)
+	}
+	if !server.ValidateAccessToken(ctx, original.Token) {
+		t.Fatal("original access token was retired")
+	}
+	for key := range storage.values {
+		if strings.HasPrefix(key, server.getRefreshKey("")) || strings.HasPrefix(key, server.getTokenKey("")) && key != server.getTokenKey(original.Token) {
+			t.Fatal("failed rotation left a replacement credential")
 		}
 	}
 }

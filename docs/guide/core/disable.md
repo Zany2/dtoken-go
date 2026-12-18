@@ -24,7 +24,7 @@ Cleanup reads each nonempty token's primary record once. It verifies account and
 
 For a live credential, the manager revokes the primary record used by login checks before updating its details. Storage with `UpdateStorage` preserves each key's expiration directly. Other backends read each remaining TTL before writing. The manager deletes an existing Session only after cleanup succeeds. These writes are separate operations. If cleanup fails after the ban was recorded, retry `Disable` before lifting the ban. The retry verifies ownership, finishes any missing revocation writes, and resumes cleanup. Calling it again also resets the ban duration and reason.
 
-A duration of `0` means permanent disable; negative durations are invalid. Setting a ban again replaces the duration and reason at its canonical key. Runtime reads, writes, and unties never probe or delete legacy keys. Use [PrepareAuthUpgrade](../../design/namespace-copy.md) to convert old restrictions before cutover. A canonical marker that cannot be decoded, lacks loginId/kind, or belongs to another identity cannot be overwritten.
+A duration of `0` makes the restriction permanent. Negative durations are invalid. Reapplying a restriction updates its duration and reason at the canonical key. The engine refuses to overwrite a record it cannot decode, one missing `loginId` or `kind`, or one belonging to another identity.
 
 ```go
 ctx := context.Background()

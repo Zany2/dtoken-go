@@ -97,6 +97,96 @@ func fiberReviewLogin(t *testing.T, mgr *manager.Manager, token string) {
 	}
 }
 
+// TestFiberStaticRuleIsolation verifies that caller and hook changes cannot weaken registered rules. TestFiberStaticRuleIsolation 验证调用方及钩子的修改不会削弱已注册的校验规则。
+func TestFiberStaticRuleIsolation(t *testing.T) {
+	ctx := context.Background()
+	storage := &fiberReviewStorage{Storage: memory.NewStorage()}
+	mgr := newFiberReviewManager(t, "fiber-rules", storage)
+	const token = "fiber-rules-token"
+	fiberReviewLogin(t, mgr, token)
+
+	r := gofiber.New()
+	r.Use(RegisterDTokenContextMiddleware(ctx, WithManager(mgr)))
+	ok := func(c *gofiber.Ctx) error { return c.SendStatus(http.StatusNoContent) }
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ *gofiber.Ctx, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	r.Get("/login", AuthMiddleware(ctx), ok)
+	r.Get("/role", RoleMiddleware(ctx, roles, hook), ok)
+	r.Get("/permission", PermissionMiddleware(ctx, perms, hook), ok)
+	r.Get("/annotation", GetHandler(ctx, ok, nil, ann))
+	RoleAndPermissionGroup(ctx, r.Group("/combined"), []string{"admin", "reader"}, []string{"write", "read"}, nil, nil).Get("/ok", ok)
+	ann.Ignore = true
+	roles[0], perms[0] = "reader", "read"
+
+	// Reuse one handler across requests with different route policies. 同一处理器按请求选择不同的访问规则。
+	dynamic := AccessMiddleware(ctx, WithRouteAccessHandler(func(_ context.Context, c *gofiber.Ctx, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch c.Query("mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+	r.Get("/dynamic", dynamic, ok)
+
+	// With idle checks and renewal disabled, combined checks read the mapping, detail and one Session. 关闭活跃校验和续期后，组合鉴权仅读取主映射、详情和一份 Session。
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		path          string
+		status, reads int
+	}{
+		{"/login", http.StatusNoContent, 1},
+		{"/role", http.StatusForbidden, 3},
+		{"/permission", http.StatusForbidden, 3},
+		{"/annotation", http.StatusForbidden, 3},
+		{"/combined/ok", http.StatusNoContent, 3},
+		{"/dynamic?mode=public", http.StatusNoContent, 0},
+		{"/dynamic?mode=login", http.StatusNoContent, 1},
+		{"/dynamic?mode=any", http.StatusNoContent, 3},
+		{"/dynamic", http.StatusForbidden, 3},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reads = 0
+			raw := fiberReviewRequest(http.MethodGet, tc.path)
+			raw.Request.Header.Set(mgr.GetConfig().TokenName, token)
+			r.Handler()(raw)
+			if status := raw.Response.StatusCode(); status != tc.status || reads != tc.reads {
+				t.Fatalf("status=%d reads=%d, want %d and %d", status, reads, tc.status, tc.reads)
+			}
+		})
+	}
+}
+
+// TestFiberRequestMetadataSnapshot verifies that copied metadata survives request buffer reuse. TestFiberRequestMetadataSnapshot 验证请求缓冲区复用后元数据快照仍然有效。
+func TestFiberRequestMetadataSnapshot(t *testing.T) {
+	c := newFiberReviewContext(t)
+	c.Request().Header.Set("X-Meta", "original")
+	c.Request().Header.SetUserAgent("original")
+	c.Path("/original")
+	rc := NewFiberContext(c)
+	headers, agent, path := rc.GetHeaders(), rc.GetUserAgent(), rc.GetPath()
+
+	c.Request().Header.Set("X-Meta", "replaced")
+	c.Request().Header.SetUserAgent("replaced")
+	c.Path("/replaced")
+	if values := headers["X-Meta"]; len(values) != 1 || values[0] != "original" || agent != "original" || path != "/original" {
+		t.Fatalf("headers=%v user-agent=%q path=%q", headers, agent, path)
+	}
+}
+
 // TestFiberReviewUserContext verifies user values, deadlines and cancellation reach checks and facades. TestFiberReviewUserContext 验证用户上下文值、截止时间与取消信号传入鉴权及门面。
 func TestFiberReviewUserContext(t *testing.T) {
 	dtoken.DeleteAllManager()

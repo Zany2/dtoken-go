@@ -119,7 +119,7 @@ func (m *Manager) tokenStateExpiration(ctx context.Context, tokenValue string, k
 	}
 
 	// Resolve token expiration 解析 Token 过期时间。
-	return m.resolveTokenExpiration(&record.TokenInfo)
+	return storageExpiration(record.Timeout)
 }
 
 // applyLogoutModeToToken reports a confirmed primary deletion or state change even when later cleanup fails. applyLogoutModeToToken 即使后续清理失败也会报告已确认的主记录删除或状态变更。

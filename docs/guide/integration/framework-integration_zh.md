@@ -93,6 +93,10 @@ s.Group("/", func(group *ghttp.RouterGroup) {
 
 ### Gin
 
+Gin 和 Echo 都在创建中间件或注解处理器时保存静态规则。后续修改传入的角色、权限切片或 `Annotation` 不会改变已注册的校验。按请求选择规则时，使用 `AccessMiddleware` 配合 `WithRouteAccessHandler`。其中 `SkipPermission()` 仍校验登录和显式启用的封禁项，`SkipAuth()` 跳过本次中间件的所有检查。
+
+两个适配器的 `GetBody()` 都会缓存当前剩余的请求体，返回独立的字节副本，下游仍可读取原始内容。需要完整正文时，在其他处理器消费请求体前调用。大请求应先限制大小。
+
 Gin 鉴权中间件、注解检查及鉴权钩子使用当前 `c.Request.Context()`，保留请求上下文值、截止时间和取消信号；注册函数的 `ctx` 参数保留以兼容现有调用。
 
 钩子替换 `c.Request` 后，后续鉴权读取替换后的请求上下文。钩子的 `req.Next()` 与 `req.Exit()` 只执行首次决定，后续重复调用或相反选择不会再次推进或中止处理链。
@@ -132,6 +136,8 @@ auth.GET("/me", func(c *gin.Context) {
 ```
 
 ### Echo
+
+Echo 的静态规则、动态规则和 `GetBody()` 行为与上面的 Gin 一致。`RoleAndPermissionGroup` 在一次引擎调用中校验登录、权限和角色。默认使用 Session 授权时，两组规则共用一次 Session 读取。每组内的所有项都必须满足，权限检查失败会直接返回，跳过角色检查。两组都不满足时，失败回调收到 `ErrPermissionDenied`。
 
 ```go
 ctx := context.Background()
@@ -353,6 +359,10 @@ r.GET("/console",
 
 ## Chi 请求处理
 
+未配置 `WithBeforeAuthHandler` 时，`RoleGroup`、`PermissionGroup` 和 `RoleAndPermissionGroup` 将登录与授权合并为一次引擎调用。组合校验先查权限，再查角色，默认授权数据只读一次 Session。两组都不满足时，失败回调收到 `ErrPermissionDenied`。配置前置钩子后，仍按登录、角色、权限的顺序分别执行已配置的阶段，`req.Next()` 只跳过当前阶段。
+
+`PermissionPathMiddleware` 在每次请求中将当前 `r.URL.Path` 追加到固定权限列表。前置钩子重写路径后，校验使用重写后的路径。路径缺失或仅含空白时，即使已配置其他权限也返回 `ErrInvalidParam`。`GetBody()` 返回剩余正文的独立副本，保留下游读取和关闭原始请求体的能力。
+
 通过 `RegisterDTokenContextMiddleware(WithManager(mgr))` 注册后，Chi 鉴权中间件未显式指定 Manager 或认证类型时，会继承请求中的 Manager。`WithManager` 优先级最高；显式 `WithAuthType` 通过已配置的 ManagerResolver 选择实例，未配置解析器时只能匹配当前请求实例。鉴权中间件和注解处理器会将上下文绑定到当前请求和响应写入器，包括上游中间件做出的修改。替换请求或包装响应写入器的中间件应放在业务处理器使用的 DToken 中间件之前。
 
 `GetPostForm` 只读取请求体字段，因此关闭 `IsReadQuery` 后，即使启用了 `IsReadBody`，也不会接受仅在查询参数中的 Token。`GetClientIP` 读取 `RemoteAddr`，不会直接信任 `X-Real-IP` 或 `X-Forwarded-For`。代理部署应在 DToken 之前使用中间件验证可信代理地址，并规范化 `RemoteAddr`。
@@ -369,6 +379,10 @@ Token 提取在 `SetRequest` 后读取当前请求 URL，表单字段只从请�
 
 ## Fiber 请求处理
 
+Fiber 路由组沿用注解规则，默认每组内满足一项即可。普通角色和权限中间件默认要求组内全部满足。静态规则在注册时保存，按请求切换规则请使用 `AccessMiddleware` 配合 `WithRouteAccessHandler`。
+
+请求适配器返回的请求头集合、路径、URL 和 User-Agent 均独立于 Fiber 的复用缓冲区。请求结束后不要继续使用 `*fiber.Ctx` 或其适配器。
+
 Fiber 鉴权、注解、钩子和上下文门面使用 `c.UserContext()`。需要传递请求值、截止时间和取消信号时，在上游中间件通过 `c.SetUserContext(ctx)` 设置标准上下文；未设置时 Fiber 返回 `context.Background()`，客户端断开连接不会自动取消该上下文。注册时的 `ctx` 参数保留以兼容现有 API。`Locals` 仍可通过请求适配器访问，不会自动合并到 `UserContext`。
 
 鉴权默认继承已注册的请求 Manager，显式 `WithManager` 或 `WithAuthType` 可以覆盖选择，其中 `WithManager` 优先。上下文门面的续期也使用该请求 Manager。请求头、查询参数、Cookie 和表单中的 Token 值会被复制，避免异步维护任务持有 Fiber 可复用的请求缓冲区。请求体 Token 提取不包含查询参数，multipart 表单同样遵循这一规则。`GetBody` 返回原始请求体的副本，不自动解压，也不会将解压错误文本当作正文返回。
@@ -381,9 +395,13 @@ GoFrame 鉴权中间件、注解处理器及钩子使用当前 `r.Context()`，�
 
 鉴权失败时，在执行失败回调前通过 `ExitAll()` 标记整条 GoFrame 处理链已退出，因此回调中的 `r.Middleware.Next()` 无法继续执行受保护处理器。默认失败响应使用 JSON 和对应的 HTTP 状态码。钩子的 `req.Next()` 最多放行一次，`req.Exit()` 退出处理链。调用已注册适配器的 `Abort()` 会停止 DToken 处理，但不会立即退出当前 Go 函数；写完响应后应返回，不要再调用原生 `r.Middleware.Next()`。显式传入空注解会返回参数错误。
 
-响应头写入 `r.Response`，设置状态码不会向响应体追加状态文本。`GetBody()` 保留 GoFrame 的重复读取能力，并将框架的请求体读取异常转换为错误返回。Body Token 读取保留 GoFrame `GetForm` 的语义，包括其支持的 JSON/XML 请求体，不会回退到查询参数。GoFrame 的 `GetClientIp()` 不验证代理地址就信任转发头，因此适配器的 `GetClientIP()` 改为使用连接的 `RemoteAddr`。部署在代理后方时，应在 DToken 之前通过上游中间件验证可信代理地址并规范化 `RemoteAddr`。
+GoFrame 在执行中间件前已匹配处理器。`PermissionPathMiddleware` 使用进入中间件时的路径，前置钩子修改 URL 不会改变本次路径权限要求。路径缺失或仅含空白时返回 `ErrInvalidParam`。静态中间件和 `GetHandler` 在创建时复制规则，按请求设置规则请用 `AccessMiddleware` 配合 `WithRouteAccessHandler`。
+
+响应头写入 `r.Response`，设置状态码不会向响应体追加状态文本。`GetBody()` 返回 GoFrame 缓存正文的独立副本，支持重复读取，并将框架的请求体读取异常转换为错误返回。Body Token 读取保留 GoFrame `GetForm` 的语义，包括其支持的 JSON/XML 请求体，不会回退到查询参数。GoFrame 的 `GetClientIp()` 不验证代理地址就信任转发头，因此适配器的 `GetClientIP()` 改为使用连接的 `RemoteAddr`。部署在代理后方时，应在 DToken 之前通过上游中间件验证可信代理地址并规范化 `RemoteAddr`。
 
 ## Hertz 请求处理
+
+Hertz 注解及路由组默认在每个列表内按 OR 匹配，普通角色和权限中间件默认按 AND 匹配。创建时会保存固定规则的副本。需要逐请求指定规则时，使用 `AccessMiddleware` 和 `WithRouteAccessHandler`。`GetBody()` 返回独立的正文字节副本，修改返回值不会影响下游读取。
 
 Hertz 鉴权、注解及钩子使用当前处理器收到的标准 `context.Context`，保留上下文值、截止时间和取消信号；注册时的 `ctx` 参数保留以兼容现有调用。DToken 中间件和注解还会为下游 `...ByContext` 门面绑定该标准上下文，嵌套调用返回后恢复外层绑定。应将 DToken 中间件放在派生标准上下文的中间件之后；如果后续处理器又派生新上下文且没有再进入 DToken 中间件或注解，请显式传给 `dCtx.Auth()` 等上下文门面分组。没有 DToken 绑定时，`...ByContext` 保留 `context.Background()` 兜底行为。Hertz 的请求键值不会自动合并到标准上下文，该绑定也不会自行产生客户端断开连接的取消信号。
 
@@ -397,9 +415,11 @@ Cookie 读取会解码 Hertz 写入时的转义，使包含 `+`、`/`、`%` 的�
 
 Kratos HTTP 与一元 gRPC 鉴权中间件、注解、钩子和上下文门面使用当前处理器的 `context.Context`，保留值、截止时间及取消信号。通过 `RegisterDTokenContextMiddleware(WithManager(mgr))` 注册后，未显式选择实例的检查继承请求 Manager。上下文门面拒绝缓存中的空 Manager 或已关闭 Manager，续期也使用所选实例。切换 Manager 时保留请求适配器中的值及中止状态。未绑定请求不会自动查全局；注册表查找须显式配置 ManagerResolver。
 
-钩子的 `req.Next()` 最多调用一次下游处理器，并保留其返回值和错误；`req.Exit()` 在自定义处理后退出。DToken 入口及钩子遵守已注册适配器的 `Abort()` 状态。失败分发会先将适配器标为中止，再调用 `FailFunc`；回调返回的错误交给 Kratos，返回 nil 表示回调已自行处理响应，两种情况都不会执行受保护处理器。默认失败保留原始错误链，并转换为 Kratos 的 HTTP/gRPC 状态错误。显式空注解返回参数错误；未传注解仍直接放行。默认 AND 逻辑只应用到请求内副本，不修改共享路由注解配置。
+钩子的 `req.Next()` 最多调用一次下游处理器，并保留其返回值和错误；`req.Exit()` 在自定义处理后退出。DToken 入口及钩子遵守已注册适配器的 `Abort()` 状态。失败分发会先将适配器标为中止，再调用 `FailFunc`；回调返回的错误交给 Kratos，返回 nil 表示回调已自行处理响应，两种情况都不会执行受保护处理器。默认失败保留原始错误链，并转换为 Kratos 的 HTTP/gRPC 状态错误。显式空注解返回参数错误；未传注解仍直接放行。注解和普通中间件默认按 AND 匹配，创建时保存规则快照。按请求选择规则请使用 `AccessMiddleware` 和 `WithRouteAccessHandler`。
 
-HTTP 请求和 Cookie 操作支持 Kratos 的公开传输接口，包括传输包装器。替换传输对象的中间件应放在 DToken 注册之前，让适配器捕获所需传输对象。Body Token 支持 URL 编码和 multipart 表单字段，不回退到 Query。Cookie 写入保持标准 `net/http` 的值及 SameSite 行为。Cookie 和原始 HTTP 响应写入仅适用于 HTTP；gRPC 使用请求及响应元数据，路径权限检查采用 RPC 的操作名。
+`PermissionPathMiddleware` 将 HTTP 路径或 RPC 操作名加入权限列表，使用前置钩子执行后的值。缺失或仅含空白时，即使还有固定权限也返回 `ErrInvalidParam`。仅需校验固定权限时使用 `PermissionMiddleware`。
+
+HTTP 请求和 Cookie 操作支持 Kratos 的公开传输接口，包括传输包装器。若上游通过派生上下文替换传输对象，请将新上下文传给后续鉴权和辅助方法。原生适配器使用当前传输的凭据和响应写入器，保留请求值与中止状态。`GetBody()` 返回剩余 HTTP 正文的独立副本，并保留下游读取与关闭能力。Body Token 支持 URL 编码和 multipart 表单字段，不回退到 Query。Cookie 写入保持标准 `net/http` 的值及 SameSite 行为。Cookie 和原始 HTTP 响应写入仅适用于 HTTP；gRPC 使用请求及响应元数据，路径权限检查采用 RPC 的操作名。
 
 HTTP 客户端 IP 使用 `RemoteAddr`，gRPC 使用连接对端地址，不自动信任转发头。HTTP 代理部署应在上游校验可信代理并规范化 `RemoteAddr`。TLS 判断依据 HTTP 请求的 TLS 状态或 gRPC 对端 TLS 凭据，不依据转发头或 URL 协议名。
 
@@ -413,7 +433,11 @@ Beego 鉴权过滤器及钩子使用当前 `c.Request.Context()`，保留请求�
 
 鉴权过滤器应注册在受保护处理器之前，并保留 Beego 默认的 `WithReturnOnOutput(true)`。`RegisterAuthFilter`、`RegisterAccessFilter`、`RegisterPermissionFilter` 和 `RegisterRoleFilter` 均在 `BeforeRouter` 显式设置此选项。设为 false 可能使 Beego 在拒绝请求后仍继续进入控制器。静态资源可能在 `BeforeRouter` 之前已被响应，需要保护时应配置适当的 `BeforeStatic` 过滤器。
 
-Query Token 仅读取 URL 查询参数，Body Token 仅读取 URL 编码或 multipart 表单字段，两者不相互回退，也不使用路由参数。客户端 IP 来自 `RemoteAddr`；代理部署应在上游校验可信代理并规范化 `RemoteAddr`。TLS 判断使用 HTTP 请求的真实 TLS 状态。`SetStatusCode` 后调用适配器 `Write` 会提交 Beego 暂存的状态码。`GetBody` 保留 Beego 的缓存正文语义：存在 `Input.RequestBody` 时返回副本，否则读取并恢复当前请求体；正文可能已由 Beego 按 `CopyRequestBody` 配置处理。
+静态过滤器在创建时复制角色和权限列表，`RouteAccessHandlerFromAnnotations` 在创建时保存首个注解的快照。`BeforeAuthHandler` 收到的是规则副本。按请求决定角色和权限时，建议用一个 `AccessMiddleware` 配合 `WithRouteAccessHandler`，让登录、权限和角色校验复用一次身份解析和同一份 Session。
+
+`PermissionPathMiddleware` 将前置钩子执行后的 `c.Request.URL.Path` 加入权限列表，路径缺失或仅含空白时返回 `ErrInvalidParam`。请在鉴权前完成路径重写，避免后续过滤器再改变目标路由。
+
+Query Token 仅读取 URL 查询参数，Body Token 仅读取 URL 编码或 multipart 表单字段，两者不相互回退，也不使用路由参数。客户端 IP 来自 `RemoteAddr`；代理部署应在上游校验可信代理并规范化 `RemoteAddr`。TLS 判断使用 HTTP 请求的真实 TLS 状态。`SetStatusCode` 后调用适配器 `Write` 会提交 Beego 暂存的状态码。`GetBody` 优先返回非空 `Input.RequestBody` 的副本。没有缓存时读取并恢复当前请求体，保留原始 `Close`。修改返回的字节不会影响后续读取。Beego 可能已按 `CopyRequestBody` 配置处理正文。
 
 `RouteAccessHandlerFromAnnotations(nil)` 通过配置的 `FailFunc` 返回参数错误。未传注解时保留 `AccessMiddleware` 的登录检查；空注解或 `Ignore: true` 跳过鉴权，保持 Beego 原有注解策略。
 

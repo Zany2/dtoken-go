@@ -52,7 +52,7 @@ func TestManagerNamespaceCannotAliasSessionAsToken(t *testing.T) {
 	}
 }
 
-// TestManagerAccountDisableCannotChangeOtherKinds covers both new writes and legacy account markers. TestManagerAccountDisableCannotChangeOtherKinds 覆盖新写入及旧账号标记的类型隔离。
+// TestManagerAccountDisableCannotChangeOtherKinds checks restriction type isolation. TestManagerAccountDisableCannotChangeOtherKinds 验证不同封禁类型相互隔离。
 func TestManagerAccountDisableCannotChangeOtherKinds(t *testing.T) {
 	ctx := context.Background()
 	for _, ordinary := range []bool{false, true} {
@@ -105,21 +105,6 @@ func TestManagerAccountDisableCannotChangeOtherKinds(t *testing.T) {
 				if after, err := mgr.storage.Get(ctx, key); err != nil || !reflect.DeepEqual(after, before) {
 					t.Fatalf("account operations changed another kind: %v, %v", after, err)
 				}
-
-				// Offline migration moves a legacy account marker away from a service or device key. 离线迁移将旧账号标记移出服务或设备键。
-				if err = mgr.saveToStorage(ctx, key, DisableInfo{DisableReason: "legacy account"}, time.Minute); err != nil {
-					t.Fatal(err)
-				}
-				upgradeTestDisableMarker(t, mgr, key)
-				if !mgr.IsDisable(ctx, account) || check() {
-					t.Fatal("legacy account marker crossed a disable type boundary")
-				}
-				if err = write(); err != nil {
-					t.Fatalf("independent restriction after migration = %v", err)
-				}
-				if err = mgr.Untie(ctx, account); err != nil || mgr.IsDisable(ctx, account) || !check() {
-					t.Fatalf("Untie(migrated owner) = %v, want independent removal", err)
-				}
 			})
 		}
 	}
@@ -167,7 +152,7 @@ func TestManagerDisableLegacyLookupChecksOwner(t *testing.T) {
 	}
 }
 
-// TestManagerAmbiguousLegacyDisableIsNotOverwrittenOrDeleted requires explicit ownership migration. TestManagerAmbiguousLegacyDisableIsNotOverwrittenOrDeleted 要求对歧义旧数据显式迁移归属。
+// TestManagerAmbiguousLegacyDisableIsNotOverwrittenOrDeleted rejects missing ownership. TestManagerAmbiguousLegacyDisableIsNotOverwrittenOrDeleted 验证缺少归属的记录会被拒绝。
 func TestManagerAmbiguousLegacyDisableIsNotOverwrittenOrDeleted(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTestManager(t, nil)
@@ -204,7 +189,7 @@ func TestManagerDurationRoundTripSaturates(t *testing.T) {
 	mgr := newTestManager(t, nil)
 	for _, duration := range []time.Duration{1, time.Second, time.Second + 1, time.Duration(math.MaxInt64)} {
 		seconds := mgr.timeoutToSeconds(duration)
-		got := mgr.resolveTokenExpiration(&TokenInfo{Timeout: seconds})
+		got := storageExpiration(seconds)
 		if got <= 0 || got < duration {
 			t.Fatalf("duration round trip %v -> %d -> %v", duration, seconds, got)
 		}

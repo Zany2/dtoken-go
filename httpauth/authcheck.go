@@ -125,23 +125,36 @@ func Check(ctx context.Context, mgr *manager.Manager, req Request) (*Result, err
 
 // CheckWithOptions requires all configured groups and restrictions to pass. CheckWithOptions 要求配置的各组授权和封禁检查均通过。
 func CheckWithOptions(ctx context.Context, mgr *manager.Manager, req Request, opts AccessOptions) (*Result, error) {
-	result := &Result{}
+	loginID, err := CheckAndGetLoginID(ctx, mgr, req, opts)
+	if err != nil {
+		return nil, err
+	}
 
+	// Preserve the existing lazy identity result for callers of Check and CheckWithOptions. 为 Check 和 CheckWithOptions 保留原有的按需返回身份约定。
+	result := &Result{}
+	if req.CheckDisable || opts.Service != "" || (req.CheckLogin && (len(req.Permissions) > 0 || len(req.Roles) > 0)) {
+		result.LoginID = loginID
+	}
+	return result, nil
+}
+
+// CheckAndGetLoginID returns the verified account ID only after all checks pass, or an empty ID when no checks apply. CheckAndGetLoginID 仅在所有检查通过后返回已验证的账号 ID，无检查项时返回空 ID。
+func CheckAndGetLoginID(ctx context.Context, mgr *manager.Manager, req Request, opts AccessOptions) (string, error) {
 	if opts.Service != "" {
 		if strings.TrimSpace(opts.Service) == "" || opts.Level < 0 {
-			return nil, derror.ErrInvalidParam
+			return "", derror.ErrInvalidParam
 		}
 		req.CheckLogin = true
 	} else if opts.Level != 0 {
-		return nil, derror.ErrInvalidParam
+		return "", derror.ErrInvalidParam
 	}
 
 	if !NeedAuth(req) {
-		return result, nil
+		return "", nil
 	}
 
 	if _, err := ResolveManager(mgr, ""); err != nil {
-		return nil, err
+		return "", err
 	}
 
 	// Reject misspelled access logic instead of silently weakening it to OR. 拒绝错误的权限逻辑配置，避免静默放宽为 OR。
@@ -156,7 +169,7 @@ func CheckWithOptions(ctx context.Context, mgr *manager.Manager, req Request, op
 			switch logic {
 			case "", LogicOr, LogicAnd:
 			default:
-				return nil, derror.ErrInvalidParam
+				return "", derror.ErrInvalidParam
 			}
 		}
 	}
@@ -179,15 +192,10 @@ func CheckWithOptions(ctx context.Context, mgr *manager.Manager, req Request, op
 				errors.Is(err, derror.ErrTokenExpired), errors.Is(err, derror.ErrActiveTimeout),
 				errors.Is(err, derror.ErrTokenKickout), errors.Is(err, derror.ErrTokenReplaced),
 				errors.Is(err, derror.ErrSessionNotFound):
-				return nil, req.LoginError
+				return "", req.LoginError
 			}
 		}
-		return nil, err
+		return "", err
 	}
-
-	// Preserve lazy identity output after the declared checks have passed. 声明的检查通过后，保留延迟身份输出约定。
-	if req.CheckDisable || opts.Service != "" || (req.CheckLogin && (len(req.Permissions) > 0 || len(req.Roles) > 0)) {
-		result.LoginID = loginID
-	}
-	return result, nil
+	return loginID, nil
 }

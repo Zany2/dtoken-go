@@ -1,6 +1,7 @@
 package shortkey
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
-// TestShortKeyPreciseExpiration verifies sub-second deadlines survive serialization and retain legacy compatibility. TestShortKeyPreciseExpiration 验证亚秒截止时间在序列化后保留，并兼容旧版载荷。
+// TestShortKeyPreciseExpiration verifies precise deadlines survive serialization. TestShortKeyPreciseExpiration 验证序列化保留精确截止时间。
 func TestShortKeyPreciseExpiration(t *testing.T) {
 	mgr := newTestShortKeyManager(t, time.Minute)
 	createdAt := time.Unix(100, 900000000)
@@ -37,12 +38,46 @@ func TestShortKeyPreciseExpiration(t *testing.T) {
 			}
 		}
 	}
-	legacy := &ShortKey{Key: "legacy", Status: StatusConfirmed, CreateTime: 100, ExpiresIn: 1}
-	if err := mgr.checkUsable(legacy, time.Unix(100, 999999999)); err != nil {
-		t.Fatalf("checkUsable(legacy before deadline) = %v", err)
-	}
-	if err := mgr.checkUsable(legacy, time.Unix(101, 0)); !errors.Is(err, ErrShortKeyExpired) {
-		t.Fatalf("checkUsable(legacy at deadline) = %v, want ErrShortKeyExpired", err)
+}
+
+// TestShortKeyRequiresStoredDeadline rejects incomplete credentials even when the storage key is live. TestShortKeyRequiresStoredDeadline 验证存储键仍有效时也拒绝缺少截止时间的凭据。
+func TestShortKeyRequiresStoredDeadline(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestShortKeyManager(t, time.Minute)
+	for _, loginID := range []string{"", "account"} {
+		value, err := mgr.Create(ctx, CreateOptions{LoginID: loginID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		value.ExpiresAt = time.Time{}
+		raw, err := mgr.serializer.Encode(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := mgr.getKey(value.Key)
+		if err := mgr.storage.Set(ctx, key, raw, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if status, err := mgr.Status(ctx, value.Key); err != nil || status != StatusInvalid {
+			t.Fatalf("status = %v, %v", status, err)
+		}
+		if confirmed, err := mgr.Confirm(ctx, value.Key, ConfirmOptions{LoginID: "account"}); confirmed != nil || !errors.Is(err, ErrInvalidShortKey) {
+			t.Fatalf("confirm = %+v, %v", confirmed, err)
+		}
+		if valid, err := mgr.Validate(ctx, value.Key); valid != nil || !errors.Is(err, ErrInvalidShortKey) {
+			t.Fatalf("validate = %+v, %v", valid, err)
+		}
+		if result, err := mgr.Consume(ctx, value.Key); result != nil || !errors.Is(err, ErrInvalidShortKey) {
+			t.Fatalf("consume = %+v, %v", result, err)
+		}
+		if err := mgr.Revoke(ctx, value.Key); !errors.Is(err, ErrInvalidShortKey) {
+			t.Fatalf("revoke = %v", err)
+		}
+		stored, err := mgr.storage.Get(ctx, key)
+		data, ok := stored.([]byte)
+		if err != nil || !ok || !bytes.Equal(data, raw) {
+			t.Fatalf("incomplete credential was changed: %v", err)
+		}
 	}
 }
 

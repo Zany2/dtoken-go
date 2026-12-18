@@ -2,6 +2,7 @@
 package hertz
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 
@@ -35,7 +36,8 @@ func (h *HertzContext) Get(key string) (any, bool) {
 func (h *HertzContext) GetHeaders() map[string][]string {
 	headers := make(map[string][]string)
 	h.ctx.VisitAllHeaders(func(key, value []byte) {
-		headers[string(key)] = append(headers[string(key)], string(value))
+		name := string(key)
+		headers[name] = append(headers[name], string(value))
 	})
 	return headers
 }
@@ -54,7 +56,8 @@ func (h *HertzContext) GetQuery(key string) string {
 func (h *HertzContext) GetQueryAll() map[string][]string {
 	query := make(map[string][]string)
 	h.ctx.VisitAllQueryArgs(func(key, value []byte) {
-		query[string(key)] = append(query[string(key)], string(value))
+		name := string(key)
+		query[name] = append(query[name], string(value))
 	})
 	return query
 }
@@ -76,7 +79,9 @@ func (h *HertzContext) GetCookie(key string) string {
 
 // GetBody implements adapter.RequestContext GetBody 实现请求体读取
 func (h *HertzContext) GetBody() ([]byte, error) {
-	return h.ctx.Body()
+	// Hertz reuses its body buffer after the request. Hertz 会在请求结束后复用正文缓冲区。
+	body, err := h.ctx.Body()
+	return bytes.Clone(body), err
 }
 
 // GetClientIP implements adapter.RequestContext GetClientIP 实现客户端 IP 读取

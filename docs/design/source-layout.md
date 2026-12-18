@@ -36,7 +36,6 @@ dtoken-go/
 ├── oauth2/               OAuth2 implementation and service
 ├── ticket/               Ticket implementation and service
 ├── shortkey/             ShortKey implementation and service
-├── migration/            Offline namespace copies and storage upgrades
 ├── httpauth/             Shared HTTP checks and error mapping
 │   └── context/          Request scope, bindings, and auth operations
 ├── integrations/         Framework adapters
@@ -111,7 +110,6 @@ These files share the `internal/engine` package and divide state ownership and c
 | `internal_access_mutation.go`, `internal_access_values.go` | Access mutation flows and permission/role list operations |
 | `internal_access_check.go` | Shared identity and optional Session lookup for combined HTTP access checks |
 | `internal_disable.go`, `internal_events.go` | Disable primitives and engine event publishing |
-| `token_migration.go`, `disable_migration.go` | Credential and restriction converters for [offline migration](namespace-copy.md), outside request handling |
 
 Manager owns account coordination, Token maintenance, and runtime shutdown state separately. The files share this state and its primitives, so they remain in one package. Place new operations in their corresponding files; consider splitting packages only when state ownership and dependencies can be independent.
 

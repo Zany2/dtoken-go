@@ -97,7 +97,7 @@ The manager's diagnostic trigger log contains only the event type, auth type, ti
 
 ## Extra Field Constants
 
-For Ticket and ShortKey events, `ExtraKeyTTL` is the remaining lifetime when the event is created. It uses the credential's precise `ExpiresAt` when available, rounds positive fractional seconds up, and returns `0` after expiry. Legacy credentials without `ExpiresAt` use `CreateTime + ExpiresIn`. Asynchronous listeners receive this event-time snapshot.
+For Ticket and ShortKey events, `ExtraKeyTTL` captures the seconds remaining until `ExpiresAt` when the event is created. Positive fractional seconds round up and expired credentials report `0`. Validation rejects credentials without `ExpiresAt`. Asynchronous listeners receive the original event-time snapshot.
 
 Current extra keys include:
 

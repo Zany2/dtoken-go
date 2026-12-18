@@ -110,7 +110,17 @@ r.GET("/comment/send",
 
 ### OR 逻辑
 
-Gin 注解的空 LogicType 按 OR 处理；普通 AuthOptions 默认 AND。LogicType 分别作用于角色列表和权限列表，同时配置两者时，两组检查都必须通过。建议显式填写 LogicOr 或 LogicAnd。
+下表列出各框架的默认匹配方式。逻辑分别作用于角色列表和权限列表，同时配置两组时必须分别通过。
+
+| 框架 | 注解 | 普通角色或权限中间件 | 路由组（如 `RoleAndPermissionGroup`） |
+| --- | --- | --- | --- |
+| Gin、Fiber、Hertz、GoFrame | OR | AND | OR |
+| Echo、Chi | OR | AND | AND |
+| Kratos、Beego | AND | AND | 无路由组助手 |
+
+八个框架都在创建静态中间件和注解处理器时保存规则快照。Beego 使用 `RouteAccessHandlerFromAnnotations` 保存首个注解，其他七个框架使用 `GetHandler`。后续修改注解、角色或权限切片不会改变已注册的规则。按请求改变规则时，请使用 `AccessMiddleware` 和 `WithRouteAccessHandler`。
+
+GoFrame 的注解列指 `Annotation`。使用 [GoFrame V2 结构体路由](goframe_zh.md) 时，`g.Meta` 的角色和权限标签分别用 `|` 表示 OR、`&` 表示 AND，同一标签内不能混用。
 
 ```go
 r.GET("/reports",

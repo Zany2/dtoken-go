@@ -29,6 +29,7 @@ Build 自动注册，同名 Build 返回 errors.ErrManagerAlreadyRegistered。Bu
 | 按条件下线 | `auth.Logout` / `auth.Kickout` / `auth.Replace`，传入 `dtoken.LogoutOptions` |
 | 权限变更与单项检查 | `auth.AddPermissions` / `auth.RemovePermissions` / `auth.CheckPermission`，传入 `dtoken.PermissionOptions` |
 | 角色变更与单项检查 | `auth.AddRoles` / `auth.RemoveRoles` / `auth.CheckRole`，传入 `dtoken.RoleOptions` |
+| 同时查询账号角色和权限 | `roles, permissions, err := auth.GetRolesAndPermissions(ctx, loginID)` |
 | 布尔权限、角色查询 | `auth.HasPermission(ctx, loginID, permission)` / `auth.HasRole(ctx, loginID, role)` |
 | 账号、服务、设备封禁 | `auth.Disable` / `auth.DisableService` / `auth.DisableDevice`，使用对应类型化选项 |
 | Session 查询与持久化 | `auth.GetSession` / `auth.SetSessionValue` / `auth.GetSessionValue` |

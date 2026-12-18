@@ -134,6 +134,187 @@ var kratosReviewChecks = []struct {
 	}},
 }
 
+// TestKratosRuleIsolation verifies fixed and dynamic grants over HTTP and unary RPC. TestKratosRuleIsolation 验证 HTTP 和一元 RPC 的固定与动态授权规则。
+func TestKratosRuleIsolation(t *testing.T) {
+	storage := &kratosReviewStorage{Storage: memory.NewStorage()}
+	mgr := newKratosReviewManager(t, "kratos-rules", storage)
+	base := context.Background()
+	token, err := mgr.Login(base, "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddRoles(base, "reader", []string{"reader"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddPermissions(base, "reader", []string{"read", "/review"}); err != nil {
+		t.Fatal(err)
+	}
+
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ any, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckPermission: perms, CheckRole: roles}
+	annotation := GetHandler(nil, ann)
+	role := RoleMiddleware(roles, hook)
+	permission := PermissionMiddleware(perms, hook)
+	roles[0], perms[0], ann.Ignore = "reader", "read", true
+	combined := GetHandler(nil, &Annotation{CheckPermission: []string{"read"}, CheckRole: []string{"reader"}})
+	dynamic := AccessMiddleware(WithRouteAccessHandler(func(_ context.Context, mode any, req *RouteAccessRequest) {
+		req.RequireRoles("reader", "admin")
+		req.RequirePermissions("read", "write")
+		switch mode {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		name  string
+		check middleware.Middleware
+		want  error
+		reads int
+	}{
+		{"auth", AuthMiddleware(), nil, 1},
+		{"role", role, ErrRoleDenied, 3},
+		{"permission", permission, ErrPermissionDenied, 3},
+		{"annotation", annotation, ErrPermissionDenied, 3},
+		{"combined", combined, nil, 3},
+		{"path", PermissionPathMiddleware([]string{"read"}), nil, 3},
+		{"public", dynamic, nil, 0},
+		{"login", dynamic, nil, 1},
+		{"any", dynamic, nil, 3},
+		{"all", dynamic, ErrPermissionDenied, 3},
+	} {
+		handler := middleware.Chain(RegisterDTokenContextMiddleware(WithManager(mgr)), tc.check)(func(_ context.Context, req any) (any, error) { return req, nil })
+		for _, kind := range []transport.Kind{transport.KindHTTP, transport.KindGRPC} {
+			t.Run(string(kind)+"/"+tc.name, func(t *testing.T) {
+				reads = 0
+				ctx, _ := newKratosReviewContext(kind, mgr.GetConfig().TokenName, token)
+				result, err := handler(ctx, tc.name)
+				if !errors.Is(err, tc.want) || reads != tc.reads || (tc.want == nil && result != tc.name) || (tc.want != nil && result != nil) {
+					t.Fatalf("result=%v error=%v reads=%d, want %v and %d", result, err, reads, tc.want, tc.reads)
+				}
+			})
+		}
+	}
+}
+
+// TestKratosTransportRebinding verifies that a derived transport supplies its own credentials. TestKratosTransportRebinding 验证派生传输使用自身的凭据。
+func TestKratosTransportRebinding(t *testing.T) {
+	mgr := newKratosReviewManager(t, "kratos-binding", nil)
+	original, err := mgr.Login(context.Background(), "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := mgr.Login(context.Background(), "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := mgr.GetConfig().TokenName
+
+	for _, kind := range []transport.Kind{transport.KindHTTP, transport.KindGRPC} {
+		t.Run(string(kind), func(t *testing.T) {
+			base, _ := newKratosReviewContext(kind, name, original)
+			parent, ctx := getDTokenContext(base, mgr)
+			parent.GetRequestContext().Set("marker", "kept")
+			_, tr := newKratosReviewContext(kind, name, current)
+			child := transport.NewServerContext(ctx, tr)
+			if value, err := GetTokenValueByCtx(child); err != nil || value != current {
+				t.Fatalf("current token=%q error=%v", value, err)
+			}
+			h := AuthMiddleware(WithBeforeAuthHandler(func(ctx context.Context, _ any, _ *AuthHandleRequest) {
+				if GetTokenFromRequest(ctx) != current {
+					t.Error("hook used parent token")
+				}
+			}))(func(ctx context.Context, _ any) (any, error) {
+				rc, err := GetRequestContextByCtx(ctx)
+				if err != nil || rc.GetString("marker") != "kept" {
+					t.Fatal("lost request values")
+				}
+				rc.SetHeader("X-Result", "ok")
+				return GetLoginIDByCtx(ctx)
+			})
+			if got, err := h(child, nil); err != nil || got != "current" || tr.reply.Get("X-Result") != "ok" {
+				t.Fatalf("child identity=%v error=%v reply=%v", got, err, tr.reply)
+			}
+			if parent.GetTokenValue() != original {
+				t.Error("parent transport changed")
+			}
+			tr.headers.Set(name, "invalid")
+			if result, err := AuthMiddleware()(func(context.Context, any) (any, error) {
+				t.Fatal("invalid child token reached handler")
+				return nil, nil
+			})(child, nil); !errors.Is(err, ErrTokenExpired) || result != nil || !parent.GetRequestContext().IsAborted() {
+				t.Fatalf("invalid child result=%v error=%v", result, err)
+			}
+		})
+	}
+}
+
+// TestKratosPathResolution covers hooks, missing operations and registered adapters. TestKratosPathResolution 覆盖钩子、缺失的操作名及已注册的适配器。
+func TestKratosPathResolution(t *testing.T) {
+	mgr := newKratosReviewManager(t, "kratos-path", nil)
+	token, err := mgr.Login(context.Background(), "reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddPermissions(context.Background(), "reader", []string{"read", "/review"}); err != nil {
+		t.Fatal(err)
+	}
+	next := func(context.Context, any) (any, error) { return "ok", nil }
+	for _, kind := range []transport.Kind{transport.KindHTTP, transport.KindGRPC} {
+		for _, path := range []string{"/restricted", "", "  "} {
+			ctx, tr := newKratosReviewContext(kind, mgr.GetConfig().TokenName, token)
+			_, ctx = getDTokenContext(ctx, mgr)
+			hook := WithBeforeAuthHandler(func(_ context.Context, _ any, req *AuthHandleRequest) {
+				if strings.Join(req.Permissions, ",") != "read,/review" {
+					t.Fatalf("hook permissions=%v", req.Permissions)
+				}
+				if kind == transport.KindHTTP {
+					tr.request.URL.Path = path
+				} else {
+					tr.operation = path
+				}
+			})
+			want := ErrPermissionDenied
+			if strings.TrimSpace(path) == "" {
+				want = ErrInvalidParam
+			}
+			result, err := PermissionPathMiddleware([]string{"read"}, hook)(next)(ctx, nil)
+			if result != nil || !errors.Is(err, want) || !isRequestAborted(ctx) {
+				t.Fatalf("%s path=%q result=%v err=%v, want %v", kind, path, result, err, want)
+			}
+		}
+	}
+	h := PermissionPathMiddleware(nil)(next)
+	httpCtx, tr := newKratosReviewContext(transport.KindHTTP, mgr.GetConfig().TokenName, token)
+	tr.request.URL = nil
+	if result, err := PermissionPathMiddleware(nil, WithManager(mgr))(next)(httpCtx, nil); !errors.Is(err, ErrInvalidParam) || result != nil {
+		t.Fatalf("missing HTTP URL used RPC operation: %v,%v", result, err)
+	}
+	if result, err := h(context.Background(), nil); !errors.Is(err, ErrInvalidParam) || result != nil {
+		t.Fatalf("missing path=%v,%v", result, err)
+	}
+	if result, err := h(newKratosBehaviorContext(mgr, token, "/review"), nil); err != nil || result != "ok" {
+		t.Fatalf("custom adapter=%v,%v", result, err)
+	}
+	if result, err := h(newKratosBehaviorContext(mgr, token, "/restricted"), nil); !errors.Is(err, ErrPermissionDenied) || result != nil {
+		t.Fatalf("custom denied=%v,%v", result, err)
+	}
+}
+
 // TestKratosReviewRequestContext verifies both transports inherit the registered manager and preserve request context. TestKratosReviewRequestContext 验证两种传输继承请求 Manager 并保留请求上下文。
 func TestKratosReviewRequestContext(t *testing.T) {
 	dtoken.DeleteAllManager()
@@ -464,9 +645,14 @@ func TestKratosReviewHTTPTransport(t *testing.T) {
 	tr.request.Body = io.NopCloser(strings.NewReader("raw-body"))
 	tr.request.Header.Set("Content-Encoding", "gzip")
 	for i := 0; i < 2; i++ {
-		if body, err := adapterCtx.GetBody(); err != nil || string(body) != "raw-body" {
+		body, err := adapterCtx.GetBody()
+		if err != nil || string(body) != "raw-body" {
 			t.Fatalf("body=%q,%v", body, err)
 		}
+		body[0] = 'X'
+	}
+	if data, err := io.ReadAll(tr.request.Body); err != nil || string(data) != "raw-body" {
+		t.Fatalf("downstream body=%q,%v", data, err)
 	}
 	wantErr := errors.New("stream failed")
 	tr.request.Body = io.NopCloser(iotest.ErrReader(wantErr))

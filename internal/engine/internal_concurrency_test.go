@@ -2,9 +2,11 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/Zany2/dtoken-go/config"
+	derror "github.com/Zany2/dtoken-go/errors"
 )
 
 // TestManagerSharedLoginRejectsMismatchedTerminalMetadata verifies sharing trusts the token mapping instead of stale terminal fields. TestManagerSharedLoginRejectsMismatchedTerminalMetadata 验证共享登录以 Token 映射为身份真值，不信任错位终端字段。
@@ -71,8 +73,8 @@ func TestManagerSharedLoginRejectsMismatchedTerminalMetadata(t *testing.T) {
 	}
 }
 
-// TestManagerSharedLoginUsesSessionKeyOwner verifies a corrupted session payload cannot redirect account-scoped writes. TestManagerSharedLoginUsesSessionKeyOwner 验证损坏的 Session 载荷不能重定向账号级写操作。
-func TestManagerSharedLoginUsesSessionKeyOwner(t *testing.T) {
+// TestManagerSharedLoginRejectsForeignSession verifies a foreign session cannot supply grants or redirect writes. TestManagerSharedLoginRejectsForeignSession 验证错位会话不能提供授权数据或重定向写入。
+func TestManagerSharedLoginRejectsForeignSession(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTestManager(t, func(cfg *config.Config) {
 		cfg.IsConcurrent = true
@@ -94,30 +96,28 @@ func TestManagerSharedLoginUsesSessionKeyOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSession(owner) error = %v", err)
 	}
-	ownerSession.AuthType = ""
 	ownerSession.LoginID = "session-key-victim"
+	ownerSession.Roles = []string{"admin"}
+	ownerSession.Permissions = []string{"user:delete"}
 	if err = mgr.saveToStorage(ctx, mgr.getSessionKey("session-key-owner"), *ownerSession); err != nil {
 		t.Fatalf("save corrupted owner session error = %v", err)
 	}
 
-	sharedToken, err := mgr.Login(ctx, "session-key-owner", "web", "browser")
-	if err != nil {
-		t.Fatalf("shared Login(owner) error = %v", err)
+	before := captureTerminalLifecycle(t, mgr, ctx, []string{
+		mgr.getSessionKey("session-key-owner"), mgr.getSessionKey("session-key-victim"),
+		mgr.getTokenKey(ownerToken), mgr.getTokenKey(victimToken),
+	})
+	events := registerTerminalLifecycleEvents(mgr)
+	if roles, permissions, err := mgr.GetRolesAndPermissions(ctx, "session-key-owner"); !errors.Is(err, derror.ErrInvalidToken) || roles != nil || permissions != nil {
+		t.Fatalf("foreign grants = %v, %v, %v", roles, permissions, err)
 	}
-	if sharedToken != ownerToken {
-		t.Fatalf("shared Login(owner) token = %q, want %q", sharedToken, ownerToken)
+	if token, err := mgr.Login(ctx, "session-key-owner", "web", "browser"); !errors.Is(err, derror.ErrInvalidToken) || token != "" {
+		t.Fatalf("shared login = %q, %v", token, err)
 	}
-	if err = mgr.CheckLogin(ctx, victimToken); err != nil {
-		t.Fatalf("CheckLogin(victim) error = %v, want victim session untouched", err)
+	if len(events()) != 0 {
+		t.Fatal("rejected session emitted lifecycle events")
 	}
-
-	ownerSession, err = mgr.GetSession(ctx, "session-key-owner")
-	if err != nil {
-		t.Fatalf("GetSession(owner after sharing) error = %v", err)
-	}
-	if ownerSession.AuthType != mgr.config.AuthType || ownerSession.LoginID != "session-key-owner" {
-		t.Fatalf("owner session identity = %q/%q, want %q/session-key-owner", ownerSession.AuthType, ownerSession.LoginID, mgr.config.AuthType)
-	}
+	assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
 }
 
 // TestManagerGetTokenAndShareHandlesNilSession verifies the internal sharing helper safely handles a missing session. TestManagerGetTokenAndShareHandlesNilSession 验证内部共享辅助方法可安全处理空 Session。

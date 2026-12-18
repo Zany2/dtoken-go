@@ -119,21 +119,7 @@ func remainingTicketTTLSeconds(value *Ticket) int64 {
 	if value == nil {
 		return 0
 	}
-
-	// Prefer the same precise deadline used by ticket validation. 优先使用与 Ticket 校验一致的精确截止时间。
-	if !value.ExpiresAt.IsZero() {
-		return utils.DurationSecondsCeil(time.Until(value.ExpiresAt))
-	}
-
-	// Preserve compatibility with records created before precise deadlines were stored. 兼容尚未存储精确截止时间的旧记录。
-	if value.ExpiresIn <= 0 {
-		return 0
-	}
-	remaining := value.CreateTime + value.ExpiresIn - time.Now().Unix()
-	if remaining <= 0 {
-		return 0
-	}
-	return remaining
+	return utils.DurationSecondsCeil(remainingDuration(value))
 }
 
 // Service coordinates capability operations and lifecycle events. Service 协调能力操作与生命周期事件。

@@ -2,13 +2,12 @@
 package echo
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"net/http"
 
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
+	"github.com/Zany2/dtoken-go/internal/utils"
 	echo4 "github.com/labstack/echo/v4"
 )
 
@@ -69,12 +68,7 @@ func (e *EchoContext) GetCookie(key string) string {
 
 // GetBody implements adapter.RequestContext GetBody 实现 adapter.RequestContext 接口
 func (e *EchoContext) GetBody() ([]byte, error) {
-	body, err := io.ReadAll(e.c.Request().Body)
-	if err != nil {
-		return nil, err
-	}
-	e.c.Request().Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	return utils.ReadAndRestoreBody(&e.c.Request().Body)
 }
 
 // GetClientIP implements adapter.RequestContext GetClientIP 实现 adapter.RequestContext 接口

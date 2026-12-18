@@ -36,7 +36,6 @@ dtoken-go/
 ├── oauth2/               OAuth2 实现与服务封装
 ├── ticket/               Ticket 实现与服务封装
 ├── shortkey/             ShortKey 实现与服务封装
-├── migration/            离线命名空间复制与存储格式升级
 ├── httpauth/             共享 HTTP 鉴权检查及错误映射
 │   └── context/          请求作用域、能力绑定与认证操作
 ├── integrations/         各框架的适配实现
@@ -111,7 +110,6 @@ dtoken-go/
 | `internal_access_mutation.go`、`internal_access_values.go` | 访问数据变更流程和权限、角色列表操作 |
 | `internal_access_check.go` | HTTP 组合校验共享登录身份，按需复用 Session 查询权限与角色 |
 | `internal_disable.go`、`internal_events.go` | 封禁基础操作和引擎事件发布 |
-| `token_migration.go`、`disable_migration.go` | 为 [migration](namespace-copy_zh.md) 提供离线凭据及封禁记录转换，普通请求不执行迁移 |
 
 Manager 分别持有账号协调、Token 维护和运行时关闭状态。这些文件共享同一套状态与基础操作，当前保持同包组织。新增功能优先归入对应操作文件；仅在状态所有权与依赖能够独立时考虑拆包。
 

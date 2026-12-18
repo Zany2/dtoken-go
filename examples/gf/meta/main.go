@@ -31,6 +31,8 @@ type ProfileReq struct {
 type ProfileRes struct {
 	// LoginID identifies the authenticated user. LoginID 标识已登录用户。
 	LoginID string `json:"loginId"`
+	// AuthType identifies the account's authentication namespace. AuthType 标识账号所属的认证体系。
+	AuthType string `json:"authType"`
 }
 
 // ExportReq requires either role and both permissions, and rejects export bans at level two or higher. ExportReq 要求任一角色和全部权限，导出服务封禁达到二级时拒绝访问。
@@ -50,13 +52,13 @@ func (*ControllerV1) Login(ctx context.Context, _ *LoginReq) (*LoginRes, error) 
 	return &LoginRes{Token: token}, nil
 }
 
-// Profile reads the current identity from the request. Profile 从请求读取当前身份。
+// Profile reuses the middleware identity without another storage lookup. Profile 复用中间件确认的身份，避免再次查询存储。
 func (*ControllerV1) Profile(ctx context.Context, _ *ProfileReq) (*ProfileRes, error) {
-	id, err := gfdt.GetLoginIDByCtx(ctx)
+	id, authType, err := gfdt.GetCurrentIdentityByCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &ProfileRes{LoginID: id}, nil
+	return &ProfileRes{LoginID: id, AuthType: authType}, nil
 }
 
 // Export returns a sample row after the middleware authorizes the request. Export 在中间件鉴权通过后返回示例数据。

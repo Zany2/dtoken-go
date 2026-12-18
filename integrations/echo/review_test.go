@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/Zany2/dtoken-go"
 	adapter "github.com/Zany2/dtoken-go/contract"
+	derror "github.com/Zany2/dtoken-go/errors"
 	corecontext "github.com/Zany2/dtoken-go/httpauth/context"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
 	"github.com/Zany2/dtoken-go/storage/memory"
@@ -77,6 +78,120 @@ func echoReviewLogin(t *testing.T, mgr *manager.Manager, token string) {
 	}
 	if err := mgr.AddRoles(ctx, "reader", []string{"reader"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestEchoStaticRuleIsolation verifies that caller and hook changes cannot weaken registered rules. TestEchoStaticRuleIsolation 验证调用方及钩子的修改不会削弱已注册的校验规则。
+func TestEchoStaticRuleIsolation(t *testing.T) {
+	ctx := context.Background()
+	storage := &echoReviewStorage{Storage: memory.NewStorage()}
+	mgr := newEchoReviewManager(t, "echo-rules", storage)
+	const token = "echo-rules-token"
+	echoReviewLogin(t, mgr, token)
+
+	r := echo4.New()
+	r.Use(RegisterDTokenContextMiddleware(ctx, WithManager(mgr)))
+	ok := func(c echo4.Context) error { return c.NoContent(http.StatusNoContent) }
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ context.Context, _ echo4.Context, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	r.GET("/login", ok, AuthMiddleware(ctx))
+	r.GET("/role", ok, RoleMiddleware(ctx, roles, hook))
+	r.GET("/permission", ok, PermissionMiddleware(ctx, perms, hook))
+	r.GET("/annotation", GetHandler(ctx, ok, nil, ann))
+	r.GET("/annotation-any", GetHandler(ctx, ok, nil, &Annotation{
+		CheckRole: []string{"admin", "reader"}, CheckPermission: []string{"write", "read"},
+	}))
+	RoleAndPermissionGroup(ctx, r.Group("/combined"), []string{"reader"}, []string{"read"}, nil).GET("/ok", ok)
+	RoleGroup(ctx, r.Group("/combined-role"), []string{"reader", "admin"}, nil).GET("/deny", ok)
+	PermissionGroup(ctx, r.Group("/combined-perm"), []string{"read", "write"}, nil).GET("/deny", ok)
+	ann.Ignore = true
+	roles[0], perms[0] = "reader", "read"
+
+	// Reuse one handler across requests with different route policies. 同一处理器按请求选择不同的访问规则。
+	dynamic := AccessMiddleware(ctx, WithRouteAccessHandler(func(_ context.Context, c echo4.Context, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch c.QueryParam("mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+	r.GET("/dynamic", ok, dynamic)
+
+	// With idle checks and renewal disabled, combined checks read the mapping, detail and one Session. 关闭活跃校验和续期后，组合鉴权仅读取主映射、详情和一份 Session。
+	reads := 0
+	storage.inspect = func(context.Context) { reads++ }
+	for _, tc := range []struct {
+		path          string
+		status, reads int
+	}{
+		{"/login", http.StatusNoContent, 1},
+		{"/role", http.StatusForbidden, 3},
+		{"/permission", http.StatusForbidden, 3},
+		{"/annotation", http.StatusForbidden, 3},
+		{"/annotation-any", http.StatusNoContent, 3},
+		{"/combined/ok", http.StatusNoContent, 3},
+		{"/dynamic?mode=public", http.StatusNoContent, 0},
+		{"/dynamic?mode=login", http.StatusNoContent, 1},
+		{"/dynamic?mode=any", http.StatusNoContent, 3},
+		{"/dynamic", http.StatusForbidden, 3},
+		{"/combined-role/deny", http.StatusForbidden, 3},
+		{"/combined-perm/deny", http.StatusForbidden, 3},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reads = 0
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set(mgr.GetConfig().TokenName, token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != tc.status || reads != tc.reads {
+				t.Fatalf("status=%d reads=%d, want %d and %d", rec.Code, reads, tc.status, tc.reads)
+			}
+		})
+	}
+}
+
+// TestEchoCombinedGroupFailure verifies the first denial reaches the callback exactly once. TestEchoCombinedGroupFailure 验证组合鉴权仅将首个拒绝原因交给回调一次。
+func TestEchoCombinedGroupFailure(t *testing.T) {
+	ctx := context.Background()
+	mgr := newEchoReviewManager(t, "echo-denial", nil)
+	const token = "echo-denial-token"
+	echoReviewLogin(t, mgr, token)
+
+	r := echo4.New()
+	r.Use(RegisterDTokenContextMiddleware(ctx, WithManager(mgr)))
+	failures := 0
+	fail := func(c echo4.Context, err error) error {
+		failures++
+		if !errors.Is(err, derror.ErrPermissionDenied) {
+			t.Errorf("expected permission denial, got %v", err)
+		}
+		return c.NoContent(http.StatusForbidden)
+	}
+	group := RoleAndPermissionGroup(ctx, r.Group("/admin"), []string{"admin"}, []string{"write"}, fail)
+	group.GET("/edit", func(c echo4.Context) error {
+		t.Error("protected handler ran after denial")
+		return nil
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/admin/edit", nil)
+	req.Header.Set(mgr.GetConfig().TokenName, token)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || failures != 1 {
+		t.Fatalf("status=%d failures=%d", rec.Code, failures)
 	}
 }
 

@@ -4,6 +4,7 @@ package chi
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -32,65 +33,38 @@ type Annotation struct {
 
 // GetHandler gets annotation handler GetHandler 获取注解处理器
 func GetHandler(handler http.HandlerFunc, annotations ...*Annotation) http.HandlerFunc {
+	// Snapshot static rules before the handler is shared by requests. 在请求共享处理器之前保存静态规则快照。
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	var options AuthOptions
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: ann.LogicType, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
+
 	return func(w http.ResponseWriter, r *http.Request) {
-		chiCtx := prepareRequestContext(w, r)
-		if chiCtx.IsAborted() {
+		c := prepareRequestContext(w, r)
+		if c.IsAborted() {
 			return
 		}
-		r = chiCtx.r
-
-		if len(annotations) > 0 && annotations[0] == nil {
+		if invalid {
 			writeErrorResponse(w, derror.ErrInvalidParam)
 			return
 		}
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if handler != nil {
-				handler(w, r)
+		if req.CheckLogin {
+			if err := checkRequest(c, &options, options.AuthType, req); err != nil {
+				writeErrorResponse(w, err)
+				return
 			}
-			return
 		}
-
-		ann := &Annotation{}
-		if len(annotations) > 0 {
-			ann = annotations[0]
-		}
-
-		needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-		if !needAuth {
-			if handler != nil {
-				handler(w, r)
-			}
-			return
-		}
-
-		cached, _ := GetDTokenContext(r)
-		mgr, err := authcheck.ResolveManagerFromContext(ann.AuthType, cached, ann.ManagerResolver)
-		if err != nil {
-			writeErrorResponse(w, err)
-			return
-		}
-
-		// Bind the selected manager to the current request. 将选定的 Manager 绑定到当前请求。
-		dCtx := getDTokenContext(chiCtx, mgr).WithManagerResolver(ann.ManagerResolver)
-		r = chiCtx.r
-		token := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue:   token,
-			CheckLogin:   true,
-			CheckDisable: ann.CheckDisable,
-			Permissions:  ann.CheckPermission,
-			Roles:        ann.CheckRole,
-			LogicType:    ann.LogicType,
-			LoginError:   derror.ErrNotLogin,
-		})
-		if err != nil {
-			writeErrorResponse(w, err)
-			return
-		}
-
 		if handler != nil {
-			handler(w, r)
+			handler(w, c.r)
 		}
 	}
 }
@@ -164,68 +138,76 @@ func AuthGroup(group chiRouter.Router, opts ...AuthOption) chiRouter.Router {
 	return group
 }
 
-// RoleGroup creates role route group RoleGroup 创建角色路由组
+// RoleGroup creates a login and role group. RoleGroup 创建登录和角色校验路由组。
 func RoleGroup(group chiRouter.Router, roles []string, opts ...AuthOption) chiRouter.Router {
-	group.Use(AuthMiddleware(opts...))
-	group.Use(RoleMiddleware(roles, opts...))
-	return group
+	return useGroupChecks(group, defaultAuthOptions(opts...), authcheck.Request{Roles: roles})
 }
 
-// PermissionGroup creates permission route group PermissionGroup 创建权限路由组
+// PermissionGroup creates a login and permission group. PermissionGroup 创建登录和权限校验路由组。
 func PermissionGroup(group chiRouter.Router, perms []string, opts ...AuthOption) chiRouter.Router {
-	group.Use(AuthMiddleware(opts...))
-	group.Use(PermissionMiddleware(perms, opts...))
+	return useGroupChecks(group, defaultAuthOptions(opts...), authcheck.Request{Permissions: perms})
+}
+
+// RoleAndPermissionGroup checks login, roles and permissions. RoleAndPermissionGroup 校验登录、角色与权限。
+func RoleAndPermissionGroup(group chiRouter.Router, roles []string, perms []string, opts ...AuthOption) chiRouter.Router {
+	return useGroupChecks(group, defaultAuthOptions(opts...), authcheck.Request{Roles: roles}, authcheck.Request{Permissions: perms})
+}
+
+// useGroupChecks preserves per-stage hook decisions and otherwise shares a single engine check. useGroupChecks 保留钩子对各阶段的独立控制，无钩子时合并为一次引擎校验。
+func useGroupChecks(group chiRouter.Router, options *AuthOptions, stages ...authcheck.Request) chiRouter.Router {
+	login := authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}
+	if options.BeforeAuthHandler != nil {
+		group.Use(staticMiddleware(options, login, false))
+		for _, stage := range stages {
+			group.Use(staticMiddleware(options, stage, false))
+		}
+		return group
+	}
+
+	for _, stage := range stages {
+		if stage.Roles != nil {
+			login.Roles = stage.Roles
+		}
+		if stage.Permissions != nil {
+			login.Permissions = stage.Permissions
+		}
+	}
+	group.Use(staticMiddleware(options, login, false))
 	return group
 }
 
-// RoleAndPermissionGroup creates role and permission route group RoleAndPermissionGroup 创建角色与权限路由组
-func RoleAndPermissionGroup(group chiRouter.Router, roles []string, perms []string, opts ...AuthOption) chiRouter.Router {
-	group.Use(AuthMiddleware(opts...))
-	group.Use(RoleMiddleware(roles, opts...))
-	group.Use(PermissionMiddleware(perms, opts...))
-	return group
+// requestScope binds a helper to the supplied request without replacing the parent scope. requestScope 为辅助方法绑定当前请求，保留父请求的作用域。
+func requestScope(w http.ResponseWriter, r *http.Request, authType ...string) (*DTokenContext, context.Context, error) {
+	mgr, err := resolveRequestManager(r, nil, firstAuthType(authType...))
+	if err != nil {
+		return nil, nil, err
+	}
+	c := NewChiContext(w, r).(*ChiContext)
+	scope := getDTokenContext(c, mgr)
+	return scope, c.r.Context(), nil
 }
 
 // GetLoginIDFromRequest gets login ID from request GetLoginIDFromRequest 从请求获取登录 ID
 func GetLoginIDFromRequest(w http.ResponseWriter, r *http.Request, authType ...string) (string, error) {
-	cached, _ := GetDTokenContext(r)
-	mgr, err := authcheck.ResolveManagerFromContext(firstAuthType(authType...), cached)
+	dCtx, ctx, err := requestScope(w, r, authType...)
 	if err != nil {
 		return "", err
 	}
-
-	chiCtx := NewChiContext(w, r).(*ChiContext)
-	dCtx := getDTokenContext(chiCtx, mgr)
-	return dCtx.Auth().GetLoginID(chiCtx.r.Context())
+	return dCtx.Auth().GetLoginID(ctx)
 }
 
 // IsLoginFromRequest checks login state from request IsLoginFromRequest 从请求检查登录状态
 func IsLoginFromRequest(w http.ResponseWriter, r *http.Request, authType ...string) bool {
-	cached, _ := GetDTokenContext(r)
-	mgr, err := authcheck.ResolveManagerFromContext(firstAuthType(authType...), cached)
-	if err != nil {
-		return false
-	}
-
-	chiCtx := NewChiContext(w, r).(*ChiContext)
-	dCtx := getDTokenContext(chiCtx, mgr)
-	_, err = authcheck.Check(chiCtx.r.Context(), mgr, authcheck.Request{
-		TokenValue: dCtx.GetTokenValue(),
-		CheckLogin: true,
-	})
-	return err == nil
+	dCtx, ctx, err := requestScope(w, r, authType...)
+	return err == nil && dCtx.Auth().IsLogin(ctx)
 }
 
 // GetTokenFromRequest gets token from request GetTokenFromRequest 从请求获取 Token
 func GetTokenFromRequest(w http.ResponseWriter, r *http.Request, authType ...string) string {
-	cached, _ := GetDTokenContext(r)
-	mgr, err := authcheck.ResolveManagerFromContext(firstAuthType(authType...), cached)
+	dCtx, _, err := requestScope(w, r, authType...)
 	if err != nil {
 		return ""
 	}
-
-	chiCtx := NewChiContext(w, r).(*ChiContext)
-	dCtx := getDTokenContext(chiCtx, mgr)
 	return dCtx.GetTokenValue()
 }
 

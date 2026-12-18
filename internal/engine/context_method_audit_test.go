@@ -118,10 +118,10 @@ func TestEngineIntrospectionFailurePreservesState(t *testing.T) {
 	}
 }
 
-// TestEngineSessionIdentityReadBoundary checks key-authoritative identities without rewriting stored session data. TestEngineSessionIdentityReadBoundary 检查以键为准的身份解析且不回写 Session 数据。
+// TestEngineSessionIdentityReadBoundary checks stored identity against the key without rewriting data. TestEngineSessionIdentityReadBoundary 检查会话身份与键一致且不回写数据。
 func TestEngineSessionIdentityReadBoundary(t *testing.T) {
 	ctx := context.Background()
-	for _, state := range []string{"legacy namespace", "current namespace", "foreign namespace", "unsupported type"} {
+	for _, state := range []string{"missing namespace", "current namespace", "foreign namespace", "foreign account", "unsupported type"} {
 		t.Run(state, func(t *testing.T) {
 			mgr := newTestManager(t, nil)
 			base := memory.NewStorage()
@@ -133,14 +133,15 @@ func TestEngineSessionIdentityReadBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sess.LoginID = "payload-account"
 			sess.Data = map[string]any{"theme": "dark"}
 			var wantErr error
 			switch state {
-			case "legacy namespace":
-				sess.AuthType = ""
+			case "missing namespace":
+				sess.AuthType, wantErr = "", derror.ErrInvalidToken
 			case "foreign namespace":
 				sess.AuthType, wantErr = "foreign:", derror.ErrInvalidToken
+			case "foreign account":
+				sess.LoginID, wantErr = "payload-account", derror.ErrInvalidToken
 			case "unsupported type":
 				wantErr = derror.ErrTypeConvert
 			}

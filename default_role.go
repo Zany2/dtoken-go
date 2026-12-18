@@ -42,6 +42,11 @@ func GetRoles(ctx context.Context, loginID string) ([]string, error) {
 	return defaultAuth.GetRoles(ctx, loginID)
 }
 
+// GetRolesAndPermissions queries account roles and permissions in the default namespace. GetRolesAndPermissions 查询默认认证体系下账号的角色和权限。
+func GetRolesAndPermissions(ctx context.Context, loginID string) (roles, permissions []string, err error) {
+	return defaultAuth.GetRolesAndPermissions(ctx, loginID)
+}
+
 // GetRolesByToken delegates to the default authentication namespace. GetRolesByToken 委托默认认证体系执行。
 func GetRolesByToken(ctx context.Context, token string) ([]string, error) {
 	return defaultAuth.GetRolesByToken(ctx, token)

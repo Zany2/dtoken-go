@@ -90,6 +90,72 @@ func TestTokenAuthorizationSkipsSession(t *testing.T) {
 	}
 }
 
+// TestGetRolesAndPermissions checks independent provider decisions and per-call Session reuse. TestGetRolesAndPermissions 验证角色和权限独立回退，并在单次调用内复用 Session。
+func TestGetRolesAndPermissions(t *testing.T) {
+	ctx := context.Background()
+	providerErr := errors.New("provider unavailable")
+	localRoles, localPerms := []string{"reader"}, []string{"read"}
+	customRoles, customPerms := []string{"editor"}, []string{"write"}
+	for _, tc := range []struct {
+		name                 string
+		roles, perms         []string
+		roleErr, permErr     error
+		wantRoles, wantPerms []string
+		wantErr              error
+		reads                int
+	}{
+		{"both fallback", nil, nil, nil, nil, localRoles, localPerms, nil, 1},
+		{"role fallback", nil, customPerms, nil, nil, localRoles, customPerms, nil, 1},
+		{"permission fallback", customRoles, nil, nil, nil, customRoles, localPerms, nil, 1},
+		{"provider only", customRoles, customPerms, nil, nil, customRoles, customPerms, nil, 0},
+		{"empty grants", []string{}, []string{}, nil, nil, []string{}, []string{}, nil, 0},
+		{"role error", nil, nil, providerErr, nil, nil, nil, providerErr, 0},
+		{"permission error", nil, nil, nil, providerErr, nil, nil, providerErr, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "profile"
+			mgr := newTestManager(t, nil)
+			if _, err := mgr.Login(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.AddRoles(ctx, id, localRoles); err != nil {
+				t.Fatal(err)
+			}
+			if err := mgr.AddPermissions(ctx, id, localPerms); err != nil {
+				t.Fatal(err)
+			}
+			storage := &managerGetCountingStorage{Storage: mgr.storage}
+			codec := &managerValidationCountingCodec{Codec: mgr.serializer}
+			mgr.storage, mgr.serializer = storage, codec
+			wantSubject := AccessSubject{AuthType: mgr.config.AuthType, LoginID: id}
+			mgr.accessProvider = AccessProviderFunc{
+				RoleFunc: func(_ context.Context, subject AccessSubject) ([]string, error) {
+					if subject != wantSubject {
+						t.Fatalf("unexpected role subject: %+v", subject)
+					}
+					return tc.roles, tc.roleErr
+				},
+				PermissionFunc: func(_ context.Context, subject AccessSubject) ([]string, error) {
+					if tc.roleErr != nil || subject != wantSubject {
+						t.Fatalf("unexpected permission lookup: %+v", subject)
+					}
+					return tc.perms, tc.permErr
+				},
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				roles, perms, err := mgr.GetRolesAndPermissions(ctx, id)
+				if !errors.Is(err, tc.wantErr) || !reflect.DeepEqual(roles, tc.wantRoles) || !reflect.DeepEqual(perms, tc.wantPerms) {
+					t.Fatalf("roles=%v permissions=%v error=%v", roles, perms, err)
+				}
+				want := attempt * tc.reads
+				if reads, decodes := storage.getCount(mgr.getSessionKey(id)), codec.sessions.Load(); reads != want || decodes != int64(want) {
+					t.Fatalf("Session reads=%d decodes=%d, want %d each", reads, decodes, want)
+				}
+			}
+		})
+	}
+}
+
 // TestCombinedProviderFallbackCosts preserves nil/empty/error semantics and one Session read per operation. TestCombinedProviderFallbackCosts 保留 nil、空列表和错误语义，并限制单次操作最多读取一次 Session。
 func TestCombinedProviderFallbackCosts(t *testing.T) {
 	ctx := context.Background()
@@ -178,6 +244,19 @@ func TestProviderFallbackPreservesSessionFailures(t *testing.T) {
 				if _, err = get(ctx, token); !errors.Is(err, tc.want) {
 					t.Fatalf("fallback = %v, want %v", err, tc.want)
 				}
+			}
+
+			// Account queries preserve the missing Session error even after the provider supplied roles. 即使提供器已返回角色，账号查询仍保留会话缺失错误。
+			mgr.accessProvider = AccessProviderFunc{RoleFunc: func(context.Context, AccessSubject) ([]string, error) {
+				return []string{"reader"}, nil
+			}}
+			want := tc.want
+			if tc.value == nil {
+				want = derror.ErrSessionNotFound
+			}
+			roles, permissions, err := mgr.GetRolesAndPermissions(ctx, "fallback-failure")
+			if !errors.Is(err, want) || roles != nil || permissions != nil {
+				t.Fatalf("account fallback = %v, %v, %v, want no grants and %v", roles, permissions, err, want)
 			}
 		})
 	}

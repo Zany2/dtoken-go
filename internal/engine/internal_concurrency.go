@@ -210,7 +210,7 @@ func (m *Manager) getTokenAndShare(ctx context.Context, sess *Session, device, d
 
 	// Resolve reused token expiration 解析复用 Token 过期时间。
 	tokenInfo := &record.TokenInfo
-	expiration := m.resolveTokenExpiration(tokenInfo)
+	expiration := storageExpiration(tokenInfo.Timeout)
 
 	// Renew session without shortening existing TTL 续期 session，避免缩短已有 TTL
 	if err := m.renewSessionTTL(ctx, m.getSessionKey(tokenInfo.LoginID), expiration); err != nil {

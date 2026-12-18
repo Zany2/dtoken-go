@@ -135,19 +135,35 @@ type ListCommentsReq struct {
 token, err := dtoken.LoginID(ctx, verifiedLoginID)
 ```
 
-客户端后续请求携带 `Authorization: Bearer <token>`。受保护接口从当前请求的 `ctx` 获取身份，错误应返回给上层处理。
+客户端后续请求携带 `Authorization: Bearer <token>`。当路由要求的所有检查都通过后，`MetaAccessMiddleware` 将 `LoginID` 和 `AuthType` 一起保存到当前请求的 `ctx`。Controller 和 Service 可以直接读取，不需要再注册中间件。
 
 ```go
 func (c *ControllerV1) Profile(ctx context.Context, req *v1.ProfileReq) (*v1.ProfileRes, error) {
-    id, err := gfdt.GetLoginIDByCtx(ctx)
+    id, authType, err := gfdt.GetCurrentIdentityByCtx(ctx)
     if err != nil {
         return nil, err
     }
-    return &v1.ProfileRes{LoginID: id}, nil
+    return &v1.ProfileRes{LoginID: id, AuthType: authType}, nil
 }
 ```
 
-`v1.ProfileRes` 由业务定义。需要读取原始凭证时使用 `gfdt.GetTokenValueByCtx(ctx)`。提取字符串本身不会验证 Token。请求上下文保存认证实例和请求适配器。`gfdt.GetLoginIDByCtx(ctx)` 会再次校验 Token，业务层反复使用同一账号 ID 时，可以把已获取的 ID 传给下游方法。
+同时需要两个字段时，用 `GetCurrentIdentityByCtx` 只需核对一次请求凭证。只需要账号 ID 时，直接调用 `GetCurrentLoginIDByCtx`。
+
+| 方法 | 返回内容 | 额外读取认证存储 |
+| --- | --- | --- |
+| `GetCurrentIdentityByCtx(ctx)` | 同一次鉴权确认的账号 ID 和认证体系 | 否 |
+| `GetCurrentLoginIDByCtx(ctx)` | 鉴权通过时的账号 ID | 否 |
+| `GetCurrentAuthTypeByCtx(ctx)` | Manager 规范化后的体系名，如 `auth:` 或 `admin:` | 否 |
+| `GetLoginIDByCtx(ctx)` | 重新校验当前 Token 后得到的账号 ID | 是，有凭证时 |
+| `GetTokenValueByCtx(ctx)` | 请求中的原始 Token，不校验有效性 | 否 |
+
+普通登录、角色、权限、组合鉴权中间件和注解鉴权通过后，同样可以读取身份。适配器使用 GoFrame 的 `r.SetCtxVar` 和私有键保存快照。业务层传递 Controller 收到的 `ctx` 或其派生上下文即可，无需再写入账号 ID。
+
+公开路由、仅绑定 `authType` 或仅注册上下文中间件都不会自动生成身份。请求终止、切换 Manager、请求凭证发生变化时，读取原身份会返回 `ErrNotLogin`。重新鉴权成功后，请使用最新的请求上下文。当前 Manager 已关闭时返回 `ErrManagerNotFound`。
+
+快照记录的是鉴权通过时的身份。同一请求内，即使存储中的 Token 随后过期或被注销，快照也不会自动更新。需要确认此刻的登录态时，调用 `GetLoginIDByCtx(ctx)`。
+
+仅配置 `auth:"true"` 且关闭不活跃检查时，登录校验从一次 Token 主记录读取中取得账号 ID，无需反序列化完整的 TokenInfo 或 Session。读取快照不增加存储访问。活跃检查、续期、封禁或角色权限校验可能产生额外读写。
 
 ## 4. 多认证体系与失败处理
 
@@ -182,4 +198,4 @@ Invoke-RestMethod -Uri "$base/export" -Headers $headers
 curl.exe -i "$base/export"
 ```
 
-预期 `/me` 返回账号 `demo`，`/export` 返回一条数据，最后一个不带 Token 的请求返回 401。将示例中 `PermissionFunc` 的返回值改为仅含 `user:read` 后重启并重新登录，带 Token 的导出请求应返回 403。
+预期 `/me` 返回账号 `demo` 和体系名 `auth:`，`/export` 返回一条数据，最后一个不带 Token 的请求返回 401。将示例中 `PermissionFunc` 的返回值改为仅含 `user:read` 后重启并重新登录，带 Token 的导出请求应返回 403。

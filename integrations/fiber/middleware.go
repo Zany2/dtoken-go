@@ -4,6 +4,7 @@ package fiber
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -217,11 +218,7 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) go
 
 		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
 		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
+			return failAuthentication(c, err, options.FailFunc)
 		}
 
 		_ = getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
@@ -229,59 +226,61 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) go
 	}
 }
 
-// AuthMiddleware checks whether the current request is authenticated AuthMiddleware 检查当前请求是否已认证。
+// AuthMiddleware checks login status. AuthMiddleware 校验登录状态。
 func AuthMiddleware(ctx context.Context, opts ...AuthOption) gofiber.Handler {
+	return staticMiddleware(authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}, opts...)
+}
+
+// PermissionMiddleware checks the permissions captured at registration. PermissionMiddleware 校验注册时指定的权限。
+func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) gofiber.Handler {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, opts...)
+}
+
+// RoleMiddleware checks the roles captured at registration. RoleMiddleware 校验注册时指定的角色。
+func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) gofiber.Handler {
+	return staticMiddleware(authcheck.Request{Roles: roles}, opts...)
+}
+
+// staticMiddleware owns its rules and only builds mutable hook metadata when a hook is installed. staticMiddleware 持有独立规则，仅在配置钩子时创建可修改的元数据。
+func staticMiddleware(req authcheck.Request, opts ...AuthOption) gofiber.Handler {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	req.Permissions = slices.Clone(req.Permissions)
+	req.Roles = slices.Clone(req.Roles)
+	req.LogicType = options.LogicType
+	needAuth := authcheck.NeedAuth(req)
 
 	return func(c *gofiber.Ctx) error {
 		if isRequestAborted(c) {
 			return nil
 		}
-
-		authReq := newAuthHandleRequest(options, func() error {
-			if isRequestAborted(c) {
-				return nil
+		if options.BeforeAuthHandler != nil {
+			hook := newAuthHandleRequest(options, func() error {
+				if isRequestAborted(c) {
+					return nil
+				}
+				return c.Next()
+			})
+			hook.CheckLogin = req.CheckLogin
+			hook.Permissions = slices.Clone(req.Permissions)
+			hook.Roles = slices.Clone(req.Roles)
+			if runBeforeAuthHandler(requestContext(c), c, options, hook) {
+				return hook.result
 			}
-			return c.Next()
-		})
-		authReq.CheckLogin = true
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return authReq.result
 		}
 
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
+		if needAuth {
+			if err := checkRequest(c, options, options.AuthType, req); err != nil {
+				return failAuthentication(c, err, options.FailFunc)
 			}
-			return writeErrorResponse(c, err)
 		}
-
-		dCtx := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			CheckLogin: true,
-			LoginError: derror.ErrTokenExpired,
-		})
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
 		return c.Next()
 	}
 }
 
-// AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
+// AccessMiddleware resolves dynamic rules once per request. AccessMiddleware 每次请求解析一次动态规则。
 func AccessMiddleware(ctx context.Context, opts ...AuthOption) gofiber.Handler {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
@@ -292,175 +291,45 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) gofiber.Handler {
 		if isRequestAborted(c) {
 			return nil
 		}
-
-		accessReq := newRouteAccessRequest(options)
+		access := newRouteAccessRequest(options)
 		if options.RouteAccessHandler != nil {
-			options.RouteAccessHandler(requestContext(c), c, accessReq)
-		}
-		if isRequestAborted(c) {
-			return nil
-		}
-
-		if accessReq.skipAuth {
-			return c.Next()
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, accessReq.AuthType, options.ManagerResolver)
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
+			options.RouteAccessHandler(requestContext(c), c, access)
+			if isRequestAborted(c) {
 				return nil
 			}
-			return writeErrorResponse(c, err)
 		}
-
-		dCtx := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		req := authcheck.Request{
-			TokenValue:   tokenValue,
-			CheckLogin:   true,
-			CheckDisable: accessReq.CheckDisable,
-			LoginError:   derror.ErrTokenExpired,
-		}
-
-		if !accessReq.skipPermission {
-			req.Permissions = append([]string{}, accessReq.Permissions...)
-			req.Roles = append([]string{}, accessReq.Roles...)
-			req.LogicType = accessReq.LogicType
-		}
-
-		_, err = authcheck.Check(requestContext(c), mgr, req)
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
+		if !access.skipAuth {
+			req := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: derror.ErrTokenExpired}
+			if !access.skipPermission {
+				req.Permissions, req.Roles, req.LogicType = access.Permissions, access.Roles, access.LogicType
 			}
-			return writeErrorResponse(c, err)
+			if err := checkRequest(c, options, access.AuthType, req); err != nil {
+				return failAuthentication(c, err, options.FailFunc)
+			}
 		}
-
 		return c.Next()
 	}
 }
 
-// PermissionMiddleware checks whether the current token has required permissions PermissionMiddleware 检查当前 token 是否具备所需权限
-func PermissionMiddleware(
-	ctx context.Context,
-	permissions []string,
-	opts ...AuthOption,
-) gofiber.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// checkRequest binds the selected manager and fills only the request-local copy with the token. checkRequest 绑定选定的 Manager，仅在本次请求的规则副本中填入 Token。
+func checkRequest(c *gofiber.Ctx, options *AuthOptions, authType string, req authcheck.Request) error {
+	mgr, err := resolveRequestManager(c, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		return err
 	}
-
-	return func(c *gofiber.Ctx) error {
-		if isRequestAborted(c) {
-			return nil
-		}
-
-		authReq := newAuthHandleRequest(options, func() error {
-			if isRequestAborted(c) {
-				return nil
-			}
-			return c.Next()
-		})
-		authReq.Permissions = append([]string{}, permissions...)
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return authReq.result
-		}
-
-		if len(permissions) == 0 {
-			return c.Next()
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
-		dCtx := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: permissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
-		return c.Next()
-	}
+	scope := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	req.TokenValue = scope.GetTokenValue()
+	_, err = authcheck.CheckAndGetLoginID(requestContext(c), mgr, req, authcheck.AccessOptions{})
+	return err
 }
 
-// RoleMiddleware checks whether the current token has required roles RoleMiddleware 检查当前 token 是否具备所需角色
-func RoleMiddleware(
-	ctx context.Context,
-	roles []string,
-	opts ...AuthOption,
-) gofiber.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// failAuthentication stops this chain after writing the failure response. failAuthentication 写入失败响应后结束本次处理。
+func failAuthentication(c *gofiber.Ctx, err error, failFunc func(*gofiber.Ctx, error)) error {
+	if failFunc != nil {
+		failFunc(c, err)
+		return nil
 	}
-
-	return func(c *gofiber.Ctx) error {
-		if isRequestAborted(c) {
-			return nil
-		}
-
-		authReq := newAuthHandleRequest(options, func() error {
-			if isRequestAborted(c) {
-				return nil
-			}
-			return c.Next()
-		})
-		authReq.Roles = append([]string{}, roles...)
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return authReq.result
-		}
-
-		if len(roles) == 0 {
-			return c.Next()
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
-		dCtx := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			Roles:      roles,
-			LogicType:  options.LogicType,
-		})
-		if err != nil {
-			if options.FailFunc != nil {
-				options.FailFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
-		return c.Next()
-	}
+	return writeErrorResponse(c, err)
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -507,16 +376,13 @@ func GetDTokenContext(c *gofiber.Ctx) (*corecontext.DTokenContext, bool) {
 
 // getDTokenContext gets or creates dtoken context getDTokenContext 获取或创建 DToken 上下文
 func getDTokenContext(c *gofiber.Ctx, mgr *manager.Manager) *corecontext.DTokenContext {
-	if value := c.Locals(DTokenCtxKey); value != nil {
-		if dCtx, ok := value.(*corecontext.DTokenContext); ok {
-			if dCtx != nil && dCtx.GetManager() == mgr {
-				return dCtx
-			}
-		}
+	previous, ok := GetDTokenContext(c)
+	if ok && previous.GetManager() == mgr {
+		return previous
 	}
 
 	dCtx := corecontext.NewContext(NewFiberContext(c), mgr)
-	if previous, ok := GetDTokenContext(c); ok {
+	if ok {
 		dCtx.WithManagerResolver(previous.GetManagerResolver())
 	}
 	c.Locals(DTokenCtxKey, dCtx)

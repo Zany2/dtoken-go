@@ -4,6 +4,9 @@ package kratos
 import (
 	"context"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -241,52 +244,94 @@ func RegisterDTokenContextMiddleware(opts ...AuthOption) middleware.Middleware {
 	}
 }
 
-// AuthMiddleware checks login status AuthMiddleware 校验登录状态
+// AuthMiddleware checks login status. AuthMiddleware 校验登录状态。
 func AuthMiddleware(opts ...AuthOption) middleware.Middleware {
+	return staticMiddleware(authcheck.Request{CheckLogin: true, LoginError: authMiddlewareLoginError()}, false, opts...)
+}
+
+// PermissionMiddleware checks the permissions captured at registration. PermissionMiddleware 校验注册时指定的权限。
+func PermissionMiddleware(permissions []string, opts ...AuthOption) middleware.Middleware {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, false, opts...)
+}
+
+// PermissionPathMiddleware requires the current HTTP path or RPC operation. PermissionPathMiddleware 要求提供当前 HTTP 路径或 RPC 操作名。
+func PermissionPathMiddleware(permissions []string, opts ...AuthOption) middleware.Middleware {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, true, opts...)
+}
+
+// RoleMiddleware checks the roles captured at registration. RoleMiddleware 校验注册时指定的角色。
+func RoleMiddleware(roles []string, opts ...AuthOption) middleware.Middleware {
+	return staticMiddleware(authcheck.Request{Roles: roles}, false, opts...)
+}
+
+// staticMiddleware shares fixed rules while keeping hook metadata and path checks request-local. staticMiddleware 共享固定规则，仅在请求内构建钩子元数据与路径权限。
+func staticMiddleware(rules authcheck.Request, includePath bool, opts ...AuthOption) middleware.Middleware {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	rules.Permissions = slices.Clone(rules.Permissions)
+	rules.Roles = slices.Clone(rules.Roles)
+	rules.LogicType = options.LogicType
+	needAuth := includePath || authcheck.NeedAuth(rules)
 
 	return func(next middleware.Handler) middleware.Handler {
 		return func(ctx context.Context, req any) (any, error) {
 			if isRequestAborted(ctx) {
 				return nil, nil
 			}
-
-			authReq := newAuthHandleRequest(options, func() (any, error) {
-				if isRequestAborted(ctx) {
-					return nil, nil
+			if options.BeforeAuthHandler != nil {
+				hook := newAuthHandleRequest(options, func() (any, error) {
+					if isRequestAborted(ctx) {
+						return nil, nil
+					}
+					return next(ctx, req)
+				})
+				hook.CheckLogin = rules.CheckLogin
+				hook.Roles = slices.Clone(rules.Roles)
+				hook.Permissions = slices.Clone(rules.Permissions)
+				if includePath {
+					if path := requestPath(ctx); path != "" {
+						hook.Permissions = append(hook.Permissions, path)
+					}
 				}
-				return next(ctx, req)
-			})
-			authReq.CheckLogin = true
-			if runBeforeAuthHandler(ctx, req, options, authReq) {
-				return authReq.result, authReq.err
+				if runBeforeAuthHandler(ctx, req, options, hook) {
+					return hook.result, hook.err
+				}
 			}
 
-			mgr, err := resolveRequestManager(ctx, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
+			check := rules
+			if includePath {
+				// Read again after hooks and never silently drop a required path. 钩子执行后按当前路径校验，路径缺失时不得静默移除该条件。
+				path := requestPath(ctx)
+				if strings.TrimSpace(path) == "" {
+					return nil, dispatchFail(ctx, options.FailFunc, derror.ErrInvalidParam)
+				}
+				check.Permissions = make([]string, len(rules.Permissions)+1)
+				copy(check.Permissions, rules.Permissions)
+				check.Permissions[len(rules.Permissions)] = path
 			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-				TokenValue: dCtx.GetTokenValue(),
-				CheckLogin: true,
-				LoginError: authMiddlewareLoginError(),
-			})
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
+			if needAuth {
+				var err error
+				ctx, err = checkRequest(ctx, options, options.AuthType, check)
+				if err != nil {
+					return nil, dispatchFail(ctx, options.FailFunc, err)
+				}
 			}
-
 			return next(ctx, req)
 		}
 	}
 }
 
-// AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
+// requestPath respects registered custom adapters as well as native transports. requestPath 同时支持已注册的自定义适配器和原生传输。
+func requestPath(ctx context.Context) string {
+	if scoped, ok := GetDTokenContext(ctx); ok && scoped.GetRequestContext() != nil {
+		return scoped.GetRequestContext().GetPath()
+	}
+	return NewKratosContext(ctx).GetPath()
+}
+
+// AccessMiddleware resolves dynamic rules once per request. AccessMiddleware 每次请求解析一次动态规则。
 func AccessMiddleware(opts ...AuthOption) middleware.Middleware {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
@@ -298,206 +343,40 @@ func AccessMiddleware(opts ...AuthOption) middleware.Middleware {
 			if isRequestAborted(ctx) {
 				return nil, nil
 			}
-
-			accessReq := newRouteAccessRequest(options)
+			access := newRouteAccessRequest(options)
 			if options.RouteAccessHandler != nil {
-				options.RouteAccessHandler(ctx, req, accessReq)
+				options.RouteAccessHandler(ctx, req, access)
+				if isRequestAborted(ctx) {
+					return nil, nil
+				}
 			}
-
-			if isRequestAborted(ctx) {
-				return nil, nil
+			if !access.skipAuth {
+				check := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: authMiddlewareLoginError()}
+				if !access.skipPermission {
+					check.Permissions, check.Roles, check.LogicType = access.Permissions, access.Roles, access.LogicType
+				}
+				var err error
+				ctx, err = checkRequest(ctx, options, access.AuthType, check)
+				if err != nil {
+					return nil, dispatchFail(ctx, options.FailFunc, err)
+				}
 			}
-
-			if accessReq.skipAuth {
-				return next(ctx, req)
-			}
-
-			mgr, err := resolveRequestManager(ctx, options.Manager, accessReq.AuthType, options.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			checkReq := authcheck.Request{
-				TokenValue:   dCtx.GetTokenValue(),
-				CheckLogin:   true,
-				CheckDisable: accessReq.CheckDisable,
-				LoginError:   authMiddlewareLoginError(),
-			}
-
-			if !accessReq.skipPermission {
-				checkReq.Permissions = append([]string{}, accessReq.Permissions...)
-				checkReq.Roles = append([]string{}, accessReq.Roles...)
-				checkReq.LogicType = accessReq.LogicType
-			}
-
-			_, err = authcheck.Check(ctx, mgr, checkReq)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
 			return next(ctx, req)
 		}
 	}
 }
 
-// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
-func PermissionMiddleware(permissions []string, opts ...AuthOption) middleware.Middleware {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// checkRequest returns the selected scope for both downstream and failure handlers. checkRequest 为下游和失败回调返回选定的请求作用域。
+func checkRequest(ctx context.Context, options *AuthOptions, authType string, check authcheck.Request) (context.Context, error) {
+	mgr, err := resolveRequestManager(ctx, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		return ctx, err
 	}
-
-	return func(next middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req any) (any, error) {
-			if isRequestAborted(ctx) {
-				return nil, nil
-			}
-
-			authReq := newAuthHandleRequest(options, func() (any, error) {
-				if isRequestAborted(ctx) {
-					return nil, nil
-				}
-				return next(ctx, req)
-			})
-			authReq.Permissions = append([]string{}, permissions...)
-			if runBeforeAuthHandler(ctx, req, options, authReq) {
-				return authReq.result, authReq.err
-			}
-
-			if len(permissions) == 0 {
-				return next(ctx, req)
-			}
-
-			mgr, err := resolveRequestManager(ctx, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-				TokenValue:  tokenValue,
-				Permissions: permissions,
-				LogicType:   options.LogicType,
-			})
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			return next(ctx, req)
-		}
-	}
-}
-
-// PermissionPathMiddleware checks path permissions PermissionPathMiddleware 基于路径校验权限
-func PermissionPathMiddleware(permissions []string, opts ...AuthOption) middleware.Middleware {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(next middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req any) (any, error) {
-			if isRequestAborted(ctx) {
-				return nil, nil
-			}
-
-			reqPermissions := append([]string{}, permissions...)
-			if path := NewKratosContext(ctx).GetPath(); path != "" {
-				reqPermissions = append(reqPermissions, path)
-			}
-
-			authReq := newAuthHandleRequest(options, func() (any, error) {
-				if isRequestAborted(ctx) {
-					return nil, nil
-				}
-				return next(ctx, req)
-			})
-			authReq.Permissions = append([]string{}, reqPermissions...)
-			if runBeforeAuthHandler(ctx, req, options, authReq) {
-				return authReq.result, authReq.err
-			}
-
-			if len(reqPermissions) == 0 {
-				return next(ctx, req)
-			}
-
-			mgr, err := resolveRequestManager(ctx, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-				TokenValue:  tokenValue,
-				Permissions: reqPermissions,
-				LogicType:   options.LogicType,
-			})
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			return next(ctx, req)
-		}
-	}
-}
-
-// RoleMiddleware checks roles RoleMiddleware 校验角色
-func RoleMiddleware(roles []string, opts ...AuthOption) middleware.Middleware {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(next middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req any) (any, error) {
-			if isRequestAborted(ctx) {
-				return nil, nil
-			}
-
-			authReq := newAuthHandleRequest(options, func() (any, error) {
-				if isRequestAborted(ctx) {
-					return nil, nil
-				}
-				return next(ctx, req)
-			})
-			authReq.Roles = append([]string{}, roles...)
-			if runBeforeAuthHandler(ctx, req, options, authReq) {
-				return authReq.result, authReq.err
-			}
-
-			if len(roles) == 0 {
-				return next(ctx, req)
-			}
-
-			mgr, err := resolveRequestManager(ctx, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-				TokenValue: tokenValue,
-				Roles:      roles,
-				LogicType:  options.LogicType,
-			})
-			if err != nil {
-				return nil, dispatchFail(ctx, options.FailFunc, err)
-			}
-
-			return next(ctx, req)
-		}
-	}
+	scope, ctx := getDTokenContext(ctx, mgr)
+	scope.WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	check.TokenValue = scope.GetTokenValue()
+	_, err = authcheck.CheckAndGetLoginID(ctx, mgr, check, authcheck.AccessOptions{})
+	return ctx, err
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -529,7 +408,7 @@ func runBeforeAuthHandler(ctx context.Context, req any, options *AuthOptions, au
 
 // isRequestAborted checks the registered adapter's request state. isRequestAborted 检查已注册适配器的请求中止状态。
 func isRequestAborted(ctx context.Context) bool {
-	dCtx, ok := GetDTokenContext(ctx)
+	dCtx, ok := cachedScope(ctx)
 	return ok && dCtx.GetRequestContext() != nil && dCtx.GetRequestContext().IsAborted()
 }
 
@@ -538,29 +417,30 @@ func resolveRequestManager(ctx context.Context, explicit *manager.Manager, authT
 	if explicit != nil {
 		return authcheck.ResolveManager(explicit, authType)
 	}
-	cached, _ := GetDTokenContext(ctx)
-	if authType == "" && cached != nil && cached.GetManager() == nil {
-		return nil, derror.ErrManagerNotFound
-	}
+	cached, _ := cachedScope(ctx)
 	return authcheck.ResolveManagerFromContext(authType, cached, resolvers...)
 }
 
-// GetDTokenContext gets cached DToken context GetDTokenContext 获取缓存的 DToken 上下文
-func GetDTokenContext(ctx context.Context) (*corecontext.DTokenContext, bool) {
+// cachedScope reads the request binding without adapting the transport. cachedScope 仅获取请求绑定，不重新适配传输。
+func cachedScope(ctx context.Context) (*corecontext.DTokenContext, bool) {
 	if ctx == nil {
 		return nil, false
 	}
+	scope, ok := ctx.Value(DTokenCtxKey).(*corecontext.DTokenContext)
+	return scope, ok && scope != nil
+}
 
-	value := ctx.Value(DTokenCtxKey)
-	if value == nil {
+// GetDTokenContext uses the current transport without mutating the parent scope. GetDTokenContext 使用当前传输，不修改父作用域。
+func GetDTokenContext(ctx context.Context) (*corecontext.DTokenContext, bool) {
+	scope, ok := cachedScope(ctx)
+	if !ok {
 		return nil, false
 	}
-
-	dCtx, ok := value.(*corecontext.DTokenContext)
-	if !ok || dCtx == nil {
-		return nil, false
+	// Compare identity without requiring custom context implementations to be comparable. 比较上下文身份，不要求自定义上下文类型可比较。
+	if native, ok := scope.GetRequestContext().(*KratosContext); ok && native != nil && reflect.ValueOf(native.ctx) != reflect.ValueOf(ctx) {
+		scope = scope.WithRequestContext(&KratosContext{ctx: ctx, shared: native.requestState()})
 	}
-	return dCtx, ok
+	return scope, true
 }
 
 // GetDTokenContextByCtx gets cached DToken context by ctx GetDTokenContextByCtx 从上下文获取 DToken 上下文
@@ -568,48 +448,46 @@ func GetDTokenContextByCtx(ctx context.Context) (*corecontext.DTokenContext, boo
 	return GetDTokenContext(ctx)
 }
 
+// requestScope selects one manager for the current request helper. requestScope 为当前请求辅助方法选择认证实例。
+func requestScope(ctx context.Context, authType ...string) (*corecontext.DTokenContext, context.Context, error) {
+	if ctx == nil {
+		return nil, nil, derror.ErrNotLogin
+	}
+	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
+	if err != nil {
+		return nil, ctx, err
+	}
+	scope, ctx := getDTokenContext(ctx, mgr)
+	return scope, ctx, nil
+}
+
 // GetLoginIDByCtx gets login ID by context GetLoginIDByCtx 从上下文获取登录 ID
 func GetLoginIDByCtx(ctx context.Context, authType ...string) (string, error) {
-	if ctx == nil {
-		return "", derror.ErrNotLogin
-	}
-
-	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
+	dCtx, ctx, err := requestScope(ctx, authType...)
 	if err != nil {
 		return "", err
 	}
 
-	dCtx, ctx := getDTokenContext(ctx, mgr)
 	return dCtx.Auth().GetLoginID(ctx)
 }
 
 // GetTokenInfoByCtx gets token info by context GetTokenInfoByCtx 从上下文获取 Token 信息
 func GetTokenInfoByCtx(ctx context.Context, authType ...string) (*manager.TokenInfo, error) {
-	if ctx == nil {
-		return nil, derror.ErrNotLogin
-	}
-
-	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
+	dCtx, ctx, err := requestScope(ctx, authType...)
 	if err != nil {
 		return nil, err
 	}
 
-	dCtx, ctx := getDTokenContext(ctx, mgr)
 	return dCtx.Auth().GetTokenInfo(ctx)
 }
 
 // IntrospectTokenByCtx inspects current token without renewal side effects IntrospectTokenByCtx 无续期副作用地检查当前 token 状态
 func IntrospectTokenByCtx(ctx context.Context, authType ...string) (*manager.TokenIntrospection, error) {
-	if ctx == nil {
-		return nil, derror.ErrNotLogin
-	}
-
-	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
+	dCtx, ctx, err := requestScope(ctx, authType...)
 	if err != nil {
 		return nil, err
 	}
 
-	dCtx, ctx := getDTokenContext(ctx, mgr)
 	return dCtx.Auth().IntrospectToken(ctx)
 }
 
@@ -618,28 +496,41 @@ func getDTokenContext(ctx context.Context, mgr *manager.Manager) (*corecontext.D
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
-	if dCtx, ok := GetDTokenContext(ctx); ok {
-		if dCtx.GetManager() == mgr {
-			return dCtx, ctx
-		}
-
-		// Manager selection must not discard request values or abort state. 切换 Manager 时保留请求值和中止状态。
-		dCtx = corecontext.NewContext(dCtx.GetRequestContext(), mgr).WithManagerResolver(dCtx.GetManagerResolver())
-		return dCtx, context.WithValue(ctx, DTokenCtxKey, dCtx)
+	previous, ok := cachedScope(ctx)
+	if !ok {
+		native := &KratosContext{}
+		scope := corecontext.NewContext(native, mgr)
+		native.ctx = context.WithValue(ctx, DTokenCtxKey, scope)
+		return scope, native.ctx
 	}
 
-	kratosCtx := NewKratosContext(ctx).(*KratosContext)
-	dCtx := corecontext.NewContext(kratosCtx, mgr)
-	ctx = context.WithValue(ctx, DTokenCtxKey, dCtx)
-	kratosCtx.ctx = ctx
-
-	return dCtx, ctx
+	// Keep per-manager capabilities isolated while sharing request values and abort state. 隔离不同 Manager 的能力绑定，同时共享请求值及中止状态。
+	adapter := previous.GetRequestContext()
+	native, _ := adapter.(*KratosContext)
+	sameManager := previous.GetManager() == mgr
+	if sameManager && (native == nil || reflect.ValueOf(native.ctx) == reflect.ValueOf(ctx)) {
+		return previous, ctx
+	}
+	if native != nil {
+		native = &KratosContext{shared: native.requestState()}
+		adapter = native
+	}
+	var scope *corecontext.DTokenContext
+	if sameManager {
+		scope = previous.WithRequestContext(adapter)
+	} else {
+		scope = corecontext.NewContext(adapter, mgr).WithManagerResolver(previous.GetManagerResolver())
+	}
+	ctx = context.WithValue(ctx, DTokenCtxKey, scope)
+	if native != nil {
+		native.ctx = ctx
+	}
+	return scope, ctx
 }
 
 // dispatchFail dispatches auth failure dispatchFail 分发认证失败处理
 func dispatchFail(ctx context.Context, failFunc FailFunc, err error) error {
-	if dCtx, ok := GetDTokenContext(ctx); ok && dCtx.GetRequestContext() != nil {
+	if dCtx, ok := cachedScope(ctx); ok && dCtx.GetRequestContext() != nil {
 		dCtx.GetRequestContext().Abort()
 	}
 

@@ -22,88 +22,77 @@ func TestAccountRetirementPreservesReusedExpiredTokenOwner(t *testing.T) {
 				continue
 			}
 			for _, storageMode := range []string{"atomic", "basic"} {
-				for _, format := range []string{"current", "legacy"} {
-					t.Run(string(action)+"/"+scope+"/"+storageMode+"/"+format, func(t *testing.T) {
-						mgr := newTestManager(t, func(cfg *config.Config) {
-							cfg.Timeout = 3600
-							cfg.IsConcurrent = true
-							cfg.IsShare = false
-						})
-						if storageMode == "basic" {
-							mgr.storage = nonAtomicManagerStorage{Storage: mgr.storage}
-						}
-
-						// Keep the old account session alive beyond its short-lived terminal. 保持旧账号会话的有效期长于其短期终端。
-						if _, err := mgr.Login(ctx, "old-owner", "mobile"); err != nil {
-							t.Fatal(err)
-						}
-						opts := LoginOptions{LoginID: "old-owner", Token: "reused-disable-token", Device: "web", DeviceID: "browser", Timeout: time.Minute}
-						if _, err := mgr.LoginWithOptions(ctx, opts); err != nil {
-							t.Fatal(err)
-						}
-
-						// Remove only expired access data, retaining the old session's terminal entry. 仅移除过期访问数据，保留旧会话的终端条目。
-						if err := mgr.storage.Delete(ctx, mgr.getTokenKey(opts.Token), mgr.getActiveKey(opts.Token), mgr.getRenewKey(opts.Token)); err != nil {
-							t.Fatal(err)
-						}
-						opts.LoginID = "new-owner"
-						pair, err := mgr.LoginWithRefreshTokenOptions(ctx, RefreshTokenOptions{LoginOptions: opts, RefreshTimeout: time.Hour})
-						if err != nil {
-							t.Fatal(err)
-						}
-						if format == "legacy" {
-							info, err := mgr.getRefreshTokenInfo(ctx, pair.RefreshToken)
-							if err != nil {
-								t.Fatal(err)
-							}
-							if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(pair.RefreshToken), info.RefreshTokenInfo, time.Hour); err != nil {
-								t.Fatal(err)
-							}
-						}
-						if err := mgr.storage.Delete(ctx, mgr.getTokenKey(opts.Token), mgr.getActiveKey(opts.Token), mgr.getRenewKey(opts.Token)); err != nil {
-							t.Fatal(err)
-						}
-						before := captureTerminalLifecycle(t, mgr, ctx, []string{
-							mgr.getSessionKey(pair.LoginID), mgr.getTokenKey(opts.Token),
-							mgr.getTokenRefreshKey(opts.Token), mgr.getRefreshTokenKey(pair.RefreshToken),
-						})
-						events := registerTerminalLifecycleEvents(mgr)
-						if action == "disable" {
-							err = mgr.Disable(ctx, "old-owner", time.Hour)
-						} else {
-							termination := TerminateOptions{Action: action, LoginID: "old-owner"}
-							if scope != "account" {
-								termination.Device = "web"
-							}
-							if scope == "concrete device" {
-								termination.DeviceID = "browser"
-							}
-							err = mgr.Terminate(ctx, termination)
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-						assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
-						assertNoTerminalRetirementEvent(t, events(), opts.Token)
-						if scope == "account" {
-							if mgr.storage.Exists(ctx, mgr.getSessionKey("old-owner")) {
-								t.Fatal("retired account session was retained")
-							}
-						} else {
-							sess, err := mgr.getSession(ctx, "old-owner")
-							if err != nil || len(sess.TerminalInfos) != 1 || sess.TerminalInfos[0].Device != "mobile" {
-								t.Fatalf("scoped retirement did not preserve only the unrelated terminal: %+v, %v", sess, err)
-							}
-						}
-						fresh, err := mgr.RefreshToken(ctx, pair.RefreshToken)
-						if err != nil {
-							t.Fatalf("foreign refresh was revoked: %v", err)
-						}
-						if fresh.LoginID != pair.LoginID {
-							t.Fatalf("refreshed owner = %q, want %q", fresh.LoginID, pair.LoginID)
-						}
+				t.Run(string(action)+"/"+scope+"/"+storageMode, func(t *testing.T) {
+					mgr := newTestManager(t, func(cfg *config.Config) {
+						cfg.Timeout = 3600
+						cfg.IsConcurrent = true
+						cfg.IsShare = false
 					})
-				}
+					if storageMode == "basic" {
+						mgr.storage = nonAtomicManagerStorage{Storage: mgr.storage}
+					}
+
+					// Keep the old account session alive beyond its short-lived terminal. 保持旧账号会话的有效期长于其短期终端。
+					if _, err := mgr.Login(ctx, "old-owner", "mobile"); err != nil {
+						t.Fatal(err)
+					}
+					opts := LoginOptions{LoginID: "old-owner", Token: "reused-disable-token", Device: "web", DeviceID: "browser", Timeout: time.Minute}
+					if _, err := mgr.LoginWithOptions(ctx, opts); err != nil {
+						t.Fatal(err)
+					}
+
+					// Remove only expired access data, retaining the old session's terminal entry. 仅移除过期访问数据，保留旧会话的终端条目。
+					if err := mgr.storage.Delete(ctx, mgr.getTokenKey(opts.Token), mgr.getActiveKey(opts.Token), mgr.getRenewKey(opts.Token)); err != nil {
+						t.Fatal(err)
+					}
+					opts.LoginID = "new-owner"
+					pair, err := mgr.LoginWithRefreshTokenOptions(ctx, RefreshTokenOptions{LoginOptions: opts, RefreshTimeout: time.Hour})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := mgr.storage.Delete(ctx, mgr.getTokenKey(opts.Token), mgr.getActiveKey(opts.Token), mgr.getRenewKey(opts.Token)); err != nil {
+						t.Fatal(err)
+					}
+					before := captureTerminalLifecycle(t, mgr, ctx, []string{
+						mgr.getSessionKey(pair.LoginID), mgr.getTokenKey(opts.Token),
+						mgr.getTokenRefreshKey(opts.Token), mgr.getRefreshTokenKey(pair.RefreshToken),
+					})
+					events := registerTerminalLifecycleEvents(mgr)
+					if action == "disable" {
+						err = mgr.Disable(ctx, "old-owner", time.Hour)
+					} else {
+						termination := TerminateOptions{Action: action, LoginID: "old-owner"}
+						if scope != "account" {
+							termination.Device = "web"
+						}
+						if scope == "concrete device" {
+							termination.DeviceID = "browser"
+						}
+						err = mgr.Terminate(ctx, termination)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
+					assertNoTerminalRetirementEvent(t, events(), opts.Token)
+					if scope == "account" {
+						if mgr.storage.Exists(ctx, mgr.getSessionKey("old-owner")) {
+							t.Fatal("retired account session was retained")
+						}
+					} else {
+						sess, err := mgr.getSession(ctx, "old-owner")
+						if err != nil || len(sess.TerminalInfos) != 1 || sess.TerminalInfos[0].Device != "mobile" {
+							t.Fatalf("scoped retirement did not preserve only the unrelated terminal: %+v, %v", sess, err)
+						}
+					}
+					fresh, err := mgr.RefreshToken(ctx, pair.RefreshToken)
+					if err != nil {
+						t.Fatalf("foreign refresh was revoked: %v", err)
+					}
+					if fresh.LoginID != pair.LoginID {
+						t.Fatalf("refreshed owner = %q, want %q", fresh.LoginID, pair.LoginID)
+					}
+				})
 			}
 		}
 	}

@@ -135,19 +135,35 @@ Verify credentials in your public login handler before using the verified accoun
 token, err := dtoken.LoginID(ctx, verifiedLoginID)
 ```
 
-Send `Authorization: Bearer <token>` on subsequent requests. Protected handlers can use the incoming request context.
+Send `Authorization: Bearer <token>` on subsequent requests. Once all route checks pass, `MetaAccessMiddleware` saves the verified `LoginID` and `AuthType` together in the request context. Controllers and services can read both values directly.
 
 ```go
 func (c *ControllerV1) Profile(ctx context.Context, req *v1.ProfileReq) (*v1.ProfileRes, error) {
-    id, err := gfdt.GetLoginIDByCtx(ctx)
+    id, authType, err := gfdt.GetCurrentIdentityByCtx(ctx)
     if err != nil {
         return nil, err
     }
-    return &v1.ProfileRes{LoginID: id}, nil
+    return &v1.ProfileRes{LoginID: id, AuthType: authType}, nil
 }
 ```
 
-Define `v1.ProfileRes` in your API package. Use `gfdt.GetTokenValueByCtx(ctx)` to extract the raw credential. Extraction alone does not validate it. The context holds the manager and request adapter. Calling `gfdt.GetLoginIDByCtx(ctx)` validates the token again. Pass the retrieved ID to downstream services if they need it repeatedly.
+Use `GetCurrentIdentityByCtx` to check the request credential once for both fields. If you only need the account ID, call `GetCurrentLoginIDByCtx`.
+
+| Method | Result | Extra auth storage reads |
+| --- | --- | --- |
+| `GetCurrentIdentityByCtx(ctx)` | Account ID and auth type from the same check | No |
+| `GetCurrentLoginIDByCtx(ctx)` | Account ID verified by middleware | No |
+| `GetCurrentAuthTypeByCtx(ctx)` | Normalized manager namespace, such as `auth:` or `admin:` | No |
+| `GetLoginIDByCtx(ctx)` | Account ID after validating the current token again | Yes, when a token is present |
+| `GetTokenValueByCtx(ctx)` | Raw request token without validation | No |
+
+GoFrame login, role, permission, combined access and annotation checks also publish the identity on success. The adapter stores it with GoFrame's `r.SetCtxVar` using a private key. Pass the controller's `ctx` or a derived context to your service. There is no need to store the account ID again.
+
+A public route, an `authType` binding alone or context registration alone creates no snapshot. Reading the previous identity after an abort, a manager switch or a change of credential returns `ErrNotLogin`. After another successful check, use the latest request context. A closed current manager returns `ErrManagerNotFound`.
+
+The snapshot identifies the account verified earlier, even if the token later expires or is revoked in storage during the same request. Call `GetLoginIDByCtx(ctx)` when you need fresh validation.
+
+With only `auth:"true"` and inactivity checks disabled, login validation reads the primary token record once to obtain the account ID without deserializing a full TokenInfo or Session. Snapshot getters add no storage reads. Inactivity checks, renewal, restrictions and role or permission checks may involve additional storage operations.
 
 ## 4. Use multiple namespaces and handle failures
 
@@ -182,4 +198,4 @@ Invoke-RestMethod -Uri "$base/export" -Headers $headers
 curl.exe -i "$base/export"
 ```
 
-Expect `demo` from `/me`, one row from `/export`, and 401 for the last request without a token. To check denial, return only `user:read` from the example's `PermissionFunc`, restart and sign in again. The authenticated export request should return 403.
+Expect account `demo` and namespace `auth:` from `/me`, one row from `/export`, and 401 for the last request without a token. To check denial, return only `user:read` from the example's `PermissionFunc`, restart and sign in again. The authenticated export request should return 403.

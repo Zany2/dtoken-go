@@ -103,6 +103,15 @@ func (a *Auth) GetRoles(ctx context.Context, loginID string) ([]string, error) {
 	return mgr.GetRoles(ctx, loginID)
 }
 
+// GetRolesAndPermissions queries account roles and permissions together. GetRolesAndPermissions 一次查询账号的角色和权限。
+func (a *Auth) GetRolesAndPermissions(ctx context.Context, loginID string) (roles, permissions []string, err error) {
+	mgr, err := a.requireManager()
+	if err != nil {
+		return nil, nil, err
+	}
+	return mgr.GetRolesAndPermissions(ctx, loginID)
+}
+
 // GetRolesByToken gets roles by token. GetRolesByToken 按 Token 获取角色列表。
 func (a *Auth) GetRolesByToken(ctx context.Context, token string) ([]string, error) {
 	mgr, err := a.requireManager()

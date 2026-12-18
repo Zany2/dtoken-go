@@ -740,14 +740,13 @@ func (m *Manager) renewTokenAndSessionLocked(ctx context.Context, tokenValue str
 	if record == nil || record.Revoked {
 		return false
 	}
-	tokenInfo := &record.TokenInfo
 
 	// Collapse queued checks after an earlier task has already renewed the token. 前序任务已完成续期时合并后续排队检查。
 	if recheckDue && !m.isAutoRenewDue(ctx, tokenValue) {
 		return false
 	}
 
-	expiration := m.resolveTokenExpiration(tokenInfo)
+	expiration := storageExpiration(record.Timeout)
 	if err := m.renewCredentialLifetimeLocked(ctx, tokenValue, record, expiration, false); err != nil {
 		m.logger.Errorf("manager.renewTokenAndSessionLocked: failed to renew credential or session, error=%v", err)
 		return false

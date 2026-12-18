@@ -27,7 +27,7 @@ sess, err = dt.GetSessionByToken(ctx, token)
 
 Session exposes recorded terminals for an account; use live token lists or online-count APIs to determine current online status.
 
-An encoded null Session is invalid and returns `ErrInvalidToken`; it is not converted into an empty session. Valid legacy session objects may omit authentication and account fields, which are filled from the current namespace and requested key. An empty terminal list alone does not invalidate a Session.
+Stored sessions require `AuthType` and `LoginID` to match the selected authentication namespace and account. A null session, missing identity field or mismatch returns `ErrInvalidToken`. The engine leaves the record untouched and ignores its roles and permissions. An empty terminal list is valid.
 
 Login and renewal preserve a longer existing Session TTL, including unlimited lifetime. If the required TTL lookup fails, the Session is not overwritten with the requested lifetime. Synchronous operations return `ErrStorageUnavailable`; asynchronous renewal does not emit a success event. Earlier writes in a multi-step operation are not rolled back by this check.
 

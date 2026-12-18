@@ -152,7 +152,7 @@ defer auth.Close()
 核心存储 key 使用统一格式，命名空间各部分会独立转义，详见[命名空间规则](../reference/configuration_zh.md#命名空间规则)：
 
 ```text
-编码后的 KeyPrefix + 编码后的 AuthType + v2: + 业务前缀 + 业务标识
+编码后的 KeyPrefix + 编码后的 AuthType + v1: + 业务前缀 + 业务标识
 ```
 
 默认配置下：
@@ -165,22 +165,22 @@ AuthType  = auth:
 常见 key 示例：
 
 ```text
-dtoken:auth:v2:token:{token}                         -> 轻量身份/状态映射
-dtoken:auth:v2:token-detail:{accessID}               -> 固定字段详情
-dtoken:auth:v2:token-extra:{accessID}                -> Extra
-dtoken:auth:v2:session:{loginID}                     -> Session 信息
-dtoken:auth:v2:renew:{token}                         -> 续期间隔标记
-dtoken:auth:v2:active:{token}                        -> 上次活跃时间与单次登录策略
-dtoken:auth:v2:refresh:{refreshToken}                -> 刷新凭据
-dtoken:auth:v2:refresh:token:{token}                 -> 访问 Token 到刷新凭据的关联
-dtoken:auth:v2:disable:{loginID}                     -> 账号封禁信息
-dtoken:auth:v2:disable:service:{loginID}:{service}   -> 服务封禁信息
-dtoken:auth:v2:disable:device:{loginID}:{device}     -> 设备类型封禁信息
-dtoken:auth:v2:disable:device:id:{loginID}:{device}:{deviceID} -> 具体设备封禁信息
-dtoken:auth:v2:oauth2:client:{clientID}              -> OAuth2 客户端
+dtoken:auth:v1:token:{token}                         -> dtg:v1:<accessID>:<loginID>（正常）
+dtoken:auth:v1:token-detail:{accessID}               -> dtg:d:v1:...
+dtoken:auth:v1:token-extra:{accessID}                -> Extra
+dtoken:auth:v1:session:{loginID}                     -> Session 信息
+dtoken:auth:v1:renew:{token}                         -> 续期间隔标记
+dtoken:auth:v1:active:{token}                        -> 上次活跃时间与单次登录策略
+dtoken:auth:v1:refresh:{refreshToken}                -> 刷新凭据
+dtoken:auth:v1:refresh:token:{token}                 -> 访问 Token 到刷新凭据的关联
+dtoken:auth:v1:disable:{loginID}                     -> 账号封禁信息
+dtoken:auth:v1:disable:service:{loginID}:{service}   -> 服务封禁信息
+dtoken:auth:v1:disable:device:{loginID}:{device}     -> 设备类型封禁信息
+dtoken:auth:v1:disable:device:id:{loginID}:{device}:{deviceID} -> 具体设备封禁信息
+dtoken:auth:v1:oauth2:client:{clientID}              -> OAuth2 客户端
 ```
 
-这些键按需创建。`token-detail` 和 `token-extra` 使用登录批次 `accessID`，只有 `Extra` 非 nil 时才会创建扩展记录。封禁键中的账号、服务和设备字段会转义反斜杠与冒号。存储格式属于内部实现，升级前请查看[离线迁移](../../design/namespace-copy_zh.md)。
+这些键按需创建。`token-detail` 和 `token-extra` 使用登录批次 `accessID`，只有 `Extra` 非 nil 时才会创建扩展记录。封禁键中的账号、服务和设备字段会转义反斜杠与冒号。存储格式属于内部实现。
 
 | 键 | 有效期与清理 |
 | --- | --- |
@@ -197,11 +197,11 @@ dtoken:auth:v2:oauth2:client:{clientID}              -> OAuth2 客户端
 多认证体系通过 `AuthType` 隔离。同一个 Redis DB 中可以同时存在：
 
 ```text
-dtoken:user-auth:v2:token:{token}
-dtoken:user-auth:v2:session:{loginID}
+dtoken:user-auth:v1:token:{token}
+dtoken:user-auth:v1:session:{loginID}
 
-dtoken:admin-auth:v2:token:{token}
-dtoken:admin-auth:v2:session:{loginID}
+dtoken:admin-auth:v1:token:{token}
+dtoken:admin-auth:v1:session:{loginID}
 ```
 
 同一个 `loginID` 在不同 `AuthType` 下互不影响，Token、Session、权限、角色、封禁和 OAuth2 数据都会按认证体系隔离。

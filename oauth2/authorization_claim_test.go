@@ -13,17 +13,19 @@ import (
 
 // TestRemainingAuthCodeDurationPreservesDeadline verifies precise deadlines and large durations. TestRemainingAuthCodeDurationPreservesDeadline 验证精确到期时间与极大时长。
 func TestRemainingAuthCodeDurationPreservesDeadline(t *testing.T) {
-	code := &AuthorizationCode{CreateTime: time.Now().Unix(), ExpiresIn: 60}
-	upper := time.Until(time.Unix(code.CreateTime+code.ExpiresIn, 0))
+	code := &AuthorizationCode{CreateTime: time.Now().Unix(), ExpiresIn: 60, ExpiresAt: time.Now().Add(time.Minute)}
+	upper := time.Until(code.ExpiresAt)
 	if got := remainingAuthCodeDuration(code); got <= 0 || got > upper {
 		t.Fatalf("remaining TTL = %v, want positive and <= %v", got, upper)
 	}
 	code.ExpiresIn = durationSeconds(time.Duration(math.MaxInt64))
+	code.ExpiresAt = time.Now().Add(time.Duration(math.MaxInt64))
 	if got := remainingAuthCodeDuration(code); got <= 0 {
 		t.Fatalf("large duration overflowed to %v", got)
 	}
 	code.CreateTime = time.Now().Unix() - 1
 	code.ExpiresIn = 1
+	code.ExpiresAt = time.Now()
 	if got := remainingAuthCodeDuration(code); got != 0 {
 		t.Fatalf("expired TTL = %v, want 0", got)
 	}
@@ -154,6 +156,60 @@ func TestAuthorizationCodeClaimFailureDoesNotIssueToken(t *testing.T) {
 			for key := range storage.values {
 				if strings.HasPrefix(key, server.getTokenKey("")) || strings.HasPrefix(key, server.getRefreshKey("")) {
 					t.Fatal("claim failure issued a token mapping")
+				}
+			}
+		})
+	}
+}
+
+// TestAuthorizationCodeRequiresValidatedRecord rejects incomplete and replaced authorization codes. TestAuthorizationCodeRequiresValidatedRecord 拒绝缺少截止时间或已被替换的授权码。
+func TestAuthorizationCodeRequiresValidatedRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []string{"missing deadline", "removed deadline during claim", "changed user during claim"} {
+		t.Run(state, func(t *testing.T) {
+			storage := &oauth2ClaimStorage{oauth2TestStorage: newOAuth2TestStorage()}
+			server, err := NewOAuth2Server("auth:", "dt:", storage, oauth2TestCodec{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := oauth2TestClient()
+			if err := server.RegisterClient(client); err != nil {
+				t.Fatal(err)
+			}
+			code, err := server.GenerateAuthorizationCode(ctx, client.ClientID, "user", client.RedirectURIs[0], nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := server.getCodeKey(code.Code)
+			if state == "changed user during claim" {
+				code.UserID = "other"
+			} else {
+				code.ExpiresAt = time.Time{}
+			}
+			data, err := server.serializer.Encode(code)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replace := func() {
+				if err := storage.Set(ctx, key, data, time.Minute); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "missing deadline" {
+				replace()
+			} else {
+				storage.afterReadKey, storage.afterRead = key, replace
+			}
+			token, err := server.ExchangeCodeForToken(ctx, code.Code, client.ClientID, client.ClientSecret, client.RedirectURIs[0])
+			if token != nil || !errors.Is(err, derror.ErrInvalidAuthCode) {
+				t.Fatalf("exchange = %v, %v", token, err)
+			}
+			if state == "missing deadline" && !storage.Exists(ctx, key) {
+				t.Fatal("invalid record consumed before validation")
+			}
+			for k := range storage.values {
+				if strings.HasPrefix(k, server.getTokenKey("")) || strings.HasPrefix(k, server.getRefreshKey("")) {
+					t.Fatal("invalid code issued a token mapping")
 				}
 			}
 		})

@@ -27,7 +27,6 @@
 | [封禁与解封](../../../default_memory_disable_test.go) | 分别核对账号、服务和设备的作用范围及有效期。 |
 | [下线](../../../memory_retirement_acceptance_test.go) | 按下线范围核对目标凭据和其他终端的状态。 |
 | [事件](../../../event/listener_pool_test.go)与[注册表](../../../registry_lifecycle_test.go) | 检查池拒绝时的回退、排队任务的完成和替换旧实例时的关闭行为。 |
-| [离线升级](../../../migration/version_test.go) | 检查目标命名空间冲突、记录拆分和详情有效期。 |
 
 独立能力的多实例测试分别见 [Nonce](../../../nonce/memory_multi_instance_test.go)、[OAuth2](../../../oauth2/memory_multi_instance_test.go)、[Ticket](../../../ticket/memory_multi_instance_test.go) 和 [ShortKey](../../../shortkey/memory_multi_instance_test.go)。这些测试在同一进程中共享内存存储。
 
@@ -67,7 +66,7 @@ try {
 
 ```powershell
 go test -count=1 -v -run '^TestMemory' .
-go test -count=3 -shuffle=on -timeout=5m . ./internal/engine ./event ./httpauth/... ./storage/memory ./migration
+go test -count=3 -shuffle=on -timeout=5m . ./internal/engine ./event ./httpauth/... ./storage/memory
 go test -count=1 -v -run '^TestAuthRealPool' ./tests/gin_core_flow
 ```
 
@@ -79,7 +78,7 @@ go test -count=1 -v -run '^TestAuthRealPool' ./tests/gin_core_flow
 go test -race -count=1 -timeout=10m ./... ./tests/gin_core_flow/...
 ```
 
-部署前按实际终端数量、权限来源和请求比例做持续压测。记录吞吐、错误率、P95/P99 延迟、池拒绝次数和内存变化。重点检查负载回落后任务能否排空、实例能否关闭。基准场景与计时范围见[公开 API 基准](../../../tests/gin_core_flow/README_zh.md)。跨进程并发和[离线迁移](../../design/namespace-copy_zh.md)需另行验证。
+部署前按实际终端数量、权限来源和请求比例做持续压测。记录吞吐、错误率、P95/P99 延迟、池拒绝次数和内存变化。重点检查负载回落后任务能否排空、实例能否关闭。基准场景与计时范围见[公开 API 基准](../../../tests/gin_core_flow/README_zh.md)。跨进程并发需另行验证。
 
 ## Redis 验收边界
 
@@ -100,6 +99,6 @@ Go 1.27.0，Windows amd64，开发工作区。首次回归发现 HTTP 层直接�
 
 - 24 个非 SSO 模块的 `go vet` 和测试通过。包含测试的 47 个包中，1,283 个顶层测试和 4,490 个子测试通过，计数不含重复轮次。9 个真实 Redis 检查和 1 个内存可选 `UpdateStorage` 检查跳过。
 - 引擎包语句覆盖率为 95.5%。核心包额外完成三轮乱序回归，根模块在 `GOWORK=off` 下复测通过，框架导出一致性检查通过。
-- 内存基准抽测单终端、0 和 64 KiB Extra 的基础校验、活跃维护与续期。真实 Redis、竞态检测、持续负载和实际迁移尚未验收。
+- 内存基准抽测单终端、0 和 64 KiB Extra 的基础校验、活跃维护与续期。真实 Redis、竞态检测、持续负载尚未验收。
 
 历史数据见 [2026-11 性能记录](../../design/performance-acceptance_zh.md)和[引擎逐方法审查](../../design/engine-method-audit-20261129_zh.md)。复验时记录提交号、未提交改动、工具链、存储类型、跳过原因和失败种子，避免把不同版本的覆盖率合并。

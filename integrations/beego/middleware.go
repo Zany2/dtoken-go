@@ -4,6 +4,8 @@ package beego
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -237,42 +239,76 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) we
 
 // AuthMiddleware checks login status AuthMiddleware 校验登录状态
 func AuthMiddleware(ctx context.Context, opts ...AuthOption) web.FilterFunc {
+	return staticMiddleware(authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}, false, opts...)
+}
+
+// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
+func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) web.FilterFunc {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, false, opts...)
+}
+
+// PermissionPathMiddleware checks path permissions PermissionPathMiddleware 基于路径校验权限
+func PermissionPathMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) web.FilterFunc {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, true, opts...)
+}
+
+// RoleMiddleware checks roles RoleMiddleware 校验角色
+func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) web.FilterFunc {
+	return staticMiddleware(authcheck.Request{Roles: roles}, false, opts...)
+}
+
+// staticMiddleware snapshots rules at registration and isolates hook metadata. staticMiddleware 在注册时固定规则，并隔离钩子元数据。
+func staticMiddleware(rules authcheck.Request, includePath bool, opts ...AuthOption) web.FilterFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	rules.Permissions = slices.Clone(rules.Permissions)
+	rules.Roles = slices.Clone(rules.Roles)
+	rules.LogicType = options.LogicType
+	needAuth := includePath || authcheck.NeedAuth(rules)
 
 	return func(c *beegocontext.Context) {
 		if isRequestAborted(c) {
 			return
 		}
 
-		authReq := newAuthHandleRequest(options, nil, func() {
-			markAborted(c)
-		})
-		authReq.CheckLogin = true
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
+		if options.BeforeAuthHandler != nil {
+			hook := newAuthHandleRequest(options, nil, func() { markAborted(c) })
+			hook.CheckLogin = rules.CheckLogin
+			hook.Roles = slices.Clone(rules.Roles)
+			hook.Permissions = slices.Clone(rules.Permissions)
+			if includePath {
+				hook.Permissions = append(hook.Permissions, requestPath(c))
+			}
+			if runBeforeAuthHandler(requestContext(c), c, options, hook) {
+				return
+			}
+		}
+		if !needAuth {
 			return
 		}
 
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(c, options, err)
-			return
+		check := rules
+		if includePath {
+			// Beego matches the controller after BeforeRouter filters. Beego 在 BeforeRouter 过滤器执行后按当前路径匹配控制器。
+			path := requestPath(c)
+			if strings.TrimSpace(path) == "" {
+				dispatchFail(c, options, derror.ErrInvalidParam)
+				return
+			}
+			check.Permissions = append(slices.Clip(rules.Permissions), path)
 		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			CheckLogin: true,
-			LoginError: derror.ErrTokenExpired,
-		})
-		if err != nil {
-			dispatchFail(c, options, err)
-		}
+		checkRequest(c, options, options.AuthType, check)
 	}
+}
+
+// requestPath returns an empty path for incomplete requests. requestPath 在请求信息不完整时返回空路径。
+func requestPath(c *beegocontext.Context) string {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return ""
+	}
+	return c.Request.URL.Path
 }
 
 // AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
@@ -287,184 +323,41 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) web.FilterFunc {
 			return
 		}
 
-		accessReq := newRouteAccessRequest(options)
+		access := newRouteAccessRequest(options)
 		if options.RouteAccessHandler != nil {
-			options.RouteAccessHandler(requestContext(c), c, accessReq)
+			options.RouteAccessHandler(requestContext(c), c, access)
+			if isRequestAborted(c) {
+				return
+			}
 		}
-
-		if isRequestAborted(c) {
+		if access.err != nil {
+			dispatchFail(c, options, access.err)
 			return
 		}
-		if accessReq.err != nil {
-			dispatchFail(c, options, accessReq.err)
-			return
-		}
-
-		if accessReq.skipAuth {
-			return
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, accessReq.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(c, options, err)
+		if access.skipAuth {
 			return
 		}
 
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		req := authcheck.Request{
-			TokenValue:   tokenValue,
-			CheckLogin:   true,
-			CheckDisable: accessReq.CheckDisable,
-			LoginError:   derror.ErrTokenExpired,
+		check := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: derror.ErrTokenExpired}
+		if !access.skipPermission {
+			check.Permissions, check.Roles, check.LogicType = access.Permissions, access.Roles, access.LogicType
 		}
-
-		if !accessReq.skipPermission {
-			req.Permissions = append([]string{}, accessReq.Permissions...)
-			req.Roles = append([]string{}, accessReq.Roles...)
-			req.LogicType = accessReq.LogicType
-		}
-
-		_, err = authcheck.Check(requestContext(c), mgr, req)
-		if err != nil {
-			dispatchFail(c, options, err)
-		}
+		checkRequest(c, options, access.AuthType, check)
 	}
 }
 
-// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
-func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) web.FilterFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// checkRequest binds the selected manager and checks all rules together. checkRequest 绑定选定的 Manager 并合并校验全部规则。
+func checkRequest(c *beegocontext.Context, options *AuthOptions, authType string, check authcheck.Request) {
+	mgr, err := resolveRequestManager(c, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		dispatchFail(c, options, err)
+		return
 	}
 
-	return func(c *beegocontext.Context) {
-		if isRequestAborted(c) {
-			return
-		}
-
-		authReq := newAuthHandleRequest(options, nil, func() {
-			markAborted(c)
-		})
-		authReq.Permissions = append([]string{}, permissions...)
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return
-		}
-
-		if len(permissions) == 0 {
-			return
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(c, options, err)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: permissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(c, options, err)
-		}
-	}
-}
-
-// PermissionPathMiddleware checks path permissions PermissionPathMiddleware 基于路径校验权限
-func PermissionPathMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) web.FilterFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(c *beegocontext.Context) {
-		if isRequestAborted(c) {
-			return
-		}
-
-		reqPermissions := append([]string{}, permissions...)
-		reqPermissions = append(reqPermissions, c.Request.URL.Path)
-
-		authReq := newAuthHandleRequest(options, nil, func() {
-			markAborted(c)
-		})
-		authReq.Permissions = append([]string{}, reqPermissions...)
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return
-		}
-
-		if len(reqPermissions) == 0 {
-			return
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(c, options, err)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: reqPermissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(c, options, err)
-		}
-	}
-}
-
-// RoleMiddleware checks roles RoleMiddleware 校验角色
-func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) web.FilterFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(c *beegocontext.Context) {
-		if isRequestAborted(c) {
-			return
-		}
-
-		authReq := newAuthHandleRequest(options, nil, func() {
-			markAborted(c)
-		})
-		authReq.Roles = append([]string{}, roles...)
-		if runBeforeAuthHandler(requestContext(c), c, options, authReq) {
-			return
-		}
-
-		if len(roles) == 0 {
-			return
-		}
-
-		mgr, err := resolveRequestManager(c, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(c, options, err)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			Roles:      roles,
-			LogicType:  options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(c, options, err)
-		}
+	scope := getDContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	check.TokenValue = scope.GetTokenValue()
+	if _, err := authcheck.CheckAndGetLoginID(requestContext(c), mgr, check, authcheck.AccessOptions{}); err != nil {
+		dispatchFail(c, options, err)
 	}
 }
 
@@ -545,16 +438,13 @@ func GetDTokenContext(c *beegocontext.Context) (*DContext.DTokenContext, bool) {
 
 // getDContext gets or creates DToken context getDContext 获取或创建 DToken 上下文
 func getDContext(c *beegocontext.Context, mgr *manager.Manager) *DContext.DTokenContext {
-	if v := c.Input.GetData(DTokenCtxKey); v != nil {
-		if dCtx, ok := v.(*DContext.DTokenContext); ok {
-			if dCtx != nil && dCtx.GetManager() == mgr {
-				return dCtx
-			}
-		}
+	previous, ok := GetDTokenContext(c)
+	if ok && previous.GetManager() == mgr {
+		return previous
 	}
 
 	dCtx := DContext.NewContext(NewBeegoContext(c), mgr)
-	if previous, ok := GetDTokenContext(c); ok {
+	if ok {
 		dCtx.WithManagerResolver(previous.GetManagerResolver())
 	}
 	c.Input.SetData(DTokenCtxKey, dCtx)

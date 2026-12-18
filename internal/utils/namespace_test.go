@@ -4,11 +4,8 @@ import "testing"
 
 // TestStorageNamespaceBoundaries verifies component boundaries and storage-version isolation. TestStorageNamespaceBoundaries 验证组件边界及存储版本隔离。
 func TestStorageNamespaceBoundaries(t *testing.T) {
-	if got := StorageNamespace("dtoken:", "auth:"); got != "dtoken:auth:v2:" {
+	if got := StorageNamespace("dtoken:", "auth:"); got != "dtoken:auth:v1:" {
 		t.Fatalf("ordinary namespace = %q", got)
-	}
-	if got := LegacyStorageNamespace("dtoken:", "auth:"); got != "dtoken:auth:" {
-		t.Fatalf("legacy namespace = %q", got)
 	}
 	seen := make(map[string]bool)
 	for _, prefix := range []string{"app:", "app:admin:", `app\admin:`, `app\:admin:`} {

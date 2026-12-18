@@ -2,6 +2,7 @@ package echo
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -47,6 +48,10 @@ func TestEchoContextAdapterRequestAndResponse(t *testing.T) {
 	body, err = ctx.GetBody()
 	if err != nil || string(body) != "hello" {
 		t.Fatalf("GetBody(second) = %q, %v, want hello", body, err)
+	}
+	body, err = io.ReadAll(req.Body)
+	if err != nil || string(body) != "hello" {
+		t.Fatalf("downstream body = %q, %v", body, err)
 	}
 	if got := ctx.GetClientIP(); got != "203.0.113.2" {
 		t.Fatalf("GetClientIP() = %q, want forwarded client IP", got)

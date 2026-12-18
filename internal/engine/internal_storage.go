@@ -17,13 +17,7 @@ import (
 
 // getExpiration calculates token expiration duration from configuration. getExpiration 从配置中计算 Token 过期时长。
 func (m *Manager) getExpiration() time.Duration {
-	// Use configured timeout when limited 配置有限超时时使用配置值。
-	if m.config.Timeout > 0 {
-		return secondsToDuration(m.config.Timeout)
-	}
-
-	// Return no expiration 返回不过期。
-	return 0
+	return storageExpiration(m.config.Timeout)
 }
 
 // timeoutToSeconds converts duration to storage seconds timeoutToSeconds 将时长转换为存储层秒。
@@ -48,20 +42,17 @@ func (m *Manager) timeoutToSeconds(timeout time.Duration) int64 {
 	return seconds
 }
 
-// resolveTokenExpiration resolves token expiration from token info resolveTokenExpiration 根据 token info 解析实际过期时长
-func (m *Manager) resolveTokenExpiration(tokenInfo *TokenInfo) time.Duration {
-	// Prefer token-specific timeout 优先使用 Token 自身超时。
-	if tokenInfo != nil {
-		switch {
-		case tokenInfo.Timeout == config.NoLimit:
-			return 0
-		case tokenInfo.Timeout > 0:
-			return secondsToDuration(tokenInfo.Timeout)
-		}
-	}
+// validIssuedLifetime distinguishes persisted durations from the zero-valued login option. validIssuedLifetime 区分已签发有效期与登录选项中的零值。
+func validIssuedLifetime(seconds int64) bool {
+	return seconds == config.NoLimit || seconds > 0
+}
 
-	// Fallback to global expiration 回退到全局过期时间。
-	return m.getExpiration()
+// storageExpiration converts validated seconds to a storage TTL, where zero means unlimited. storageExpiration 将已校验的秒数转为存储 TTL，零表示永久有效。
+func storageExpiration(seconds int64) time.Duration {
+	if seconds == config.NoLimit {
+		return 0
+	}
+	return secondsToDuration(seconds)
 }
 
 // secondsToDuration saturates positive seconds instead of overflowing into an unlimited duration. secondsToDuration 对超出上界的正秒数取最大时长，避免溢出为无限有效期。

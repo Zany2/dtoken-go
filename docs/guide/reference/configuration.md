@@ -103,21 +103,19 @@ KeyPrefix = "dtoken:"
 Storage keys usually follow this structure:
 
 ```text
-{encoded KeyPrefix}{encoded AuthType}v2:{business-prefix}{business-value}
+{encoded KeyPrefix}{encoded AuthType}v1:{business-prefix}{business-value}
 ```
 
 For example:
 
 ```text
-dtoken:admin:v2:token:xxx
-dtoken:admin:v2:session:10001
+dtoken:admin:v1:token:xxx
+dtoken:admin:v1:session:10001
 ```
 
-Each namespace component is encoded independently: remove one trailing separator, escape internal `\` as `\\` and `:` as `\:`, then append `:`. For example, `AuthType = "admin:token:"` becomes the storage component `admin\:token:`, distinct from Token keys under `admin:`. A fixed `v2:` segment is then appended. Manager, Nonce, OAuth2, Ticket, and ShortKey share this rule. Applications must not add the version to KeyPrefix or AuthType; components handle namespace encoding internally.
+Each namespace component is encoded independently: remove one trailing separator, escape internal `\` as `\\` and `:` as `\:`, then append `:`. For example, `AuthType = "admin:token:"` becomes the storage component `admin\:token:`, distinct from Token keys under `admin:`. A fixed `v1:` segment is then appended. Manager, Nonce, OAuth2, Ticket, and ShortKey share this rule. Applications must not add the version to KeyPrefix or AuthType; components handle namespace encoding internally.
 
-Every unversioned deployment requires explicit migration, even with ordinary AuthType and KeyPrefix names. Stop old writers, then use [PrepareAuthUpgrade](../../design/namespace-copy.md) to convert records while preserving remaining TTLs; source and target may retain the same KeyPrefix. Historical keys that did not use the current component-boundary encoding require ownership verification and preparation first. The new runtime does not fall back to unversioned storage. Include sessions, disable markers, and refresh credentials alongside tokens; requiring fresh login does not remove the need to preserve restrictions.
-
-Disable records store internal `loginId` and `kind` fields (`account`, `service`, or `device`), without changing public return types. Account disable keys also escape the account ID. Runtime checks use only canonical keys and require both fields. Missing loginId or kind returns ErrInvalidParam from error-returning APIs; legacy records must be converted offline even when their key suffix is unchanged. Backslash-containing ownerless records cannot distinguish raw and escaped account IDs reliably. Verify ownership against trusted data before migration; never infer it solely from an ambiguous key. Boolean queries retain their existing `false`-on-error convention; use the corresponding `Check` or `Get` method when errors must be handled.
+The runtime reads only the `v1:` namespace. Restriction records require `loginId` and `kind` (`account`, `service`, or `device`). If either field is missing, error-returning APIs report `ErrInvalidParam`. Boolean queries return `false` on error. Use `Check` or `Get` to distinguish errors.
 
 `AuthType` and `KeyPrefix` are trimmed and receive a trailing `:` if missing. Each normalized value must contain at least one character other than `:` and no whitespace. `TokenName` is not trimmed and must be nonempty and free of whitespace. Each field is limited to `64` Unicode code points, including the trailing `:` for namespace fields.
 

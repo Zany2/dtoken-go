@@ -51,15 +51,18 @@ func metaReached(ctx context.Context, value string) (*metaResponse, error) {
 }
 
 func (*metaController) Public(ctx context.Context, _ *metaPublicReq) (*metaResponse, error) {
+	if _, err := GetCurrentLoginIDByCtx(ctx); err == nil {
+		return metaReached(ctx, "unexpected identity")
+	}
 	return metaReached(ctx, "public")
 }
 
 func (*metaController) Me(ctx context.Context, _ *metaLoginReq) (*metaResponse, error) {
-	id, err := GetLoginIDByCtx(ctx)
+	id, name, err := GetCurrentIdentityByCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return metaReached(ctx, id)
+	return metaReached(ctx, name+id)
 }
 
 func (*metaController) Export(ctx context.Context, _ *metaExportReq) (*metaResponse, error) {
@@ -79,10 +82,17 @@ func (*metaController) Comments(ctx context.Context, _ *metaServiceLevelReq) (*m
 }
 
 func (*metaController) Admin(ctx context.Context, _ *metaAdminReq) (*metaResponse, error) {
-	return metaReached(ctx, "admin")
+	id, err := GetCurrentLoginIDByCtx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return metaReached(ctx, id)
 }
 
 func (*metaController) Scope(ctx context.Context, _ *metaScopeReq) (*metaResponse, error) {
+	if _, err := GetCurrentAuthTypeByCtx(ctx); err == nil {
+		return metaReached(ctx, "unexpected identity")
+	}
 	mgr, err := GetManagerByCtx(ctx)
 	if err != nil {
 		return nil, err
@@ -158,8 +168,10 @@ func TestMetaAccessMiddleware(t *testing.T) {
 		}
 	}
 	check("/api/public", "", 200, "public")
+	check("/api/public", editor, 200, "public")
 	check("/api/me", "", 401, "")
-	check("/api/me", editor, 200, "editor")
+	check("/api/me", editor, 200, "auth:editor")
+	check("/api/me", reader, 200, "auth:reader")
 	check("/api/export", "", 401, "")
 	check("/api/export", editor, 403, "")
 	if err := user.AddPermissions(ctx, "editor", []string{"export"}); err != nil {
@@ -195,15 +207,16 @@ func TestMetaAccessMiddleware(t *testing.T) {
 	check("/api/restricted", editor, 403, "")
 	check("/api/comment", editor, 200, "comment")
 	check("/api/comments", editor, 403, "")
-	check("/api/me", editor, 200, "editor")
+	check("/api/me", editor, 200, "auth:editor")
 	check("/api/scope", "", 200, "admin:")
+	check("/api/scope", operator, 200, "admin:")
 	check("/api/admin", editor, 401, "")
-	check("/api/admin", operator, 200, "admin")
+	check("/api/admin", operator, 200, "operator")
 	check("/fixed/admin", operator, 404, "")
 	check("/fixed-mismatch/me", editor, 404, "")
 	check("/resolver-mismatch/me", operator, 404, "")
-	check("/resolver-mismatch/admin", operator, 200, "admin")
-	check("/named/me", operator, 200, "operator")
+	check("/resolver-mismatch/admin", operator, 200, "operator")
+	check("/named/me", operator, 200, "admin:operator")
 	check("/named/me", editor, 401, "")
 	check("/named/public", "", 200, "public")
 	check("/api/invalid", editor, 400, "")

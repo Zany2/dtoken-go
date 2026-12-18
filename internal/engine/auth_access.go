@@ -14,6 +14,29 @@ type (
 	AccessProviderFunc = contract.AccessProviderFunc
 )
 
+// GetRolesAndPermissions resolves account grants with at most one fallback Session read. GetRolesAndPermissions 按账号查询角色和权限，回退到 Session 时最多读取一次。
+func (m *Manager) GetRolesAndPermissions(ctx context.Context, loginID string) (roles, permissions []string, err error) {
+	if m.IsClosed() {
+		return nil, nil, derror.ErrManagerNotFound
+	}
+	if loginID == "" {
+		return nil, nil, derror.ErrIDIsEmpty
+	}
+
+	// Share the fallback only within this call so later requests see updated grants. 仅在本次调用中复用回退数据，后续请求仍能看到授权变更。
+	subject := AccessSubject{AuthType: m.config.AuthType, LoginID: loginID}
+	var sess *Session
+	roles, err = m.loadRoles(ctx, &sess, subject)
+	if err != nil {
+		return nil, nil, err
+	}
+	permissions, err = m.loadPermissions(ctx, &sess, subject)
+	if err != nil {
+		return nil, nil, err
+	}
+	return roles, permissions, nil
+}
+
 // loadPermissionsByLoginID loads login ID permissions and prefers provider data. loadPermissionsByLoginID 按登录 ID 加载权限并优先使用提供器数据。
 func (m *Manager) loadPermissionsByLoginID(ctx context.Context, loginID string) ([]string, error) {
 	return m.loadPermissions(ctx, nil, AccessSubject{AuthType: m.config.AuthType, LoginID: loginID})

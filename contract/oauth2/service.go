@@ -40,7 +40,7 @@ type AuthorizationCode struct {
 	CreateTime int64
 	// Expiration time in seconds 过期时间（秒）
 	ExpiresIn int64
-	// Precise deadline; zero preserves legacy timestamp validation. 精确截止时间，零值兼容旧时间戳校验。
+	// ExpiresAt stores the required precise deadline. ExpiresAt 存储必需的精确截止时间。
 	ExpiresAt time.Time
 	// Whether used 是否已使用
 	Used bool

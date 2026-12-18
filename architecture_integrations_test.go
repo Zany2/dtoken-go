@@ -26,6 +26,7 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 	}
 
 	frameworks := []string{"gin", "beego", "chi", "echo", "fiber", "gf", "hertz", "kratos"}
+	gfIdentity := map[string]bool{"GetCurrentIdentity": true, "GetCurrentLoginID": true, "GetCurrentAuthType": true}
 	coverage := make(map[string]map[string]bool)
 	operations := make(map[string]bool)
 	for _, framework := range frameworks {
@@ -55,6 +56,10 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 					continue
 				}
 				methods[operation] = true
+				// Only GoFrame publishes a verified middleware identity in its native request context. 仅 GoFrame 在原生请求上下文中提供中间件已验证的身份。
+				if framework == "gf" && gfIdentity[operation] {
+					continue
+				}
 				operations[operation] = true
 			}
 		}
@@ -62,6 +67,12 @@ func TestFrameworkRequestAPICoverage(t *testing.T) {
 			t.Fatalf("%s has no request operations", framework)
 		}
 		coverage[framework] = methods
+	}
+
+	for operation := range gfIdentity {
+		if !coverage["gf"][operation] {
+			t.Errorf("gf missing verified request identity operation %s", operation)
+		}
 	}
 
 	// Compare the union so an operation added outside Gin also requires corresponding framework entries. 比较操作并集，确保新增于 Gin 之外的操作也有其他框架对应入口。
