@@ -11,6 +11,29 @@ import (
 	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
+// TestCheckServiceRecordError preserves service decoding failures after successful login. TestCheckServiceRecordError 验证登录通过后保留服务封禁记录解码错误。
+func TestCheckServiceRecordError(t *testing.T) {
+	ctx := context.Background()
+	mgr := newAuthcheckTestManager(t)
+	token, err := mgr.Login(ctx, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := mgr.GetConfig()
+	key := utils.StorageNamespace(cfg.KeyPrefix, cfg.AuthType) + manager.DisableServiceKeyPrefix + "user:comment"
+	if err := mgr.GetStorage().Set(ctx, key, []byte("{broken"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	req := Request{TokenValue: token, CheckLogin: true, LoginError: derror.ErrTokenExpired}
+	if _, err := CheckWithOptions(ctx, mgr, req, AccessOptions{Service: "comment"}); !errors.Is(err, derror.ErrSerializeFailed) {
+		t.Fatalf("service record error = %v, want ErrSerializeFailed", err)
+	}
+	if _, err := Check(ctx, mgr, req); err != nil {
+		t.Fatalf("unrelated route: %v", err)
+	}
+}
+
 // TestCheckRestrictionsRequireExplicitDeclaration covers device, account and index-free credential checks. TestCheckRestrictionsRequireExplicitDeclaration 覆盖设备、账号及脱离索引的凭据检查。
 func TestCheckRestrictionsRequireExplicitDeclaration(t *testing.T) {
 	ctx := context.Background()

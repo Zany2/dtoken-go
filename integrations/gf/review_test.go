@@ -53,6 +53,15 @@ var gfReviewChecks = []struct {
 // newGFReviewServer initializes GoFrame routing and sessions on an ephemeral loopback port. newGFReviewServer 通过本机临时端口初始化 GoFrame 路由和会话。
 func newGFReviewServer(t *testing.T, handler ghttp.HandlerFunc, middleware ...ghttp.HandlerFunc) *ghttp.Server {
 	t.Helper()
+	return newGFRouteServer(t, func(s *ghttp.Server) {
+		s.BindMiddlewareDefault(middleware...)
+		s.BindHandler("/", handler)
+	})
+}
+
+// newGFRouteServer binds test routes before GoFrame initializes the server. newGFRouteServer 在 GoFrame 初始化服务前注册测试路由。
+func newGFRouteServer(t *testing.T, bind func(*ghttp.Server)) *ghttp.Server {
+	t.Helper()
 	s := ghttp.GetServer(guid.S())
 	s.SetAddr("127.0.0.1:0")
 	s.SetDumpRouterMap(false)
@@ -60,8 +69,7 @@ func newGFReviewServer(t *testing.T, handler ghttp.HandlerFunc, middleware ...gh
 	s.SetAccessLogEnabled(false)
 	s.SetErrorLogEnabled(false)
 	s.SetSessionStorage(gsession.NewStorageMemory())
-	s.BindMiddlewareDefault(middleware...)
-	s.BindHandler("/", handler)
+	bind(s)
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}

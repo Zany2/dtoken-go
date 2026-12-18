@@ -37,14 +37,18 @@ func TestCheckReusesValidatedIdentity(t *testing.T) {
 	storage.sessionKey = namespace + manager.SessionKeyPrefix + "user"
 	storage.detailPrefix = namespace + "token-detail:"
 
-	for mask := 0; mask < 16; mask++ {
-		t.Run(fmt.Sprintf("checks_%04b", mask), func(t *testing.T) {
+	for mask := 0; mask < 32; mask++ {
+		t.Run(fmt.Sprintf("checks_%05b", mask), func(t *testing.T) {
 			req := Request{TokenValue: token, CheckLogin: mask&1 != 0, CheckDisable: mask&2 != 0}
 			if mask&4 != 0 {
 				req.Permissions = []string{"read"}
 			}
 			if mask&8 != 0 {
 				req.Roles = []string{"reader"}
+			}
+			var opts AccessOptions
+			if mask&16 != 0 {
+				opts.Service = "comment"
 			}
 			var wantTokens, wantSessions int64
 			if mask != 0 {
@@ -54,14 +58,20 @@ func TestCheckReusesValidatedIdentity(t *testing.T) {
 				wantSessions = 1
 			}
 			wantID := ""
-			if req.CheckDisable || (req.CheckLogin && wantSessions == 1) {
+			if opts.Service != "" || req.CheckDisable || (req.CheckLogin && wantSessions == 1) {
 				wantID = "user"
 			}
 			storage.tokenReads.Store(0)
 			storage.sessionReads.Store(0)
 			storage.otherReads.Store(0)
 			storage.detailReads.Store(0)
-			result, err := Check(ctx, mgr, req)
+			var result *Result
+			var err error
+			if opts.Service == "" {
+				result, err = Check(ctx, mgr, req)
+			} else {
+				result, err = CheckWithOptions(ctx, mgr, req, opts)
+			}
 			if err != nil || result == nil || result.LoginID != wantID {
 				t.Fatalf("Check() = %v, %v, want login ID %q", result, err, wantID)
 			}
@@ -78,8 +88,16 @@ func TestCheckReusesValidatedIdentity(t *testing.T) {
 			if got := storage.detailReads.Load(); got != wantDetails {
 				t.Fatalf("detail reads = %d, want %d", got, wantDetails)
 			}
-			if got := storage.otherReads.Load(); (got > 0) != req.CheckDisable {
-				t.Fatalf("restriction reads = %d, CheckDisable = %v", got, req.CheckDisable)
+			var wantRestrictions int64
+			if req.CheckDisable {
+				// This token carries both device type and ID in addition to the account. 此 Token 除账号外还包含设备类型和设备 ID。
+				wantRestrictions = 3
+			}
+			if opts.Service != "" {
+				wantRestrictions++
+			}
+			if got := storage.otherReads.Load(); got != wantRestrictions {
+				t.Fatalf("restriction reads = %d, want %d", got, wantRestrictions)
 			}
 		})
 	}

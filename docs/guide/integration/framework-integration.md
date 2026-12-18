@@ -56,6 +56,8 @@ The following examples bind an Auth instance explicitly. Full runnable examples 
 
 ### GoFrame
 
+For `group.Bind(user.NewV1())`, see [GoFrame V2 controller authorization](goframe.md). The following example uses explicit middleware for plain handlers.
+
 ```go
 ctx := context.Background()
 authInstance, err := gfdt.NewBuilder().IsPrintBanner(false).Build()
