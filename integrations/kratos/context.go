@@ -2,11 +2,9 @@
 package kratos
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -14,6 +12,7 @@ import (
 
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
+	"github.com/Zany2/dtoken-go/internal/utils"
 	"github.com/go-kratos/kratos/v2/transport"
 	khttp "github.com/go-kratos/kratos/v2/transport/http"
 	"google.golang.org/grpc/credentials"
@@ -23,6 +22,7 @@ import (
 // KratosContext adapts request context KratosContext 适配 Kratos 请求上下文
 type KratosContext struct {
 	ctx     context.Context
+	shared  *KratosContext // Derived transports share the original request's values and abort state. 派生传输共享原请求的值及中止状态。
 	values  map[string]any
 	mu      sync.RWMutex
 	aborted bool
@@ -42,8 +42,17 @@ func NewKratosContext(ctx context.Context) adapter.RequestContext {
 	return &KratosContext{ctx: ctx}
 }
 
+// requestState keeps the lock and mutable data on one adapter across transport changes. requestState 在传输切换时将锁与可变数据保留在同一个适配器上。
+func (k *KratosContext) requestState() *KratosContext {
+	if k.shared != nil {
+		return k.shared
+	}
+	return k
+}
+
 // Get implements adapter.RequestContext Get 实现 adapter.RequestContext 接口
 func (k *KratosContext) Get(key string) (any, bool) {
+	k = k.requestState()
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 
@@ -66,8 +75,9 @@ func (k *KratosContext) GetHeaders() map[string][]string {
 	}
 
 	if tr, ok := transport.FromServerContext(k.ctx); ok {
-		for _, key := range tr.RequestHeader().Keys() {
-			headers[key] = append([]string(nil), tr.RequestHeader().Values(key)...)
+		header := tr.RequestHeader()
+		for _, key := range header.Keys() {
+			headers[key] = append([]string(nil), header.Values(key)...)
 		}
 	}
 
@@ -95,13 +105,11 @@ func (k *KratosContext) GetQuery(key string) string {
 
 // GetQueryAll implements adapter.RequestContext GetQueryAll 实现 adapter.RequestContext 接口
 func (k *KratosContext) GetQueryAll() map[string][]string {
-	query := make(map[string][]string)
 	if request := k.GetRawRequest(); request != nil && request.URL != nil {
-		for key, values := range request.URL.Query() {
-			query[key] = append([]string(nil), values...)
-		}
+		// URL.Query already returns a fresh map. URL.Query 已返回独立的参数映射。
+		return request.URL.Query()
 	}
-	return query
+	return make(map[string][]string)
 }
 
 // GetPostForm implements adapter.RequestContext GetPostForm 实现 adapter.RequestContext 接口
@@ -132,19 +140,10 @@ func (k *KratosContext) GetCookie(key string) string {
 // GetBody implements adapter.RequestContext GetBody 实现 adapter.RequestContext 接口
 func (k *KratosContext) GetBody() ([]byte, error) {
 	request := k.GetRawRequest()
-	if request == nil || request.Body == nil {
+	if request == nil {
 		return nil, nil
 	}
-
-	// Reset request body after reading 重置请求体避免后续读取失败
-	body, err := io.ReadAll(request.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	_ = request.Body.Close()
-	request.Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	return utils.ReadAndRestoreBody(&request.Body)
 }
 
 // GetClientIP implements adapter.RequestContext GetClientIP 实现 adapter.RequestContext 接口
@@ -176,14 +175,19 @@ func (k *KratosContext) GetMethod() string {
 
 // GetPath implements adapter.RequestContext GetPath 实现 adapter.RequestContext 接口
 func (k *KratosContext) GetPath() string {
-	if request := k.GetRawRequest(); request != nil && request.URL != nil {
-		return request.URL.Path
+	tr, ok := transport.FromServerContext(k.ctx)
+	if !ok {
+		return ""
 	}
-
-	if tr, ok := transport.FromServerContext(k.ctx); ok {
-		return tr.Operation()
+	if tr.Kind() == transport.KindHTTP {
+		if httpTr, ok := tr.(khttp.Transporter); ok {
+			if request := httpTr.Request(); request != nil && request.URL != nil {
+				return request.URL.Path
+			}
+		}
+		return ""
 	}
-	return ""
+	return tr.Operation()
 }
 
 // GetURL implements adapter.RequestContext GetURL 实现 adapter.RequestContext 接口
@@ -287,6 +291,7 @@ func (k *KratosContext) SetCookieWithOptions(options *adapter.CookieOptions) {
 
 // Set implements adapter.RequestContext Set 实现 adapter.RequestContext 接口
 func (k *KratosContext) Set(key string, value any) {
+	k = k.requestState()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
@@ -322,6 +327,7 @@ func (k *KratosContext) GetRequired(key string) (any, error) {
 
 // Abort implements adapter.RequestContext Abort 实现 adapter.RequestContext 接口
 func (k *KratosContext) Abort() {
+	k = k.requestState()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.aborted = true
@@ -329,6 +335,7 @@ func (k *KratosContext) Abort() {
 
 // IsAborted implements adapter.RequestContext IsAborted 实现 adapter.RequestContext 接口
 func (k *KratosContext) IsAborted() bool {
+	k = k.requestState()
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	return k.aborted

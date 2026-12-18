@@ -117,7 +117,7 @@ loginID, err := dt.GetLoginID(ctx, token)
 
 ### Get Token Info
 
-`GetTokenInfo` reads stored metadata; success does not prove the token is logged in. It does not check account/device bans, inactivity timeout, or session validity. Use `IsLogin` or `CheckLogin` for ordinary login validation. These methods and identity queries such as `GetLoginID` validate credentials and enabled inactivity timeout without reading Session or restriction records on the normal path. Access credentials use fixed-field parsing only; legacy Token payloads must be converted offline and are rejected at runtime without Codec decoding. Storage TTL determines absolute expiry, and background maintenance checks renewal eligibility.
+`GetTokenInfo` reads stored metadata; success does not prove the token is logged in. It does not check account/device bans, inactivity timeout, or session validity. Use `IsLogin` or `CheckLogin` for ordinary login validation. These methods and identity queries such as `GetLoginID` validate credentials and enabled inactivity timeout without reading Session or restriction records on the normal path. Access credentials use fixed-field parsing only; the runtime rejects unknown formats without Codec decoding. Storage TTL determines absolute expiry, and background maintenance checks renewal eligibility.
 
 Operations requiring Session content and `IntrospectToken` still validate the account Session. Introspection checks the token TTL before loading `Extra`. Permission and role queries by account or token prefer AccessProvider and load the Session only when the provider is absent or returns nil. Deleting or corrupting a Session alone does not revoke a token for ordinary login checks. Use logout or kickout APIs to revoke credentials.
 
@@ -146,7 +146,7 @@ Current `TokenInfo` includes:
 - `Device`
 - `DeviceID`
 - `CreateTime`
-- `Timeout` (seconds)
+- `Timeout` (positive seconds or `-1` for unlimited lifetime). The engine resolves a zero login option at issuance and rejects a stored `0` when reading token details.
 - `ActiveTimeout` (seconds; `0` means inherit the manager setting)
 - `Extra`
 
@@ -439,7 +439,7 @@ Validation reads primary identity/state, then uses Manager `ActiveTimeout > 0 ||
 
 Login creates the policy record and refresh rotation preserves its override. Manual and automatic renewal maintain its TTL. Disabled inactivity policies need no continuous timestamp refresh, but their records must not expire before the primary credential. Disabling `AutoRenew` does not disable activity refresh for accepted requests; pool rejection still falls back inline for activity.
 
-Instances sharing a namespace must use consistent activity configuration. Do not silently toggle dynamic policy for existing tokens: this changes override interpretation. Refresh credentials with overrides are rejected before consumption if dynamic policy is disabled. Stop writers and migrate old formats into an empty namespace, or require users to log in again.
+Instances sharing a namespace must use consistent activity configuration. Do not silently toggle dynamic policy for existing tokens: this changes override interpretation. Refresh credentials with overrides are rejected before consumption if dynamic policy is disabled.
 
 ## Complete Configuration Example
 

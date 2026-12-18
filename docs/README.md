@@ -53,7 +53,6 @@ Documentation conventions: `dt` or `dtoken` names the root package, `auth` is a 
 
 ### Design Documentation
 
-- [Offline data migration](design/namespace-copy.md) - Namespace copies, credential upgrades and cutover checks
 - [Architecture Design](design/architecture.md) - Responsibilities, dependencies, and assembly paths
 - [Source Layout](design/source-layout.md) - Directory responsibilities, engine file index, and code placement
 - [Modular Design](design/modular.md) - Package dependencies, Go module boundaries, and structural checks

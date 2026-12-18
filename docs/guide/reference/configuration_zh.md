@@ -103,21 +103,19 @@ KeyPrefix = "dtoken:"
 存储 key 通常会组合为：
 
 ```text
-{编码后的 KeyPrefix}{编码后的 AuthType}v2:{业务前缀}{业务值}
+{编码后的 KeyPrefix}{编码后的 AuthType}v1:{业务前缀}{业务值}
 ```
 
 例如：
 
 ```text
-dtoken:admin:v2:token:xxx
-dtoken:admin:v2:session:10001
+dtoken:admin:v1:token:xxx
+dtoken:admin:v1:session:10001
 ```
 
-两个命名空间分别编码：移除一个末尾分隔符，将内部 `\` 转为 `\\`、内部 `:` 转为 `\:`，再补上末尾 `:`。例如 `AuthType = "admin:token:"` 的存储片段为 `admin\:token:`，不会与 `admin:` 下的 Token 键混淆。随后统一追加固定 `v2:` 段；Manager、Nonce、OAuth2、Ticket、ShortKey 共用此规则。应用不需要把版本段写入 KeyPrefix 或 AuthType，命名空间编码由组件内部统一处理。
+两个命名空间分别编码：移除一个末尾分隔符，将内部 `\` 转为 `\\`、内部 `:` 转为 `\:`，再补上末尾 `:`。例如 `AuthType = "admin:token:"` 的存储片段为 `admin\:token:`，不会与 `admin:` 下的 Token 键混淆。随后统一追加固定 `v1:` 段；Manager、Nonce、OAuth2、Ticket、ShortKey 共用此规则。应用不需要把版本段写入 KeyPrefix 或 AuthType，命名空间编码由组件内部统一处理。
 
-所有无版本空间均需显式迁移，即使 AuthType 和 KeyPrefix 没有特殊字符。先停止旧版本写入，再使用 [PrepareAuthUpgrade](../../design/namespace-copy_zh.md) 转换数据并保留剩余 TTL；源与目标可使用相同 KeyPrefix。原先未按当前组件边界编码的历史键仍需先核对和整理归属。新运行时不回退读取旧空间；不要只迁移 Token 而遗漏 Session、封禁及刷新凭证，重新建立登录态也仍须保留原封禁策略。
-
-封禁记录包含内部 `loginId`、`kind`（`account`、`service`、`device`）字段，公开返回结构不变。账号封禁的 `loginID` 同样转义。运行时只访问规范键，并要求这两个字段齐全。缺少 loginId 或 kind 时，返回错误的接口报告 ErrInvalidParam；即使键后缀未变，旧记录也须离线转换。含反斜杠且缺少归属的旧标记无法可靠区分原始和转义账号，须依据可信资料补齐归属后迁移；不能仅凭旧键猜测账号。布尔查询仍沿用出错返回 `false` 的约定，需要错误信息时使用对应的 `Check` 或 `Get` 方法。
+框架只读取 `v1:` 命名空间。封禁记录必须包含 `loginId`、`kind`（`account`、`service` 或 `device`）。缺少任一字段时，提供错误返回值的接口报告 `ErrInvalidParam`。布尔查询遇到错误返回 `false`，需要区分错误时使用对应的 `Check` 或 `Get` 方法。
 
 `AuthType` 和 `KeyPrefix` 会先去除首尾空白，缺少末尾 `:` 时自动补齐。规范化后必须含有非 `:` 字符，不能包含空白。`TokenName` 不会自动去除空白，必须非空且不含空白。三者各自最多 `64` 个 Unicode 码点，命名空间末尾的 `:` 也计入长度。
 

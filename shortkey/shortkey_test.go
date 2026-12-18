@@ -157,11 +157,15 @@ func TestManagerBoundaries(t *testing.T) {
 		AuthType:   mgr.authType,
 		CreateTime: time.Now().Add(-2 * time.Second).Unix(),
 		UpdateTime: time.Now().Add(-2 * time.Second).Unix(),
-		ExpiresIn:  1,
-		Status:     StatusConfirmed,
+		ExpiresIn:  1, ExpiresAt: time.Now().Add(-time.Second),
+		Status: StatusConfirmed,
 	}
-	if err = mgr.save(ctx, expired, time.Minute); err != nil {
-		t.Fatalf("save(expired) error = %v", err)
+	data, err := mgr.serializer.Encode(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mgr.storage.Set(ctx, mgr.getKey(expired.Key), data, time.Minute); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = mgr.Validate(ctx, expired.Key); !errors.Is(err, ErrShortKeyExpired) {
 		t.Fatalf("Validate(expired) error = %v, want ErrShortKeyExpired", err)
@@ -190,8 +194,8 @@ func TestManagerRejectsMismatchedStoredIdentity(t *testing.T) {
 				AuthType:   tt.authType,
 				CreateTime: time.Now().Unix(),
 				UpdateTime: time.Now().Unix(),
-				ExpiresIn:  60,
-				Status:     StatusConfirmed,
+				ExpiresIn:  60, ExpiresAt: time.Now().Add(time.Minute),
+				Status: StatusConfirmed,
 			}
 			encoded, err := mgr.serializer.Encode(stored)
 			if err != nil {
@@ -301,14 +305,11 @@ func TestShortKeyExpirationBoundaryAndDurationRounding(t *testing.T) {
 		Key:        "expired-boundary",
 		AuthType:   mgr.authType,
 		CreateTime: time.Now().Unix() - 1,
-		ExpiresIn:  1,
-		Status:     StatusConfirmed,
+		ExpiresIn:  1, ExpiresAt: time.Now(),
+		Status: StatusConfirmed,
 	}
-	if err := mgr.save(context.Background(), expired, time.Minute); err != nil {
-		t.Fatalf("save(expired boundary) error = %v", err)
-	}
-	if _, err := mgr.Validate(context.Background(), expired.Key); !errors.Is(err, ErrShortKeyExpired) {
-		t.Fatalf("Validate(expired boundary) error = %v, want ErrShortKeyExpired", err)
+	if err := mgr.save(context.Background(), expired, time.Minute); !errors.Is(err, ErrShortKeyExpired) {
+		t.Fatalf("save(expired boundary) = %v", err)
 	}
 
 	beforeCreate := time.Now()

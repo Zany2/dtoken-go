@@ -137,7 +137,6 @@ func TestManagerTemporaryDeviceDisablePreservesToken(t *testing.T) {
 
 // TestManagerCompositeDisableKeysAreInjective verifies separators in key components cannot collide. TestManagerCompositeDisableKeysAreInjective 验证复合键组件中的分隔符不会造成碰撞。
 func TestManagerCompositeDisableKeysAreInjective(t *testing.T) {
-	ctx := context.Background()
 	mgr := newTestManager(t, nil)
 	keys := []string{
 		mgr.getDisableServiceKey("user:one", "billing"),
@@ -160,38 +159,18 @@ func TestManagerCompositeDisableKeysAreInjective(t *testing.T) {
 	if got := mgr.getDisableServiceKey("plain-user", "billing"); got != mgr.storageNamespace()+DisableServiceKeyPrefix+"plain-user:billing" {
 		t.Fatalf("ordinary composite key = %q, want stable unescaped form", got)
 	}
-	legacyInfo := ServiceDisableInfo{Service: "billing", Level: 1}
-	if err := mgr.saveToStorage(ctx, mgr.getLegacyDisableServiceKey("legacy:user", "billing"), legacyInfo, time.Minute); err != nil {
-		t.Fatalf("save legacy service key error = %v", err)
-	}
-	upgradeTestDisableMarker(t, mgr, mgr.getLegacyDisableServiceKey("legacy:user", "billing"))
-	if info, err := mgr.GetDisableServiceInfo(ctx, "legacy:user", "billing"); err != nil || info.Level != 1 {
-		t.Fatalf("GetDisableServiceInfo(legacy key) = %+v, %v, want legacy record", info, err)
-	}
-	if err := mgr.UntieService(ctx, "legacy:user", "billing"); err != nil {
-		t.Fatalf("UntieService(legacy key) error = %v", err)
-	}
-	if mgr.storage.Exists(ctx, mgr.getLegacyDisableServiceKey("legacy:user", "billing")) {
-		t.Fatal("legacy service key still exists after untie")
-	}
 }
 
-// TestManagerLegacyCompositeDisableKeyCollisionsAreIsolated verifies migration separates colliding legacy keys before runtime access. TestManagerLegacyCompositeDisableKeyCollisionsAreIsolated 验证迁移在运行时访问前分离存在碰撞的旧复合键。
-func TestManagerLegacyCompositeDisableKeyCollisionsAreIsolated(t *testing.T) {
+// TestManagerCompositeDisableKeyIsolation checks that delimiters cannot change restriction ownership. TestManagerCompositeDisableKeyIsolation 验证分隔符不影响封禁归属。
+func TestManagerCompositeDisableKeyIsolation(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("service", func(t *testing.T) {
 		mgr := newTestManager(t, nil)
-		ownerKey := mgr.getLegacyDisableServiceKey("user", "one:billing")
-		requestKey := mgr.getLegacyDisableServiceKey("user:one", "billing")
-		if ownerKey != requestKey {
-			t.Fatalf("legacy collision setup keys differ: %q != %q", ownerKey, requestKey)
+		ownerKey := mgr.getDisableServiceKey("user", "one:billing")
+		if err := mgr.DisableServiceLevel(ctx, "user", "one:billing", 2, time.Minute); err != nil {
+			t.Fatal(err)
 		}
-		if err := mgr.saveToStorage(ctx, ownerKey, ServiceDisableInfo{Service: "one:billing", Level: 2}, time.Minute); err != nil {
-			t.Fatalf("save legacy service marker error = %v", err)
-		}
-		upgradeTestDisableMarker(t, mgr, ownerKey)
-		ownerKey = mgr.getDisableServiceKey("user", "one:billing")
 
 		if mgr.IsDisableService(ctx, "user:one", "billing") {
 			t.Fatal("IsDisableService(colliding identity) = true, want false")
@@ -218,16 +197,10 @@ func TestManagerLegacyCompositeDisableKeyCollisionsAreIsolated(t *testing.T) {
 
 	t.Run("device type", func(t *testing.T) {
 		mgr := newTestManager(t, nil)
-		ownerKey := mgr.getLegacyDisableDeviceKey("user", "one:web")
-		requestKey := mgr.getLegacyDisableDeviceKey("user:one", "web")
-		if ownerKey != requestKey {
-			t.Fatalf("legacy collision setup keys differ: %q != %q", ownerKey, requestKey)
+		ownerKey := mgr.getDisableDeviceKey("user", "one:web")
+		if err := mgr.DisableDevice(ctx, "user", "one:web", time.Minute); err != nil {
+			t.Fatal(err)
 		}
-		if err := mgr.saveToStorage(ctx, ownerKey, DeviceDisableInfo{Device: "one:web"}, time.Minute); err != nil {
-			t.Fatalf("save legacy device marker error = %v", err)
-		}
-		upgradeTestDisableMarker(t, mgr, ownerKey)
-		ownerKey = mgr.getDisableDeviceKey("user", "one:web")
 
 		if mgr.IsDisableDevice(ctx, "user:one", "web") {
 			t.Fatal("IsDisableDevice(colliding identity) = true, want false")
@@ -254,16 +227,10 @@ func TestManagerLegacyCompositeDisableKeyCollisionsAreIsolated(t *testing.T) {
 
 	t.Run("concrete device", func(t *testing.T) {
 		mgr := newTestManager(t, nil)
-		ownerKey := mgr.getLegacyDisableDeviceAndDeviceIDKey("user", "web", "phone:one")
-		requestKey := mgr.getLegacyDisableDeviceAndDeviceIDKey("user", "web:phone", "one")
-		if ownerKey != requestKey {
-			t.Fatalf("legacy collision setup keys differ: %q != %q", ownerKey, requestKey)
+		ownerKey := mgr.getDisableDeviceAndDeviceIDKey("user", "web", "phone:one")
+		if err := mgr.DisableDeviceAndDeviceID(ctx, "user", "web", "phone:one", time.Minute); err != nil {
+			t.Fatal(err)
 		}
-		if err := mgr.saveToStorage(ctx, ownerKey, DeviceDisableInfo{Device: "web", DeviceID: "phone:one"}, time.Minute); err != nil {
-			t.Fatalf("save legacy concrete device marker error = %v", err)
-		}
-		upgradeTestDisableMarker(t, mgr, ownerKey)
-		ownerKey = mgr.getDisableDeviceAndDeviceIDKey("user", "web", "phone:one")
 
 		if mgr.IsDisableDeviceAndDeviceID(ctx, "user", "web:phone", "one") {
 			t.Fatal("IsDisableDeviceAndDeviceID(colliding identity) = true, want false")

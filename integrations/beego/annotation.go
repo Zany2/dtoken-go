@@ -3,6 +3,7 @@ package beego
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	web "github.com/beego/beego/v2/server/web"
@@ -27,18 +28,22 @@ type Annotation struct {
 	LogicType LogicType `json:"logicType"`
 }
 
-// RouteAccessHandlerFromAnnotations creates route access handler RouteAccessHandlerFromAnnotations 根据注解创建路由访问处理器
+// RouteAccessHandlerFromAnnotations snapshots the first annotation for the filter. RouteAccessHandlerFromAnnotations 为过滤器保存首个注解的快照。
 func RouteAccessHandlerFromAnnotations(annotations ...*Annotation) RouteAccessHandler {
-	return func(_ context.Context, _ *beegocontext.Context, req *RouteAccessRequest) {
-		if len(annotations) == 0 {
-			return
-		}
-		if annotations[0] == nil {
+	if len(annotations) == 0 {
+		return func(context.Context, *beegocontext.Context, *RouteAccessRequest) {}
+	}
+	if annotations[0] == nil {
+		return func(_ context.Context, _ *beegocontext.Context, req *RouteAccessRequest) {
 			req.err = derror.ErrInvalidParam
-			return
 		}
+	}
 
-		ann := annotations[0]
+	ann := *annotations[0]
+	ann.CheckPermission = slices.Clone(ann.CheckPermission)
+	ann.CheckRole = slices.Clone(ann.CheckRole)
+	skip := ann.Ignore || (!ann.CheckLogin && !ann.CheckDisable && len(ann.CheckPermission) == 0 && len(ann.CheckRole) == 0)
+	return func(_ context.Context, _ *beegocontext.Context, req *RouteAccessRequest) {
 		if ann.AuthType != "" {
 			req.AuthType = ann.AuthType
 		}
@@ -46,11 +51,7 @@ func RouteAccessHandlerFromAnnotations(annotations ...*Annotation) RouteAccessHa
 		if ann.LogicType != "" {
 			req.SetLogicType(ann.LogicType)
 		}
-		if ann.Ignore {
-			req.SkipAuth()
-			return
-		}
-		if !ann.CheckLogin && !ann.CheckDisable && len(ann.CheckPermission) == 0 && len(ann.CheckRole) == 0 {
+		if skip {
 			req.SkipAuth()
 			return
 		}

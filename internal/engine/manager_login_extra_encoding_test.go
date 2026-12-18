@@ -128,7 +128,7 @@ func TestPreparedExtraDistinguishesEmptyBytesFromAbsentArgument(t *testing.T) {
 			m := newTestManager(t, nil)
 			codec := &loginExtraEncodingCodec{Codec: m.serializer}
 			m.serializer = codec
-			record := tokenRecord{TokenInfo: TokenInfo{AuthType: m.config.AuthType, LoginID: "empty-codec", Extra: map[string]any{}}, AccessID: "empty-extra"}
+			record := tokenRecord{TokenInfo: TokenInfo{AuthType: m.config.AuthType, LoginID: "empty-codec", Timeout: 60, Extra: map[string]any{}}, AccessID: "empty-extra", TerminalIndex: 1}
 			ok, err := m.createTokenRecord(ctx, "empty-encoded-token", &record, time.Minute, data)
 			if err != nil || !ok || !record.HasExtra || codec.maps != 0 {
 				t.Fatalf("publication=%v error=%v hasExtra=%v encodes=%d", ok, err, record.HasExtra, codec.maps)

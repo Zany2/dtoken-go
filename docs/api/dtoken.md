@@ -150,6 +150,7 @@ func AddRolesByToken(ctx context.Context, token string, roles []string) error
 func RemoveRoles(ctx context.Context, opts dt.RoleOptions) error
 func RemoveRolesByToken(ctx context.Context, token string, roles []string) error
 func GetRoles(ctx context.Context, loginID string) ([]string, error)
+func GetRolesAndPermissions(ctx context.Context, loginID string) (roles, permissions []string, err error)
 func GetRolesByToken(ctx context.Context, token string) ([]string, error)
 func HasRole(ctx context.Context, loginID, role string) bool
 func HasRoleByToken(ctx context.Context, token, role string) bool

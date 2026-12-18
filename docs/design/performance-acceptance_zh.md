@@ -80,7 +80,7 @@ foreach ($entry in $workspace.Use) {
 ```powershell
 $env:GOEXPERIMENT = ''
 $env:CGO_ENABLED = '1'
-go test -race -count=1 -timeout=10m ./internal/engine ./event ./migration ./nonce ./oauth2 ./ticket ./shortkey ./httpauth/... ./storage/memory ./pool/ants
+go test -race -count=1 -timeout=10m ./internal/engine ./event ./nonce ./oauth2 ./ticket ./shortkey ./httpauth/... ./storage/memory ./pool/ants
 ```
 
 仅设置 `CGO_ENABLED=1` 不会安装 C 编译器。此命令不覆盖所有 Web 框架适配器的 race 检查，也不覆盖跨进程分布式竞态。

@@ -115,8 +115,8 @@ func TestEngineInsertRequiresConfirmedAbsence(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := tokenRecord{
-		TokenInfo: TokenInfo{LoginID: "new", AuthType: mgr.config.AuthType, Extra: map[string]any{"a": "b"}},
-		AccessID:  "new-access",
+		TokenInfo: TokenInfo{LoginID: "new", AuthType: mgr.config.AuthType, Timeout: 60, Extra: map[string]any{"a": "b"}},
+		AccessID:  "new-access", TerminalIndex: 1,
 	}
 	mgr.storage = base
 	at := time.Now()

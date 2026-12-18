@@ -135,11 +135,15 @@ func TestManagerBoundaries(t *testing.T) {
 		Ticket:     "expired-ticket",
 		AuthType:   mgr.authType,
 		CreateTime: time.Now().Add(-2 * time.Second).Unix(),
-		ExpiresIn:  1,
-		Status:     StatusValid,
+		ExpiresIn:  1, ExpiresAt: time.Now().Add(-time.Second),
+		Status: StatusValid,
 	}
-	if err = mgr.save(ctx, expired, time.Minute); err != nil {
-		t.Fatalf("save(expired) error = %v", err)
+	data, err := mgr.serializer.Encode(expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = mgr.storage.Set(ctx, mgr.getTicketKey(expired.Ticket), data, time.Minute); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = mgr.Validate(ctx, expired.Ticket); !errors.Is(err, ErrTicketExpired) {
 		t.Fatalf("Validate(expired) error = %v, want ErrTicketExpired", err)
@@ -167,8 +171,8 @@ func TestManagerRejectsMismatchedStoredIdentity(t *testing.T) {
 				Ticket:     tt.ticket,
 				AuthType:   tt.authType,
 				CreateTime: time.Now().Unix(),
-				ExpiresIn:  60,
-				Status:     StatusValid,
+				ExpiresIn:  60, ExpiresAt: time.Now().Add(time.Minute),
+				Status: StatusValid,
 			}
 			encoded, err := mgr.serializer.Encode(stored)
 			if err != nil {
@@ -254,14 +258,11 @@ func TestTicketExpirationBoundaryAndDurationRounding(t *testing.T) {
 		Ticket:     "expired-boundary",
 		AuthType:   mgr.authType,
 		CreateTime: time.Now().Unix() - 1,
-		ExpiresIn:  1,
-		Status:     StatusValid,
+		ExpiresIn:  1, ExpiresAt: time.Now(),
+		Status: StatusValid,
 	}
-	if err := mgr.save(context.Background(), expired, time.Minute); err != nil {
-		t.Fatalf("save(expired boundary) error = %v", err)
-	}
-	if _, err := mgr.Validate(context.Background(), expired.Ticket); !errors.Is(err, ErrTicketExpired) {
-		t.Fatalf("Validate(expired boundary) error = %v, want ErrTicketExpired", err)
+	if err := mgr.save(context.Background(), expired, time.Minute); !errors.Is(err, ErrTicketExpired) {
+		t.Fatalf("save(expired boundary) = %v", err)
 	}
 
 	created, err := mgr.CreateWithTimeout(context.Background(), CreateOptions{}, 500*time.Millisecond)

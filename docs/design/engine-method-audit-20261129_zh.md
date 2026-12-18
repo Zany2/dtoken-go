@@ -1,6 +1,6 @@
 # Engine 逐方法测试审计
 
-> 归档说明（2026-12-02）：保留本报告、函数覆盖 CSV 和全部测试源码；`.gotestcache-engine-audit/` 的本地日志与原始 profile 已清理。下文文件名记录历史产物位置，当前无法直接读取这些原始结果；重新采集前须创建输出目录。此次文档清理没有重新执行测试或更新覆盖率。
+> 归档说明（2026-12-02）：保留本报告和函数覆盖 CSV，历史覆盖率对应当时的源码；`.gotestcache-engine-audit/` 的本地日志与原始 profile 已清理。下文文件名记录历史产物位置，当前无法直接读取这些原始结果；重新采集前须创建输出目录。此次文档清理没有重新执行测试或更新覆盖率。
 
 ## 目标与当前状态
 
@@ -321,7 +321,7 @@ TTL 检查同时拒绝延长与异常缩短，允许测试运行期间自然流�
 
 ## 第 7 批：存储、Token 编解码与离线转换
 
-新增 [storage_method_audit_test.go](../../internal/engine/storage_method_audit_test.go) 和 [migration_method_audit_test.go](../../internal/engine/migration_method_audit_test.go)，5 个顶层测试、37 个叶子场景。存储测试使用真实 Memory；转换测试只处理内存快照，不执行实际存储迁移。
+新增 [storage_method_audit_test.go](../../internal/engine/storage_method_audit_test.go) 和 `migration_method_audit_test.go`（已随旧数据转换功能移除），5 个顶层测试、37 个叶子场景。存储测试使用真实 Memory；转换测试只处理内存快照，不执行实际存储迁移。
 
 | 测试 | 场景数 | 主要断言 |
 | --- | ---: | --- |

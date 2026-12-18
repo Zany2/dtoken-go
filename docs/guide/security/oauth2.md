@@ -37,6 +37,9 @@ According to the current code:
 - access token: `2` hours
 - refresh token: `30` days
 
+An authorization code requires a precise `ExpiresAt`. A missing deadline returns `ErrInvalidAuthCode`. A stored code past its deadline returns `ErrAuthCodeExpired`. Once storage removes the key, the server can only report an invalid code.
+
+With `AtomicStorage`, code exchange and refresh rotation compare the validated bytes with the record returned by `GetAndDelete`. A changed record fails the operation and is already removed. The server preserves a still-live used-code marker so replay returns `ErrAuthCodeUsed`. Basic storage performs sequential operations and cannot guarantee atomic consumption across instances.
 
 ## Explicit service composition
 
@@ -190,7 +193,7 @@ token, err := service.ExchangeOAuth2CodeForTokenWithPKCE(
 )
 ```
 
-`codeChallengeMethod` supports `oauth2.CodeChallengeMethodPlain` and `oauth2.CodeChallengeMethodS256`. If a challenge is provided with an empty method, it defaults to `plain`. The unified token entry also accepts `TokenRequest.CodeVerifier` for `authorization_code` requests.
+`codeChallengeMethod` supports `oauth2.CodeChallengeMethodPlain` and `oauth2.CodeChallengeMethodS256`. Issuing a code with a challenge and no method stores `plain`. Exchange returns `ErrInvalidAuthCode` if the stored record contains only one of the challenge and method. The unified token entry also accepts `TokenRequest.CodeVerifier` for `authorization_code` requests.
 
 Verifiers and `plain` challenges must contain 43–128 ASCII characters from `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, and `~`. An S256 challenge must be the 43-character unpadded base64url encoding of the SHA-256 digest. Whitespace in challenges and verifiers is rejected rather than trimmed. Supplying a method without a challenge, or a verifier for a code issued without PKCE, is rejected.
 

@@ -75,7 +75,7 @@ type RefreshTokenInfo struct {
 
 // refreshTokenRecord extends persisted metadata without changing the public refresh info shape. refreshTokenRecord 扩展持久化元数据，但不改变公开刷新信息结构。
 type refreshTokenRecord struct {
-	// RefreshTokenInfo keeps existing fields flat for compatible codecs. RefreshTokenInfo 保持已有字段平铺，以兼容现有编解码格式。
+	// RefreshTokenInfo keeps the stored metadata flat. RefreshTokenInfo 将刷新元数据平铺存储。
 	RefreshTokenInfo `msgpack:",inline"`
 	// TerminalExtra survives access-token and session expiration. TerminalExtra 在访问令牌及 Session 过期后仍可保留。
 	TerminalExtra map[string]any `json:"terminalExtra,omitempty" msgpack:",omitempty"`
@@ -171,8 +171,9 @@ func (m *Manager) RefreshToken(ctx context.Context, refreshToken string) (*Refre
 		return nil, err
 	}
 
-	// Reject malformed refresh token records. 拒绝不完整的刷新令牌记录。
-	if info.LoginID == "" || info.AccessToken == "" {
+	// Never replace missing issuance lifetimes with today's defaults. 轮换时禁止用当前默认值补齐缺失的签发有效期。
+	if info.LoginID == "" || info.AccessToken == "" ||
+		!validIssuedLifetime(info.ExpiresIn) || !validIssuedLifetime(info.AccessTTL) || info.ActiveTTL < config.NoLimit {
 		return nil, derror.ErrInvalidRefreshToken
 	}
 	loginID := info.LoginID
@@ -564,12 +565,11 @@ func (m *Manager) decodeRefreshTokenInfo(data any) (*refreshTokenRecord, error) 
 		return nil, fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
 	}
 
-	// Legacy records decode without terminal data or lifecycle identity. 旧记录解码后可缺少终端数据和生命周期标识。
 	var info refreshTokenRecord
 	if err = m.serializer.Decode(rawData, &info); err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
-	if info.AuthType != "" && info.AuthType != m.config.AuthType {
+	if info.AuthType != m.config.AuthType || !validAccessID(info.AccessID) {
 		return nil, derror.ErrInvalidRefreshToken
 	}
 	return &info, nil
@@ -667,13 +667,10 @@ func (m *Manager) getRefreshAccessRecord(ctx context.Context, info *refreshToken
 	return record, false, err
 }
 
-// refreshMatchesAccessRecord matches refresh metadata to its original access lifecycle, including legacy records. refreshMatchesAccessRecord 将刷新元数据与原访问生命周期匹配，并兼容旧记录。
+// refreshMatchesAccessRecord checks the original login lifecycle. refreshMatchesAccessRecord 核对原登录生命周期。
 func refreshMatchesAccessRecord(info *refreshTokenRecord, current *tokenRecord) bool {
-	if info == nil || current == nil || info.LoginID == "" || current.LoginID != info.LoginID || current.AccessID != info.AccessID {
-		return false
-	}
-	// Legacy-to-legacy matching is best effort; new-format logins never match missing identities. 旧记录之间尽力匹配；缺失标识时绝不匹配新格式登录。
-	return info.AccessID != "" || (current.Device == info.Device && current.DeviceID == info.DeviceID && current.CreateTime <= info.CreateTime)
+	return info != nil && current != nil && info.LoginID != "" && info.LoginID == current.LoginID &&
+		info.AccessID != "" && info.AccessID == current.AccessID
 }
 
 // removeRefreshAccessToken removes the access terminal bound to refresh metadata. removeRefreshAccessToken 移除刷新元数据绑定的访问终端。

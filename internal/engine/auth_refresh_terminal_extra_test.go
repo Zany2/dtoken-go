@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/Zany2/dtoken-go/config"
 	derror "github.com/Zany2/dtoken-go/errors"
@@ -19,7 +18,7 @@ func TestManagerRefreshTokenPreservesTerminalExtra(t *testing.T) {
 	ctx := context.Background()
 	for _, storageMode := range []string{"atomic", "basic"} {
 		t.Run(storageMode, func(t *testing.T) {
-			for _, scenario := range []string{"live access", "expired access and session", "migrated record"} {
+			for _, scenario := range []string{"live access", "expired access and session"} {
 				t.Run(scenario, func(t *testing.T) {
 					mgr := newTestManager(t, func(cfg *config.Config) {
 						cfg.Timeout = 60
@@ -57,25 +56,9 @@ func TestManagerRefreshTokenPreservesTerminalExtra(t *testing.T) {
 					if err != nil {
 						t.Fatalf("ToBytes(refresh record) error = %v", err)
 					}
-					var legacy RefreshTokenInfo
-					if err = mgr.serializer.Decode(raw, &legacy); err != nil || legacy.LoginID != pair.LoginID || legacy.AccessToken != pair.AccessToken || !reflect.DeepEqual(legacy.Extra, tokenExtra) {
-						t.Fatalf("public metadata decode = %+v, %v, want existing flat fields", legacy, err)
-					}
-					if scenario == "migrated record" {
-						if err = mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(pair.RefreshToken), legacy, 2*time.Minute); err != nil {
-							t.Fatalf("save legacy record error = %v", err)
-						}
-
-						// Legacy pairs omit lifecycle identity on both sides. 旧令牌对的两侧均不包含生命周期标识。
-						access, accessErr := mgr.getTokenInfo(ctx, pair.AccessToken)
-						if accessErr != nil {
-							t.Fatalf("get legacy access metadata error = %v", accessErr)
-						}
-						if err = mgr.saveToStorage(ctx, mgr.getTokenKey(pair.AccessToken), *access); err != nil {
-							t.Fatalf("save legacy access metadata error = %v", err)
-						}
-						upgradeTestTokenPair(t, mgr, pair)
-						wantExtra = nil
+					var metadata RefreshTokenInfo
+					if err = mgr.serializer.Decode(raw, &metadata); err != nil || metadata.LoginID != pair.LoginID || metadata.AccessToken != pair.AccessToken || !reflect.DeepEqual(metadata.Extra, tokenExtra) {
+						t.Fatalf("public metadata decode = %+v, %v, want existing flat fields", metadata, err)
 					}
 
 					// Caller mutations after login must not alter the persisted terminal snapshot. 登录后调用方的修改不能改变已持久化的终端快照。
@@ -154,19 +137,19 @@ func TestManagerRefreshTokenPreservesTerminalExtra(t *testing.T) {
 	}
 }
 
-// TestRefreshTokenRecordJSONCompatibility verifies the optional field does not nest or rename existing JSON metadata. TestRefreshTokenRecordJSONCompatibility 验证可选字段不会使已有 JSON 元数据嵌套或更名。
-func TestRefreshTokenRecordJSONCompatibility(t *testing.T) {
-	legacy := RefreshTokenInfo{AuthType: "user", LoginID: "user-1", AccessToken: "access-1", ExpiresIn: 120}
-	legacyBytes, err := json.Marshal(legacy)
+// TestRefreshTokenRecordJSONFields verifies the optional field does not nest or rename existing JSON metadata. TestRefreshTokenRecordJSONFields 验证可选字段不会使已有 JSON 元数据嵌套或更名。
+func TestRefreshTokenRecordJSONFields(t *testing.T) {
+	metadata := RefreshTokenInfo{AuthType: "user", LoginID: "user-1", AccessToken: "access-1", ExpiresIn: 120}
+	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
-		t.Fatalf("Marshal(legacy) error = %v", err)
+		t.Fatalf("Marshal(metadata) error = %v", err)
 	}
-	var legacyFields map[string]any
-	if err = json.Unmarshal(legacyBytes, &legacyFields); err != nil {
-		t.Fatalf("Unmarshal(legacy) error = %v", err)
+	var metadataFields map[string]any
+	if err = json.Unmarshal(metadataBytes, &metadataFields); err != nil {
+		t.Fatalf("Unmarshal(metadata) error = %v", err)
 	}
 	for _, extra := range []map[string]any{nil, {"client": "desktop"}} {
-		encoded, err := json.Marshal(refreshTokenRecord{RefreshTokenInfo: legacy, TerminalExtra: extra})
+		encoded, err := json.Marshal(refreshTokenRecord{RefreshTokenInfo: metadata, TerminalExtra: extra})
 		if err != nil {
 			t.Fatalf("Marshal(record) error = %v", err)
 		}
@@ -179,8 +162,8 @@ func TestRefreshTokenRecordJSONCompatibility(t *testing.T) {
 			t.Fatalf("stored terminalExtra = %v, present=%v, want %+v", storedExtra, hasExtra, extra)
 		}
 		delete(fields, "terminalExtra")
-		if !reflect.DeepEqual(fields, legacyFields) {
-			t.Fatalf("existing JSON fields = %+v, want %+v", fields, legacyFields)
+		if !reflect.DeepEqual(fields, metadataFields) {
+			t.Fatalf("existing JSON fields = %+v, want %+v", fields, metadataFields)
 		}
 	}
 }

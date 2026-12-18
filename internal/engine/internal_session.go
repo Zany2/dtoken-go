@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/Zany2/dtoken-go/config"
 	derror "github.com/Zany2/dtoken-go/errors"
@@ -38,20 +37,11 @@ func (m *Manager) getSession(ctx context.Context, loginID string) (*Session, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
-	if sess == nil {
+
+	// Never attach another account's grants to the requested key. 禁止将其他账号的授权数据绑定到请求的会话键。
+	if sess == nil || sess.AuthType != m.config.AuthType || sess.LoginID == "" || sess.LoginID != loginID {
 		return nil, derror.ErrInvalidToken
 	}
-
-	// Reject records from a different authentication namespace. 拒绝其他认证命名空间的记录。
-	if sess.AuthType != "" && sess.AuthType != m.config.AuthType {
-		return nil, derror.ErrInvalidToken
-	}
-
-	// The requested key remains authoritative for the account ID. 请求的存储键仍是账号 ID 的真值。
-	sess.AuthType = m.config.AuthType
-	sess.LoginID = loginID
-
-	// Return session 返回会话。
 	return sess, nil
 }
 
@@ -132,7 +122,7 @@ func (m *Manager) loadOwnedTokenDetail(ctx context.Context, mapping tokenMapping
 	if err != nil {
 		return nil, err
 	}
-	if record.AuthType != m.config.AuthType || record.AccessID != mapping.accessID || record.LoginID != mapping.loginID || strings.Contains(record.AccessID, "\n") {
+	if record.AuthType != m.config.AuthType || record.AccessID != mapping.accessID || record.LoginID != mapping.loginID {
 		return nil, derror.ErrInvalidToken
 	}
 	return record, nil
@@ -147,13 +137,8 @@ func terminalMatchesTokenRecord(sessionLoginID string, terminal TerminalInfo, re
 		return false
 	}
 
-	// New records use the account-local terminal sequence to distinguish same-second token reuse. 新记录使用账号内终端序号区分同一秒内复用 Token 的生命周期。
-	if record.TerminalIndex > 0 {
-		return terminal.Index == record.TerminalIndex
-	}
-
-	// Migrated records may lack a terminal sequence, so retain their original metadata matching. 迁移后的记录可能没有终端序号，因此保留原有元数据匹配。
-	return true
+	// The account-local sequence distinguishes same-second token reuse. 账号内序号用于区分同一秒内复用 Token 的不同登录。
+	return record.TerminalIndex > 0 && terminal.Index == record.TerminalIndex
 }
 
 // findTokenTerminal returns the entry belonging to the current login, skipping stale entries with the same token. findTokenTerminal 跳过同值 Token 的陈旧条目，返回当前登录对应的终端。

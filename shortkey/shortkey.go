@@ -479,7 +479,7 @@ func (m *Manager) decode(value any, key string) (*ShortKey, error) {
 	if err = m.serializer.Decode(rawData, &shortKey); err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
-	// Match the same optional trailing separator as storage keys, including existing payloads. 与存储键保持相同的可选末尾分隔符语义，并兼容已有载荷。
+	// Use the same AuthType normalization as the storage key. 使用与存储键一致的 AuthType 规范化规则。
 	if shortKey.Key != key || strings.TrimSuffix(shortKey.AuthType, ":") != strings.TrimSuffix(m.authType, ":") {
 		return nil, ErrInvalidShortKey
 	}
@@ -488,7 +488,7 @@ func (m *Manager) decode(value any, key string) (*ShortKey, error) {
 
 // checkUsable validates short key state and expiration. checkUsable 校验短 Key 状态与有效期。
 func (m *Manager) checkUsable(shortKey *ShortKey, now time.Time) error {
-	if shortKey == nil || shortKey.Key == "" {
+	if shortKey == nil || shortKey.Key == "" || shortKey.ExpiresAt.IsZero() {
 		return ErrInvalidShortKey
 	}
 	switch shortKey.Status {
@@ -502,7 +502,7 @@ func (m *Manager) checkUsable(shortKey *ShortKey, now time.Time) error {
 	default:
 		return ErrInvalidShortKey
 	}
-	if expiresAt := expirationTime(shortKey); !expiresAt.IsZero() && !now.Before(expiresAt) {
+	if !now.Before(shortKey.ExpiresAt) {
 		return ErrShortKeyExpired
 	}
 	return nil
@@ -536,23 +536,9 @@ func checkConstraints(shortKey *ShortKey, opts ValidateOptions) error {
 	return nil
 }
 
-// expirationTime reads the precise deadline with compatibility for legacy payloads. expirationTime 读取精确截止时间，并兼容旧版载荷。
-func expirationTime(shortKey *ShortKey) time.Time {
-	if shortKey == nil {
-		return time.Time{}
-	}
-	if !shortKey.ExpiresAt.IsZero() {
-		return shortKey.ExpiresAt
-	}
-	if shortKey.ExpiresIn > 0 {
-		return time.Unix(shortKey.CreateTime+shortKey.ExpiresIn, 0)
-	}
-	return time.Time{}
-}
-
 // remainingDuration calculates the remaining short key lifetime. remainingDuration 计算短 Key 剩余有效期。
 func remainingDuration(shortKey *ShortKey) time.Duration {
-	ttl := time.Until(expirationTime(shortKey))
+	ttl := time.Until(shortKey.ExpiresAt)
 	if ttl <= 0 {
 		return 0
 	}
@@ -561,14 +547,12 @@ func remainingDuration(shortKey *ShortKey) time.Duration {
 
 // storageTimeout caps writes at the precise deadline and rejects expired writes. storageTimeout 按精确截止时间限制写入 TTL，并拒绝过期写入。
 func storageTimeout(shortKey *ShortKey, timeout time.Duration) (time.Duration, error) {
-	if !shortKey.ExpiresAt.IsZero() {
-		ttl := remainingDuration(shortKey)
-		if ttl <= 0 {
-			return 0, ErrShortKeyExpired
-		}
-		if timeout <= 0 || ttl < timeout {
-			return ttl, nil
-		}
+	ttl := remainingDuration(shortKey)
+	if ttl <= 0 {
+		return 0, ErrShortKeyExpired
+	}
+	if timeout <= 0 || ttl < timeout {
+		return ttl, nil
 	}
 	return timeout, nil
 }

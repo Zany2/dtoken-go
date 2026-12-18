@@ -32,7 +32,7 @@ type Ticket struct {
 	CreateTime int64 `json:"createTime"`
 	// ExpiresIn stores ttl seconds. ExpiresIn 存储有效秒数。
 	ExpiresIn int64 `json:"expiresIn"`
-	// ExpiresAt stores the precise deadline; zero denotes a legacy ticket. ExpiresAt 存储精确截止时间，零值表示旧版 Ticket。
+	// ExpiresAt stores the required precise deadline. ExpiresAt 存储必需的精确截止时间。
 	ExpiresAt time.Time `json:"expiresAt,omitempty"`
 	// Status stores lifecycle state. Status 存储生命周期状态。
 	Status Status `json:"status"`

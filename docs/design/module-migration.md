@@ -4,7 +4,7 @@ English | [中文文档](module-migration_zh.md)
 
 This guide owns old-path and API migration, release ordering, and consumer verification. See [architecture](architecture.md) for system layers, [modular design](modular.md) for package and module boundaries, and [source layout](source-layout.md) for code locations.
 
-Manager and Nonce/OAuth2/Ticket/ShortKey now append a fixed `v2:` segment after the encoded KeyPrefix and AuthType, without reading unversioned storage. Before deployment, use [offline migration](namespace-copy.md) and `PrepareAuthUpgrade` to convert old data into the actual versioned destination; configured prefixes may remain equal. `Prepare` and `PrepareTokenUpgrade` retain unversioned copying/staging semantics and do not replace a full upgrade. Ambiguity and destination conflicts fail preflight. The tool does not start applications or clean old data; compatibility parsing inside the new namespace remains pending cleanup.
+Manager, Nonce, OAuth2, Ticket and ShortKey append `v1:` to the encoded KeyPrefix and AuthType. Use a clean namespace for this layout. The framework does not read or convert earlier storage layouts.
 
 ## Separating credentials from restrictions
 

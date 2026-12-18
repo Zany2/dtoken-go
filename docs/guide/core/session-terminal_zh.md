@@ -27,7 +27,7 @@ sess, err = dt.GetSessionByToken(ctx, token)
 
 Session 可用于查看账号的终端记录；判断当前在线状态请使用有效 Token 列表或在线数量接口。
 
-编码空值 Session 无效，返回 `ErrInvalidToken`，不会被转换成空会话。合法旧版 Session 对象可以缺少认证体系和账号字段，读取时会按当前命名空间及请求的存储键补齐；仅终端列表为空不会使 Session 无效。
+已存 Session 的 `AuthType` 和 `LoginID` 必须分别匹配当前认证体系和查询账号。Session 为空值、缺少身份字段或归属不匹配时返回 `ErrInvalidToken`，保留原记录，不采用其中的角色与权限。终端列表可以为空。
 
 登录和续期会保留 Session 已有的更长 TTL，包括无限期。需要读取原 TTL 时，如果查询失败，不会按本次请求的有效期覆盖 Session。同步操作返回 `ErrStorageUnavailable`；异步续期不发布成功事件。此检查不会回滚多步骤操作中已经完成的其他写入。
 

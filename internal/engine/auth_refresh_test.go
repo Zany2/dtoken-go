@@ -17,6 +17,50 @@ type nonAtomicManagerStorage struct {
 	adapter.Storage
 }
 
+// TestRefreshTokenRequiresIssuedLifetimes checks malformed policies cannot consume a credential or replace a login. TestRefreshTokenRequiresIssuedLifetimes 验证异常有效期不会消费刷新凭据或替换登录。
+func TestRefreshTokenRequiresIssuedLifetimes(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name                    string
+		access, refresh, active int64
+	}{
+		{"missing access lifetime", 0, 60, 0},
+		{"missing refresh lifetime", 60, 0, 0},
+		{"invalid access lifetime", -2, 60, 0},
+		{"invalid refresh lifetime", 60, -2, 0},
+		{"invalid activity policy", 60, 60, -2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := newTestManager(t, nil)
+			pair, err := mgr.LoginWithRefreshToken(ctx, "refresh-lifetime", "web")
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := mgr.getRefreshTokenInfo(ctx, pair.RefreshToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.AccessTTL, record.ExpiresIn, record.ActiveTTL = tc.access, tc.refresh, tc.active
+			key := mgr.getRefreshTokenKey(pair.RefreshToken)
+			if err := mgr.saveToStorage(ctx, key, record, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			before := captureTerminalLifecycle(t, mgr, ctx, []string{
+				key, mgr.getTokenRefreshKey(pair.AccessToken), mgr.getTokenKey(pair.AccessToken),
+				mgr.getTokenDetailKey(record.AccessID), mgr.getSessionKey(pair.LoginID),
+			})
+			events := registerTerminalLifecycleEvents(mgr)
+			if next, err := mgr.RefreshToken(ctx, pair.RefreshToken); next != nil || !errors.Is(err, derror.ErrInvalidRefreshToken) {
+				t.Fatalf("rotation = %+v, %v", next, err)
+			}
+			if len(events()) != 0 {
+				t.Fatal("invalid lifetime emitted lifecycle events")
+			}
+			assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
+		})
+	}
+}
+
 // TestManagerRefreshTokenFlow verifies login, rotation, and revocation. TestManagerRefreshTokenFlow 验证登录、轮换和撤销流程。
 func TestManagerRefreshTokenFlow(t *testing.T) {
 	ctx := context.Background()
@@ -236,11 +280,8 @@ func TestManagerRefreshTokenRejectsMalformedInfo(t *testing.T) {
 	})
 
 	malformedRefreshToken := "malformed-refresh"
-	if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(malformedRefreshToken), RefreshTokenInfo{
-		AuthType:  mgr.config.AuthType,
-		LoginID:   "malformed-user",
-		ExpiresIn: 60,
-	}, time.Minute); err != nil {
+	record := refreshTokenRecord{RefreshTokenInfo: RefreshTokenInfo{AuthType: mgr.config.AuthType, LoginID: "malformed-user", ExpiresIn: 60}, AccessID: "life"}
+	if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(malformedRefreshToken), record, time.Minute); err != nil {
 		t.Fatalf("save malformed refresh token error = %v", err)
 	}
 	if err := mgr.storage.Set(ctx, mgr.getTokenRefreshKey(""), malformedRefreshToken, time.Minute); err != nil {
@@ -258,6 +299,37 @@ func TestManagerRefreshTokenRejectsMalformedInfo(t *testing.T) {
 	}
 	if mgr.storage.Exists(ctx, mgr.getRefreshTokenKey(malformedRefreshToken)) {
 		t.Fatal("RevokeRefreshToken(malformed) did not delete refresh token key")
+	}
+}
+
+// TestRefreshTokenRequiresLifecycle rejects missing namespace and lifecycle bindings before rotation. TestRefreshTokenRequiresLifecycle 验证刷新前拒绝缺失命名空间或登录批次的凭据。
+func TestRefreshTokenRequiresLifecycle(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t, func(cfg *config.Config) {
+		cfg.Timeout, cfg.RefreshTokenTimeout = 60, 120
+	})
+	pair, err := mgr.LoginWithRefreshToken(ctx, "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := mgr.getRefreshTokenInfo(ctx, pair.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ authType, accessID string }{
+		{"", record.AccessID}, {record.AuthType, ""}, {record.AuthType, "a:b"},
+	} {
+		invalid := *record
+		invalid.AuthType, invalid.AccessID = tc.authType, tc.accessID
+		if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(pair.RefreshToken), invalid, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if next, err := mgr.RefreshToken(ctx, pair.RefreshToken); next != nil || !errors.Is(err, derror.ErrInvalidRefreshToken) {
+			t.Fatalf("rotation with invalid identity = %v, %v", next, err)
+		}
+		if !mgr.IsLogin(ctx, pair.AccessToken) {
+			t.Fatal("invalid refresh retired the active login")
+		}
 	}
 }
 

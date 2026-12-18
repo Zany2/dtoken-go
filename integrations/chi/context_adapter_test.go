@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,9 +43,13 @@ func TestChiContextAdapterRequestAndResponse(t *testing.T) {
 	if err != nil || string(body) != "hello" {
 		t.Fatalf("GetBody() = %q, %v, want hello", body, err)
 	}
+	body[0] = 'X'
 	body, err = ctx.GetBody()
 	if err != nil || string(body) != "hello" {
 		t.Fatalf("GetBody(second) = %q, %v, want hello", body, err)
+	}
+	if data, err := io.ReadAll(req.Body); err != nil || string(data) != "hello" {
+		t.Fatalf("downstream body = %q, %v", data, err)
 	}
 	if got := ctx.GetClientIP(); got != "198.51.100.7" {
 		t.Fatalf("GetClientIP() = %q, want remote host", got)

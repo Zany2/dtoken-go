@@ -120,7 +120,7 @@ Capabilities 的字段接受服务接口，自定义服务可直接注入。未�
 
 绑定无效时，`GetTokenValue` 返回空字符串，布尔认证检查返回 `false`，直接 Cookie 写入不执行操作。Cookie 登录在写入认证状态之前检查绑定。`Auth.Login`、`Refresh` 等使用显式参数的操作只要求已初始化且未关闭的 Manager，无需请求适配器。
 
-Ticket 和 ShortKey 的 AuthType 身份比较与存储键一致：`user` 与 `user:` 等价，已有载荷无需迁移；创建结果保留调用方传入的 AuthType 形式。比较只忽略一个末尾冒号，不合并空白或其他不同名称。组合能力时建议使用 Auth.Config() 中的 AuthType 和 KeyPrefix。
+Ticket 和 ShortKey 的 AuthType 身份比较与存储键一致：`user` 与 `user:` 等价；创建结果保留调用方传入的 AuthType 形式。比较只忽略一个末尾冒号，不合并空白或其他不同名称。组合能力时建议使用 Auth.Config() 中的 AuthType 和 KeyPrefix。
 
 契约包和能力实现仍随根模块一起发布；拆分的是包依赖与运行时装配，没有增加独立版本或动态插件机制。
 

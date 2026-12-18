@@ -117,7 +117,7 @@ Operations that read the current request token or access cookies check the Manag
 
 With invalid bindings, `GetTokenValue` returns an empty string, boolean authentication checks return `false`, and direct cookie writes do nothing. Cookie login validates bindings before writing authentication state. Operations using explicit parameters, such as `Auth.Login` and `Refresh`, only require an initialized, open Manager and can run without a request adapter.
 
-Ticket and ShortKey compare AuthType using the same identity as storage keys: `user` and `user:` are equivalent, and existing payloads need no migration. Creation results retain the caller's AuthType spelling. Comparison ignores only one trailing colon, preserving whitespace and other distinct names. When composing capabilities, prefer AuthType and KeyPrefix from Auth.Config().
+Ticket and ShortKey compare AuthType using the same identity as storage keys: `user` and `user:` are equivalent. Creation results retain the caller's AuthType spelling. Comparison ignores only one trailing colon, preserving whitespace and other distinct names. When composing capabilities, prefer AuthType and KeyPrefix from Auth.Config().
 
 Contracts and bundled capabilities remain part of the root module release. This separates package dependencies and runtime composition without adding separate versions or a dynamic plugin mechanism.
 

@@ -105,7 +105,7 @@ Manager 的触发诊断日志只记录事件类型、认证体系、时间戳和
 
 ## Extra 字段常量
 
-Ticket 和 ShortKey 事件中的 `ExtraKeyTTL` 表示事件生成时的剩余秒数，优先按凭证的精确 `ExpiresAt` 计算，正数不足一秒时向上取整；已到期返回 `0`。没有 `ExpiresAt` 的旧凭证仍按 `CreateTime + ExpiresIn` 计算。异步监听器收到事件时，这个值是生成事件时的快照。
+Ticket 和 ShortKey 事件中的 `ExtraKeyTTL` 表示事件生成时距离 `ExpiresAt` 的剩余秒数。正数向上取整，已到期返回 `0`。缺少 `ExpiresAt` 的凭证无法通过校验。异步监听器收到的值仍是事件生成时的快照。
 
 当前额外字段常量包括：
 

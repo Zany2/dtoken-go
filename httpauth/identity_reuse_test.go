@@ -115,6 +115,28 @@ func TestCheckReusesValidatedIdentity(t *testing.T) {
 	}
 }
 
+// TestCheckAndGetLoginID only exposes an identity after all requested checks succeed. TestCheckAndGetLoginID 验证只有全部检查通过才返回身份。
+func TestCheckAndGetLoginID(t *testing.T) {
+	ctx := context.Background()
+	mgr := newAuthcheckTestManager(t)
+	token, err := mgr.Login(ctx, "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := Request{TokenValue: token}
+	if id, err := CheckAndGetLoginID(ctx, mgr, req, AccessOptions{}); err != nil || id != "" {
+		t.Fatalf("unchecked request: %q, %v", id, err)
+	}
+	req.CheckLogin = true
+	if id, err := CheckAndGetLoginID(ctx, mgr, req, AccessOptions{}); err != nil || id != "user" {
+		t.Fatalf("login-only request: %q, %v", id, err)
+	}
+	req.Roles = []string{"admin"}
+	if id, err := CheckAndGetLoginID(ctx, mgr, req, AccessOptions{}); !errors.Is(err, derror.ErrRoleDenied) || id != "" {
+		t.Fatalf("denied request: %q, %v", id, err)
+	}
+}
+
 // TestCheckLoadsSessionOnlyForAccess preserves the lightweight login path and access failure causes. TestCheckLoadsSessionOnlyForAccess 保留轻量登录路径及访问检查的错误原因。
 func TestCheckLoadsSessionOnlyForAccess(t *testing.T) {
 	ctx := context.Background()

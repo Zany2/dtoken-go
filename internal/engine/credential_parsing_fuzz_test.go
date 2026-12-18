@@ -1,19 +1,16 @@
 package engine
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"reflect"
 	"testing"
 
-	djson "github.com/Zany2/dtoken-go/codec/json"
 	derror "github.com/Zany2/dtoken-go/errors"
 )
 
 // FuzzTokenMapping checks storage representation parity and lossless identity parsing. FuzzTokenMapping 验证存储表示一致性与身份解析无损。
 func FuzzTokenMapping(f *testing.F) {
-	for _, seed := range []string{"", "KICK_OUT", "LOGOUT", "dtm:1:id\naccount", "dtm:2:id\n账号\n:用户", "dtr:1:id\naccount", "dtm:2:\naccount", "dtm:2:id\n", "\xff\x00"} {
+	for _, seed := range []string{"", "KICK_OUT", "LOGOUT", "dtg:v1:id:账号\n:用户", "dtg:r:v1:id:account", "dtg:v1::account", "dtg:v1:id:", "dtg:v1:r:account", "dtm:2:id\naccount", "dtr:1:id\naccount", "\xff\x00"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
@@ -41,7 +38,7 @@ func FuzzTokenMapping(f *testing.F) {
 // FuzzTokenRecord checks malformed lengths and numeric fields without relaxing metadata validation. FuzzTokenRecord 验证异常长度与数值字段，不放宽元数据校验。
 func FuzzTokenRecord(f *testing.F) {
 	valid := encodeTokenRecord(&tokenRecord{TokenInfo: TokenInfo{AuthType: "user", LoginID: "账号:\x00", CreateTime: 42, Timeout: -1, ActiveTimeout: -1}, AccessID: "id", TerminalIndex: 7, HasExtra: true})
-	for _, seed := range []string{"", valid, valid + "tail", valid[:len(valid)-1], "dtk:2:999999999999999999999999:", "dtk:2:-1:x", "dtk:3:"} {
+	for _, seed := range []string{"", valid, valid + "tail", valid[:len(valid)-1], "dtg:d:v1:999999999999999999999999:", "dtg:d:v1:-1:x", "dtg:d:v9:"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, input string) {
@@ -52,7 +49,7 @@ func FuzzTokenRecord(f *testing.F) {
 			}
 			return
 		}
-		if record == nil || record.LoginID == "" || record.CreateTime < 0 || record.TerminalIndex < 0 || record.Timeout < -1 || record.ActiveTimeout < -1 || record.HasExtra && record.AccessID == "" {
+		if record == nil || record.AuthType == "" || record.LoginID == "" || record.AccessID == "" || record.CreateTime < 0 || record.TerminalIndex <= 0 || record.Timeout < -1 || record.Timeout == 0 || record.ActiveTimeout < -1 {
 			t.Fatalf("invalid metadata accepted: %+v", record)
 		}
 		again, err := decodeTokenRecord(encodeTokenRecord(record))
@@ -85,48 +82,6 @@ func FuzzActiveValue(f *testing.F) {
 		nextAt, nextTimeout, nextErr := decodeActiveValue(encodeActiveValue(at, timeout))
 		if nextErr != nil || at != nextAt || timeout != nextTimeout {
 			t.Fatalf("activity round trip = %d, %d, %v", nextAt, nextTimeout, nextErr)
-		}
-	})
-}
-
-// FuzzTokenSnapshotInput checks offline conversion without mutating source bytes or publishing partial plans. FuzzTokenSnapshotInput 验证离线转换不修改源字节、不返回部分失败计划。
-func FuzzTokenSnapshotInput(f *testing.F) {
-	for _, seed := range []string{"", "null", "{}", "KICK_OUT", "dtm:2:id\naccount", "dtk:2:99999999999999999:", `{"loginId":"account","authType":"user","timeout":60,"activeTimeout":-1,"createTime":42}`} {
-		f.Add([]byte(seed))
-	}
-	f.Fuzz(func(t *testing.T, input []byte) {
-		original := bytes.Clone(input)
-		values := map[string]any{"token:credential": input}
-		changes, err := UpgradeTokenSnapshot(context.Background(), djson.NewJSONSerializer(), "user", values)
-		if !bytes.Equal(input, original) || len(values) != 1 || !bytes.Equal(values["token:credential"].([]byte), original) {
-			t.Fatal("conversion changed source snapshot")
-		}
-		if err != nil {
-			if changes != nil {
-				t.Fatal("failed conversion returned a partial plan")
-			}
-			return
-		}
-		for key, change := range changes {
-			if _, exists := values[change.TTLSource]; !exists {
-				t.Fatalf("%s has missing TTL source %q", key, change.TTLSource)
-			}
-			values[key] = change.Value
-		}
-		if tokenStateError(TokenState(input)) != nil {
-			return
-		}
-		mapping, err := readTokenMapping(values["token:credential"])
-		if err != nil {
-			t.Fatalf("converted primary record = %v", err)
-		}
-		detail, err := storedTokenString(values["token-detail:"+mapping.accessID])
-		if err != nil {
-			t.Fatal(err)
-		}
-		record, err := decodeTokenRecord(detail)
-		if err != nil || record.LoginID != mapping.loginID || record.AccessID != mapping.accessID || record.AuthType != "user" || record.Revoked != mapping.revoked {
-			t.Fatalf("converted ownership = %+v, %v", record, err)
 		}
 	})
 }

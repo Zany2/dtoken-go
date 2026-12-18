@@ -90,15 +90,6 @@ func TestJWTLoginInfoRejectsInvalidIdentity(t *testing.T) {
 			t.Fatalf("invalid loginId=%v returned %q, %q, %q, %v", loginID, id, device, deviceID, err)
 		}
 	}
-
-	// Older JWTs without jti remain readable. 不含 jti 的旧 JWT 仍可读取。
-	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"loginId": "legacy"}).SignedString([]byte("test-secret"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if id, _, _, err := g.GetLoginInfoFromJWT(legacy); err != nil || id != "legacy" {
-		t.Fatalf("legacy JWT identity = %q, %v", id, err)
-	}
 }
 
 // TestJWTRejectsUnsafeSecrets covers signing and all public JWT validation entry points. TestJWTRejectsUnsafeSecrets 覆盖签发及所有公开 JWT 校验入口的密钥检查。
@@ -182,7 +173,7 @@ func TestJWTOnlyAcceptsHS256(t *testing.T) {
 	}
 }
 
-// TestJWTLoginInfoValidatesDeviceClaims distinguishes absent claims from malformed values. TestJWTLoginInfoValidatesDeviceClaims 区分缺失设备声明和类型错误的值。
+// TestJWTLoginInfoValidatesDeviceClaims requires both device claims to be strings. TestJWTLoginInfoValidatesDeviceClaims 验证设备声明必须存在且为字符串。
 func TestJWTLoginInfoValidatesDeviceClaims(t *testing.T) {
 	g := NewGenerator(60, "test-secret", adapter.TokenStyleJWT)
 	for _, field := range []string{"device", "deviceId"} {
@@ -193,7 +184,7 @@ func TestJWTLoginInfoValidatesDeviceClaims(t *testing.T) {
 				missing bool
 				wantErr bool
 			}{
-				{name: "missing", missing: true},
+				{name: "missing", missing: true, wantErr: true},
 				{name: "empty", value: ""},
 				{name: "string", value: "mobile"},
 				{name: "null", value: nil, wantErr: true},

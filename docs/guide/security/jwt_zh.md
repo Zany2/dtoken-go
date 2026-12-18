@@ -43,7 +43,7 @@
 - `loginId`
 - `device`
 - `deviceId`
-- `jti`：每次独立签发的随机标识，避免同一秒内生成相同 Token；旧 Token 不含此字段仍可解析
+- `jti`：每次独立签发的随机标识，避免同一秒内生成相同 Token
 - `iat`
 - `exp`：内置生成器的全局 `Timeout` 为正数时写入
 
@@ -146,7 +146,7 @@ loginID, device, deviceID, err := generator.GetLoginInfoFromJWT(token)
 
 Builder 会在配置校验阶段拒绝这些无效密钥；直接使用 `dgenerator` 签发、解析或校验 JWT 时也会返回参数错误。此前使用默认密钥签发的 Token 将无法通过 JWT 校验，需要配置新密钥并重新登录。
 
-生成器签发和校验只允许 `HS256`，不接受 `HS384`、`HS512` 或其他算法。`GetLoginInfoFromJWT` 允许旧 Token 缺少 `device`、`deviceId`，此时返回空字符串；字段存在时必须是字符串，`null` 或其他类型会返回错误。
+生成器签发和校验只允许 `HS256`。`GetLoginInfoFromJWT` 要求 `loginId` 为非空字符串，且 `device` 和 `deviceId` 均为字符串。设备字段可为空字符串，缺失、`null` 或其他类型会返回错误。
 
 ### 不要误以为它是纯无状态方案
 

@@ -115,7 +115,7 @@ func TestBuilderOptionsSeeFinalNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(auth.Close)
-	if !auth.Storage().Exists(ctx, "hooks:staff:v2:token:"+token) || !auth.Manager().IsLogin(ctx, token) {
+	if !auth.Storage().Exists(ctx, "hooks:staff:v1:token:"+token) || !auth.Manager().IsLogin(ctx, token) {
 		t.Fatal("option wrote outside the configured namespace")
 	}
 }

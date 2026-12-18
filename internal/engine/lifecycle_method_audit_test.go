@@ -209,7 +209,7 @@ func TestEngineConstructorSnapshotControlsStoredLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "audit:users:v2:token:" + token
+	key := "audit:users:v1:token:" + token
 	if !base.Exists(ctx, key) {
 		t.Fatal("login did not persist in the construction namespace")
 	}

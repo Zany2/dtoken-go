@@ -3,6 +3,7 @@ package gin
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -31,62 +32,35 @@ type Annotation struct {
 
 // GetHandler gets annotation handler GetHandler 获取注解处理器
 func GetHandler(ctx context.Context, handler gin.HandlerFunc, failFunc func(c *gin.Context, err error), annotations ...*Annotation) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx := requestContext(c)
+	// Snapshot static rules before the handler is shared by requests. 在请求共享处理器之前保存静态规则快照。
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	var options AuthOptions
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: ann.LogicType, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
 
-		// Explicit nil configuration is invalid rather than an implicit authentication bypass. 显式空注解属于无效配置，不应隐式跳过鉴权。
-		if len(annotations) > 0 && annotations[0] == nil {
+	return func(c *gin.Context) {
+		if c.IsAborted() {
+			return
+		}
+		if invalid {
 			failAuthentication(c, derror.ErrInvalidParam, failFunc)
 			return
 		}
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if handler != nil {
-				handler(c)
-			} else {
-				c.Next()
+		if req.CheckLogin {
+			if err := checkRequest(c, &options, options.AuthType, req); err != nil {
+				failAuthentication(c, err, failFunc)
+				return
 			}
-			return
 		}
-
-		ann := &Annotation{}
-		if len(annotations) > 0 {
-			ann = annotations[0]
-		}
-
-		needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-		if !needAuth {
-			if handler != nil {
-				handler(c)
-			} else {
-				c.Next()
-			}
-			return
-		}
-
-		cached, _ := GetDTokenContext(c)
-		mgr, err := authcheck.ResolveManagerFromContext(ann.AuthType, cached, ann.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, err, failFunc)
-			return
-		}
-
-		dCtx := getDContext(c, mgr).WithManagerResolver(ann.ManagerResolver)
-		token := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-			TokenValue:   token,
-			CheckLogin:   true,
-			CheckDisable: ann.CheckDisable,
-			Permissions:  ann.CheckPermission,
-			Roles:        ann.CheckRole,
-			LogicType:    ann.LogicType,
-			LoginError:   derror.ErrNotLogin,
-		})
-		if err != nil {
-			failAuthentication(c, err, failFunc)
-			return
-		}
-
 		if handler != nil {
 			handler(c)
 		} else {

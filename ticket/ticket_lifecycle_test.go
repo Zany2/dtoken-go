@@ -1,6 +1,7 @@
 package ticket
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -42,14 +43,41 @@ func TestTicketPreciseExpiration(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// Old payloads retain their existing whole-second expiration semantics. 旧版载荷保留原有整秒到期语义。
-	legacy := &Ticket{Ticket: "legacy", Status: StatusValid, CreateTime: 100, ExpiresIn: 1}
-	if err := mgr.checkAlive(legacy, time.Unix(100, 999999999)); err != nil {
-		t.Fatalf("checkAlive(legacy before deadline) = %v", err)
+// TestTicketRequiresStoredDeadline rejects incomplete credentials even when the storage key is live. TestTicketRequiresStoredDeadline 验证存储键仍有效时也拒绝缺少截止时间的凭据。
+func TestTicketRequiresStoredDeadline(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestTicketManager(t, time.Minute)
+	value, err := mgr.Create(ctx, CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := mgr.checkAlive(legacy, time.Unix(101, 0)); !errors.Is(err, ErrTicketExpired) {
-		t.Fatalf("checkAlive(legacy at deadline) = %v, want ErrTicketExpired", err)
+	value.ExpiresAt = time.Time{}
+	raw, err := mgr.serializer.Encode(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := mgr.getTicketKey(value.Ticket)
+	if err := mgr.storage.Set(ctx, key, raw, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := mgr.Status(ctx, value.Ticket); err != nil || status != StatusInvalid {
+		t.Fatalf("status = %v, %v", status, err)
+	}
+	if valid, err := mgr.Validate(ctx, value.Ticket); valid != nil || !errors.Is(err, ErrInvalidTicket) {
+		t.Fatalf("validate = %+v, %v", valid, err)
+	}
+	if result, err := mgr.Consume(ctx, value.Ticket); result != nil || !errors.Is(err, ErrInvalidTicket) {
+		t.Fatalf("consume = %+v, %v", result, err)
+	}
+	if err := mgr.Revoke(ctx, value.Ticket); !errors.Is(err, ErrInvalidTicket) {
+		t.Fatalf("revoke = %v", err)
+	}
+	stored, err := mgr.storage.Get(ctx, key)
+	data, ok := stored.([]byte)
+	if err != nil || !ok || !bytes.Equal(data, raw) {
+		t.Fatalf("incomplete credential was changed: %v", err)
 	}
 }
 

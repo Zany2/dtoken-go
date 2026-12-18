@@ -51,16 +51,16 @@ func TestManagerKeyAndDeviceHelpers(t *testing.T) {
 		got  string
 		want string
 	}{
-		{name: "token", got: manager.getTokenKey("t1"), want: "prefix:custom:v2:token:t1"},
-		{name: "session", got: manager.getSessionKey("u1"), want: "prefix:custom:v2:session:u1"},
-		{name: "renew", got: manager.getRenewKey("t1"), want: "prefix:custom:v2:renew:t1"},
-		{name: "active", got: manager.getActiveKey("t1"), want: "prefix:custom:v2:active:t1"},
-		{name: "refresh", got: manager.getRefreshTokenKey("r1"), want: "prefix:custom:v2:refresh:r1"},
-		{name: "token refresh", got: manager.getTokenRefreshKey("t1"), want: "prefix:custom:v2:refresh:token:t1"},
-		{name: "account disable", got: manager.getDisableKey("u1"), want: "prefix:custom:v2:disable:u1"},
-		{name: "service disable", got: manager.getDisableServiceKey("u1", "pay"), want: "prefix:custom:v2:disable:service:u1:pay"},
-		{name: "device disable", got: manager.getDisableDeviceKey("u1", "web"), want: "prefix:custom:v2:disable:device:u1:web"},
-		{name: "device id disable", got: manager.getDisableDeviceAndDeviceIDKey("u1", "web", "a"), want: "prefix:custom:v2:disable:device:id:u1:web:a"},
+		{name: "token", got: manager.getTokenKey("t1"), want: "prefix:custom:v1:token:t1"},
+		{name: "session", got: manager.getSessionKey("u1"), want: "prefix:custom:v1:session:u1"},
+		{name: "renew", got: manager.getRenewKey("t1"), want: "prefix:custom:v1:renew:t1"},
+		{name: "active", got: manager.getActiveKey("t1"), want: "prefix:custom:v1:active:t1"},
+		{name: "refresh", got: manager.getRefreshTokenKey("r1"), want: "prefix:custom:v1:refresh:r1"},
+		{name: "token refresh", got: manager.getTokenRefreshKey("t1"), want: "prefix:custom:v1:refresh:token:t1"},
+		{name: "account disable", got: manager.getDisableKey("u1"), want: "prefix:custom:v1:disable:u1"},
+		{name: "service disable", got: manager.getDisableServiceKey("u1", "pay"), want: "prefix:custom:v1:disable:service:u1:pay"},
+		{name: "device disable", got: manager.getDisableDeviceKey("u1", "web"), want: "prefix:custom:v1:disable:device:u1:web"},
+		{name: "device id disable", got: manager.getDisableDeviceAndDeviceIDKey("u1", "web", "a"), want: "prefix:custom:v1:disable:device:id:u1:web:a"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -124,18 +124,16 @@ func TestManagerDurationResolution(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
-		name string
-		info *TokenInfo
-		want time.Duration
+		name    string
+		seconds int64
+		want    time.Duration
 	}{
-		{name: "nil uses config", info: nil, want: 120 * time.Second},
-		{name: "zero uses config", info: &TokenInfo{Timeout: 0}, want: 120 * time.Second},
-		{name: "limited override", info: &TokenInfo{Timeout: 7}, want: 7 * time.Second},
-		{name: "unlimited override", info: &TokenInfo{Timeout: config.NoLimit}, want: 0},
+		{name: "limited lifetime", seconds: 7, want: 7 * time.Second},
+		{name: "unlimited lifetime", seconds: config.NoLimit, want: 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := manager.resolveTokenExpiration(tt.info); got != tt.want {
-				t.Fatalf("resolveTokenExpiration() = %s, want %s", got, tt.want)
+			if got := storageExpiration(tt.seconds); got != tt.want {
+				t.Fatalf("storageExpiration(%d) = %s, want %s", tt.seconds, got, tt.want)
 			}
 		})
 	}

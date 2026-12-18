@@ -8,6 +8,7 @@ import (
 	adapter "github.com/Zany2/dtoken-go/contract"
 	corecontext "github.com/Zany2/dtoken-go/httpauth/context"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
+	"github.com/Zany2/dtoken-go/storage/memory"
 	chiRouter "github.com/go-chi/chi/v5"
 	"mime/multipart"
 	"net/http"
@@ -66,6 +67,207 @@ func chiReviewLogin(t *testing.T, mgr *manager.Manager, id string) string {
 		t.Fatal(err)
 	}
 	return token
+}
+
+// chiReadStorage counts reads during a single synchronous HTTP request. chiReadStorage 统计一次同步 HTTP 请求中的存储读取次数。
+type chiReadStorage struct {
+	adapter.Storage
+	reads int
+}
+
+// Get records one storage read. Get 记录一次存储读取。
+func (s *chiReadStorage) Get(ctx context.Context, key string) (any, error) {
+	s.reads++
+	return s.Storage.Get(ctx, key)
+}
+
+// TestChiRuleIsolation verifies static snapshots, dynamic checks and shared Session reads. TestChiRuleIsolation 验证静态快照、动态规则及 Session 读取复用。
+func TestChiRuleIsolation(t *testing.T) {
+	storage := &chiReadStorage{Storage: memory.NewStorage()}
+	auth, err := dtoken.NewBuilder().Storage(storage).IsPrintBanner(false).IsLog(false).AutoRenew(false).AsyncEvent(false).BuildInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := auth.Manager()
+	t.Cleanup(mgr.CloseManager)
+	token := chiReviewLogin(t, mgr, "reader")
+
+	router := chiRouter.NewRouter()
+	router.Use(RegisterDTokenContextMiddleware(WithManager(mgr)))
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	roles, perms := []string{"admin"}, []string{"write"}
+	hook := WithBeforeAuthHandler(func(_ http.ResponseWriter, _ *http.Request, req *AuthHandleRequest) {
+		if len(req.Roles) > 0 {
+			req.Roles[0] = "reader"
+		}
+		if len(req.Permissions) > 0 {
+			req.Permissions[0] = "read"
+		}
+	})
+	ann := &Annotation{CheckRole: roles, CheckPermission: perms}
+	router.With(AuthMiddleware()).Get("/login", ok)
+	router.With(RoleMiddleware(roles, hook)).Get("/role", ok)
+	router.With(PermissionMiddleware(perms, hook)).Get("/permission", ok)
+	router.Get("/annotation", GetHandler(ok, ann))
+	router.Get("/any", GetHandler(ok, &Annotation{CheckRole: []string{"reader", "admin"}, CheckPermission: []string{"read", "write"}}))
+	router.Group(func(g chiRouter.Router) {
+		RoleAndPermissionGroup(g, []string{"reader"}, []string{"read"}).Get("/combined", ok)
+	})
+	router.Group(func(g chiRouter.Router) {
+		RoleGroup(g, []string{"reader", "admin"}).Get("/all-roles", ok)
+	})
+	router.Group(func(g chiRouter.Router) {
+		PermissionGroup(g, []string{"read", "write"}).Get("/all-permissions", ok)
+	})
+	ann.Ignore = true
+	roles[0], perms[0] = "reader", "read"
+
+	dynamic := AccessMiddleware(WithRouteAccessHandler(func(_ http.ResponseWriter, r *http.Request, req *RouteAccessRequest) {
+		req.RequireRoles("admin", "reader")
+		req.RequirePermissions("write", "read")
+		switch r.URL.Query().Get("mode") {
+		case "public":
+			req.SkipAuth()
+		case "login":
+			req.SkipPermission()
+		case "any":
+			req.SetLogicType(LogicOr)
+		}
+	}))
+	router.With(dynamic).Get("/dynamic", ok)
+
+	for _, tc := range []struct {
+		path          string
+		status, reads int
+	}{
+		{"/login", http.StatusNoContent, 1},
+		{"/role", http.StatusForbidden, 3},
+		{"/permission", http.StatusForbidden, 3},
+		{"/annotation", http.StatusForbidden, 3},
+		{"/any", http.StatusNoContent, 3},
+		{"/combined", http.StatusNoContent, 3},
+		{"/all-roles", http.StatusForbidden, 3},
+		{"/all-permissions", http.StatusForbidden, 3},
+		{"/dynamic?mode=public", http.StatusNoContent, 0},
+		{"/dynamic?mode=login", http.StatusNoContent, 1},
+		{"/dynamic?mode=any", http.StatusNoContent, 3},
+		{"/dynamic", http.StatusForbidden, 3},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			storage.reads = 0
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.Header.Set(mgr.GetConfig().TokenName, token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tc.status || storage.reads != tc.reads {
+				t.Fatalf("status=%d reads=%d, want %d and %d", rec.Code, storage.reads, tc.status, tc.reads)
+			}
+		})
+	}
+}
+
+// TestChiGroupHookStages verifies that Next only skips its own check. TestChiGroupHookStages 验证 Next 只跳过当前阶段的校验。
+func TestChiGroupHookStages(t *testing.T) {
+	mgr := newChiReviewManager(t, "chi-stages")
+	token := chiReviewLogin(t, mgr, "reader")
+	for _, withHook := range []bool{false, true} {
+		router := chiRouter.NewRouter()
+		var stages []string
+		failures := 0
+		opts := []AuthOption{WithManager(mgr), WithFailFunc(func(w http.ResponseWriter, _ *http.Request, err error) {
+			failures++
+			if !errors.Is(err, ErrPermissionDenied) {
+				t.Errorf("expected permission denial, got %v", err)
+			}
+			w.WriteHeader(http.StatusForbidden)
+		})}
+		if withHook {
+			opts = append(opts, WithBeforeAuthHandler(func(_ http.ResponseWriter, _ *http.Request, req *AuthHandleRequest) {
+				switch {
+				case req.CheckLogin:
+					stages = append(stages, "login")
+				case len(req.Roles) > 0:
+					stages = append(stages, "role")
+					req.Next()
+				case len(req.Permissions) > 0:
+					stages = append(stages, "permission")
+				}
+			}))
+		}
+		RoleAndPermissionGroup(router, []string{"admin"}, []string{"write"}, opts...)
+		router.Get("/", func(http.ResponseWriter, *http.Request) { t.Error("denied request reached handler") })
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set(mgr.GetConfig().TokenName, token)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden || failures != 1 || withHook && strings.Join(stages, ",") != "login,role,permission" {
+			t.Fatalf("hook=%t status=%d failures=%d stages=%v", withHook, rec.Code, failures, stages)
+		}
+	}
+}
+
+// TestChiFailureUsesHookContext verifies manager lookup failures retain hook updates. TestChiFailureUsesHookContext 验证查找 Manager 失败时仍保留钩子更新的上下文。
+func TestChiFailureUsesHookContext(t *testing.T) {
+	mgr := newChiReviewManager(t, "chi-hook-context")
+	hook := WithBeforeAuthHandler(func(_ http.ResponseWriter, r *http.Request, _ *AuthHandleRequest) {
+		rc, err := GetRequestContextByCtx(r.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc.Set("trace", "current")
+	})
+	fail := WithFailFunc(func(w http.ResponseWriter, r *http.Request, err error) {
+		if !errors.Is(err, ErrManagerNotFound) || r.Context().Value("trace") != "current" {
+			t.Errorf("failure=%v trace=%v", err, r.Context().Value("trace"))
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	stop := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected handler call") })
+	handler := RegisterDTokenContextMiddleware(WithManager(mgr))(AuthMiddleware(WithAuthType("missing"), hook, fail)(stop))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status=%d, want 404", rec.Code)
+	}
+}
+
+// TestChiPathAfterHook verifies that URL rewrites affect only the current request. TestChiPathAfterHook 验证重写路径仅影响当前请求的权限。
+func TestChiPathAfterHook(t *testing.T) {
+	mgr := newChiReviewManager(t, "chi-path")
+	token := chiReviewLogin(t, mgr, "reader")
+	hook := WithBeforeAuthHandler(func(_ http.ResponseWriter, r *http.Request, req *AuthHandleRequest) {
+		if strings.Join(req.Permissions, ",") != "read,/protected" {
+			t.Errorf("unexpected path permissions %v", req.Permissions)
+		}
+		switch r.URL.Query().Get("rewrite") {
+		case "1":
+			r.URL.Path = "/restricted"
+		case "blank":
+			r.URL.Path = " "
+		case "missing":
+			r.URL = nil
+		}
+	})
+	handler := PermissionPathMiddleware([]string{"read"}, WithManager(mgr), hook)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/protected?rewrite=1", http.StatusForbidden},
+		{"/protected?rewrite=blank", http.StatusBadRequest},
+		{"/protected?rewrite=missing", http.StatusBadRequest},
+		{"/protected", http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Header.Set(mgr.GetConfig().TokenName, token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s status=%d want %d", tc.path, rec.Code, tc.status)
+		}
+	}
 }
 
 // TestChiReviewManagerSelection verifies inheritance, explicit overrides and registry fallback. TestChiReviewManagerSelection 验证请求 Manager 继承、显式覆盖与注册表回退。

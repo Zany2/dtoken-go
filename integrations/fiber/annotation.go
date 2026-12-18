@@ -3,6 +3,7 @@ package fiber
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -31,69 +32,33 @@ type Annotation struct {
 
 // GetHandler wraps Fiber handler with annotation-based auth checks GetHandler 为 Fiber 处理器包裹基于注解的认证校验。
 func GetHandler(ctx context.Context, handler gofiber.Handler, failFunc func(c *gofiber.Ctx, err error), annotations ...*Annotation) gofiber.Handler {
+	// Snapshot static rules before the handler is shared by requests. 在请求共享处理器之前保存静态规则快照。
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	var options AuthOptions
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: ann.LogicType, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
+
 	return func(c *gofiber.Ctx) error {
 		if isRequestAborted(c) {
 			return nil
 		}
-
-		if len(annotations) > 0 && annotations[0] == nil {
-			if failFunc != nil {
-				failFunc(c, derror.ErrInvalidParam)
-				return nil
+		if invalid {
+			return failAuthentication(c, derror.ErrInvalidParam, failFunc)
+		}
+		if req.CheckLogin {
+			if err := checkRequest(c, &options, options.AuthType, req); err != nil {
+				return failAuthentication(c, err, failFunc)
 			}
-			return writeErrorResponse(c, derror.ErrInvalidParam)
 		}
-		if len(annotations) > 0 && annotations[0].Ignore {
-			if handler != nil {
-				return handler(c)
-			}
-			return c.Next()
-		}
-
-		ann := &Annotation{}
-		if len(annotations) > 0 {
-			ann = annotations[0]
-		}
-
-		needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-		if !needAuth {
-			if handler != nil {
-				return handler(c)
-			}
-			return c.Next()
-		}
-
-		cached, _ := GetDTokenContext(c)
-		mgr, err := authcheck.ResolveManagerFromContext(ann.AuthType, cached, ann.ManagerResolver)
-		if err != nil {
-			if failFunc != nil {
-				failFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
-		// Get DTokenContext (reuse cached context) 获取 DTokenContext（复用缓存上下文）
-		dCtx := getDTokenContext(c, mgr).WithManagerResolver(ann.ManagerResolver)
-		token := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(requestContext(c), mgr, authcheck.Request{
-			TokenValue:   token,
-			CheckLogin:   true,
-			CheckDisable: ann.CheckDisable,
-			Permissions:  ann.CheckPermission,
-			Roles:        ann.CheckRole,
-			LogicType:    ann.LogicType,
-			LoginError:   derror.ErrNotLogin,
-		})
-		if err != nil {
-			if failFunc != nil {
-				failFunc(c, err)
-				return nil
-			}
-			return writeErrorResponse(c, err)
-		}
-
 		if handler != nil {
 			return handler(c)
 		}

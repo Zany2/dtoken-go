@@ -32,19 +32,6 @@ func updateTestTokenRecord(ctx context.Context, m *Manager, token string, record
 	return storeTestTokenRecord(ctx, m, token, record, ttl)
 }
 
-// decodeMigratedTestToken follows the mapping produced by an offline upgrade. decodeMigratedTestToken 沿离线升级生成的映射读取详情。
-func decodeMigratedTestToken(changes map[string]TokenMigrationValue, key string) (*tokenRecord, error) {
-	mapping, err := readTokenMapping(changes[key].Value)
-	if err != nil {
-		return nil, err
-	}
-	data, err := storedTokenString(changes["token-detail:"+mapping.accessID].Value)
-	if err != nil {
-		return nil, err
-	}
-	return decodeTokenRecord(data)
-}
-
 // TestBasicChecksNeverLoadTokenDetails checks all lightweight entrances even when detail storage fails. TestBasicChecksNeverLoadTokenDetails 验证详情存储故障也不影响所有轻量入口。
 func TestBasicChecksNeverLoadTokenDetails(t *testing.T) {
 	ctx := context.Background()
@@ -183,7 +170,7 @@ func TestBasicLoginFailurePaths(t *testing.T) {
 	if err := m.storage.Set(ctx, m.getTokenKey("kicked"), []byte(TokenStateKickOut), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.storage.Set(ctx, m.getTokenKey("revoked"), tokenRevokedPrefix+"batch\nowner", time.Hour); err != nil {
+	if err := m.storage.Set(ctx, m.getTokenKey("revoked"), tokenRevokedPrefix+"batch:owner", time.Hour); err != nil {
 		t.Fatal(err)
 	}
 
@@ -254,6 +241,14 @@ func TestMappingStatesAndReservedLoginIDs(t *testing.T) {
 		{string(TokenStateReplaced), derror.ErrTokenReplaced},
 		{[]byte(TokenStateLogout), derror.ErrInvalidToken},
 		{string(TokenStateActiveTimeout), derror.ErrActiveTimeout},
+		{"dtg:v1::owner", derror.ErrInvalidToken},
+		{"dtg:v1:batch:", derror.ErrInvalidToken},
+		{"dtg:v1:batch\nowner", derror.ErrInvalidToken},
+		{"dtg:v1:batch\ntenant:owner", derror.ErrInvalidToken},
+		{"dtg:v9:batch:owner", derror.ErrInvalidToken},
+		{"dtg:d:v1:batch:owner", derror.ErrInvalidToken},
+		{[]byte("dtg:r:v1:batch:owner"), derror.ErrInvalidToken},
+		{"dtm:2:batch\nowner", derror.ErrInvalidToken},
 		{"dtk:2:old", derror.ErrInvalidToken},
 		{"dtm:1:a:missing-owner", derror.ErrInvalidToken},
 		{[]byte("dtm:1:r:batch\nowner"), derror.ErrInvalidToken},
@@ -353,6 +348,34 @@ func TestDeferredTimeoutCleanupFlushesMergedActivity(t *testing.T) {
 	at, _, err := decodeActiveValue(value)
 	if err != nil || at <= refreshed {
 		t.Fatalf("merged activity lost: %v, %v", value, err)
+	}
+}
+
+// TestTokenMappingV1 checks the wire format and unambiguous separation of account and lifecycle IDs. TestTokenMappingV1 验证存储格式及账号与登录批次的无歧义分隔。
+func TestTokenMappingV1(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, nil)
+	record := tokenRecord{TokenInfo: TokenInfo{AuthType: m.config.AuthType, LoginID: "tenant:10086", Timeout: 3600}, AccessID: "8f6a92bc", TerminalIndex: 1}
+	if err := m.saveTokenRecord(ctx, "example", &record, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := m.storage.Get(ctx, m.getTokenKey("example"))
+	if err != nil || raw != "dtg:v1:8f6a92bc:tenant:10086" {
+		t.Fatalf("primary = %v, %v", raw, err)
+	}
+	if id, err := m.GetLoginID(ctx, "example"); err != nil || id != record.LoginID {
+		t.Fatalf("login ID = %q, %v", id, err)
+	}
+	record.Revoked = true
+	if got := encodeTokenMapping(&record); got != "dtg:r:v1:8f6a92bc:tenant:10086" {
+		t.Fatalf("revoked = %q", got)
+	}
+	for _, id := range []string{"a:b", "a\nb"} {
+		record.AccessID = id
+		if err := m.saveTokenRecord(ctx, "invalid", &record, time.Hour); !errors.Is(err, derror.ErrInvalidToken) ||
+			m.storage.Exists(ctx, m.getTokenKey("invalid")) || m.storage.Exists(ctx, m.getTokenDetailKey(id)) {
+			t.Fatalf("invalid access ID %q reached storage, err=%v", id, err)
+		}
 	}
 }
 

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -147,9 +149,13 @@ type AuthOptions struct {
 	RouteAccessHandler RouteAccessHandler
 }
 
-// defaultAuthOptions returns default auth options defaultAuthOptions 返回默认认证选项
-func defaultAuthOptions() *AuthOptions {
-	return &AuthOptions{LogicType: LogicAnd}
+// defaultAuthOptions applies registration options over the default AND rule. defaultAuthOptions 在默认 AND 规则上应用注册选项。
+func defaultAuthOptions(opts ...AuthOption) *AuthOptions {
+	options := &AuthOptions{LogicType: LogicAnd}
+	for _, opt := range opts {
+		opt(options)
+	}
+	return options
 }
 
 // WithAuthType selects a namespace through the configured resolver or matches the current scope. WithAuthType 通过已配置的解析器选择命名空间，或匹配当前作用域。
@@ -213,10 +219,7 @@ func WithRouteAccessHandler(fn RouteAccessHandler) AuthOption {
 
 // RegisterDTokenContextMiddleware registers DToken context middleware RegisterDTokenContextMiddleware 注册 DToken 上下文中间件
 func RegisterDTokenContextMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
+	options := defaultAuthOptions(opts...)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -224,15 +227,10 @@ func RegisterDTokenContextMiddleware(opts ...AuthOption) func(http.Handler) http
 			if chiCtx.IsAborted() {
 				return
 			}
-			r = chiCtx.r
 
 			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
 			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
+				failAuthentication(chiCtx, err, options.FailFunc)
 				return
 			}
 
@@ -242,319 +240,129 @@ func RegisterDTokenContextMiddleware(opts ...AuthOption) func(http.Handler) http
 	}
 }
 
-// AuthMiddleware checks login status AuthMiddleware 校验登录状态
+// AuthMiddleware checks login status. AuthMiddleware 校验登录状态。
 func AuthMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chiCtx := prepareRequestContext(w, r)
-			if chiCtx.IsAborted() {
-				return
-			}
-			r = chiCtx.r
-
-			authReq := newAuthHandleRequest(options, func() {
-				if !chiCtx.IsAborted() {
-					next.ServeHTTP(w, chiCtx.r)
-				}
-			}, nil)
-			authReq.CheckLogin = true
-			if runBeforeAuthHandler(w, r, options, authReq) {
-				return
-			}
-
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			dCtx := getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(chiCtx.r.Context(), mgr, authcheck.Request{
-				TokenValue: tokenValue,
-				CheckLogin: true,
-				LoginError: derror.ErrTokenExpired,
-			})
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, chiCtx.r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			next.ServeHTTP(w, chiCtx.r)
-		})
-	}
+	return staticMiddleware(defaultAuthOptions(opts...), authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}, false)
 }
 
-// AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
-func AccessMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chiCtx := prepareRequestContext(w, r)
-			if chiCtx.IsAborted() {
-				return
-			}
-			r = chiCtx.r
-
-			accessReq := newRouteAccessRequest(options)
-			if options.RouteAccessHandler != nil {
-				options.RouteAccessHandler(w, r, accessReq)
-			}
-			if chiCtx.IsAborted() {
-				return
-			}
-
-			if accessReq.skipAuth {
-				next.ServeHTTP(w, chiCtx.r)
-				return
-			}
-
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, accessReq.AuthType, options.ManagerResolver)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			dCtx := getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			req := authcheck.Request{
-				TokenValue:   tokenValue,
-				CheckLogin:   true,
-				CheckDisable: accessReq.CheckDisable,
-				LoginError:   derror.ErrTokenExpired,
-			}
-
-			if !accessReq.skipPermission {
-				req.Permissions = append([]string{}, accessReq.Permissions...)
-				req.Roles = append([]string{}, accessReq.Roles...)
-				req.LogicType = accessReq.LogicType
-			}
-
-			_, err = authcheck.Check(chiCtx.r.Context(), mgr, req)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, chiCtx.r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			next.ServeHTTP(w, chiCtx.r)
-		})
-	}
-}
-
-// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
+// PermissionMiddleware checks the permissions captured at registration. PermissionMiddleware 校验注册时指定的权限。
 func PermissionMiddleware(permissions []string, opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chiCtx := prepareRequestContext(w, r)
-			if chiCtx.IsAborted() {
-				return
-			}
-			r = chiCtx.r
-
-			authReq := newAuthHandleRequest(options, func() {
-				if !chiCtx.IsAborted() {
-					next.ServeHTTP(w, chiCtx.r)
-				}
-			}, nil)
-			authReq.Permissions = append([]string{}, permissions...)
-			if runBeforeAuthHandler(w, r, options, authReq) {
-				return
-			}
-
-			if len(permissions) == 0 {
-				next.ServeHTTP(w, chiCtx.r)
-				return
-			}
-
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			dCtx := getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(chiCtx.r.Context(), mgr, authcheck.Request{
-				TokenValue:  tokenValue,
-				Permissions: permissions,
-				LogicType:   options.LogicType,
-			})
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, chiCtx.r, err)
-				} else {
-					writeErrorResponse(w, err)
-				}
-				return
-			}
-
-			next.ServeHTTP(w, chiCtx.r)
-		})
-	}
+	return staticMiddleware(defaultAuthOptions(opts...), authcheck.Request{Permissions: permissions}, false)
 }
 
-// PermissionPathMiddleware checks path permissions PermissionPathMiddleware 基于路径校验权限
+// PermissionPathMiddleware includes the current request path in the permission list. PermissionPathMiddleware 将当前请求路径加入权限列表。
 func PermissionPathMiddleware(permissions []string, opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
+	return staticMiddleware(defaultAuthOptions(opts...), authcheck.Request{Permissions: permissions}, true)
+}
+
+// RoleMiddleware checks the roles captured at registration. RoleMiddleware 校验注册时指定的角色。
+func RoleMiddleware(roles []string, opts ...AuthOption) func(http.Handler) http.Handler {
+	return staticMiddleware(defaultAuthOptions(opts...), authcheck.Request{Roles: roles}, false)
+}
+
+// staticMiddleware snapshots fixed rules and keeps path permissions local to each request. staticMiddleware 保存固定规则快照，路径权限仅在本次请求内生效。
+func staticMiddleware(options *AuthOptions, rules authcheck.Request, includePath bool) func(http.Handler) http.Handler {
+	rules.Permissions = slices.Clone(rules.Permissions)
+	rules.Roles = slices.Clone(rules.Roles)
+	rules.LogicType = options.LogicType
+	needAuth := includePath || authcheck.NeedAuth(rules)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chiCtx := prepareRequestContext(w, r)
-			if chiCtx.IsAborted() {
+			c := prepareRequestContext(w, r)
+			if c.IsAborted() {
 				return
 			}
-			r = chiCtx.r
 
-			reqPermissions := append([]string{}, permissions...)
-			reqPermissions = append(reqPermissions, r.URL.Path)
-
-			authReq := newAuthHandleRequest(options, func() {
-				if !chiCtx.IsAborted() {
-					next.ServeHTTP(w, chiCtx.r)
+			if options.BeforeAuthHandler != nil {
+				hook := newAuthHandleRequest(options, func() {
+					if !c.IsAborted() {
+						next.ServeHTTP(w, c.r)
+					}
+				}, nil)
+				hook.CheckLogin = rules.CheckLogin
+				hook.Permissions = slices.Clone(rules.Permissions)
+				hook.Roles = slices.Clone(rules.Roles)
+				if includePath {
+					hook.Permissions = append(hook.Permissions, c.GetPath())
 				}
-			}, nil)
-			authReq.Permissions = append([]string{}, reqPermissions...)
-			if runBeforeAuthHandler(w, r, options, authReq) {
-				return
-			}
-
-			if len(reqPermissions) == 0 {
-				next.ServeHTTP(w, chiCtx.r)
-				return
-			}
-
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
+				if runBeforeAuthHandler(w, c.r, options, hook) || c.IsAborted() {
+					return
 				}
-				return
 			}
 
-			dCtx := getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(chiCtx.r.Context(), mgr, authcheck.Request{
-				TokenValue:  tokenValue,
-				Permissions: reqPermissions,
-				LogicType:   options.LogicType,
-			})
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, chiCtx.r, err)
-				} else {
-					writeErrorResponse(w, err)
+			req := rules
+			if includePath {
+				// A hook may rewrite the URL before the actual check. 钩子可能在实际鉴权前重写请求路径。
+				path := c.GetPath()
+				if strings.TrimSpace(path) == "" {
+					failAuthentication(c, derror.ErrInvalidParam, options.FailFunc)
+					return
 				}
-				return
+				req.Permissions = append(slices.Clip(rules.Permissions), path)
 			}
 
-			next.ServeHTTP(w, chiCtx.r)
+			if needAuth {
+				if err := checkRequest(c, options, options.AuthType, req); err != nil {
+					failAuthentication(c, err, options.FailFunc)
+					return
+				}
+			}
+			next.ServeHTTP(w, c.r)
 		})
 	}
 }
 
-// RoleMiddleware checks roles RoleMiddleware 校验角色
-func RoleMiddleware(roles []string, opts ...AuthOption) func(http.Handler) http.Handler {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
+// AccessMiddleware resolves dynamic rules once per request. AccessMiddleware 每次请求解析一次动态规则。
+func AccessMiddleware(opts ...AuthOption) func(http.Handler) http.Handler {
+	options := defaultAuthOptions(opts...)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			chiCtx := prepareRequestContext(w, r)
-			if chiCtx.IsAborted() {
+			c := prepareRequestContext(w, r)
+			if c.IsAborted() {
 				return
 			}
-			r = chiCtx.r
-
-			authReq := newAuthHandleRequest(options, func() {
-				if !chiCtx.IsAborted() {
-					next.ServeHTTP(w, chiCtx.r)
+			access := newRouteAccessRequest(options)
+			if options.RouteAccessHandler != nil {
+				options.RouteAccessHandler(w, c.r, access)
+				if c.IsAborted() {
+					return
 				}
-			}, nil)
-			authReq.Roles = append([]string{}, roles...)
-			if runBeforeAuthHandler(w, r, options, authReq) {
-				return
 			}
-
-			if len(roles) == 0 {
-				next.ServeHTTP(w, chiCtx.r)
-				return
-			}
-
-			mgr, err := resolveRequestManager(chiCtx.r, options.Manager, options.AuthType, options.ManagerResolver)
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, r, err)
-				} else {
-					writeErrorResponse(w, err)
+			if !access.skipAuth {
+				req := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: derror.ErrTokenExpired}
+				if !access.skipPermission {
+					req.Permissions, req.Roles, req.LogicType = access.Permissions, access.Roles, access.LogicType
 				}
-				return
-			}
-
-			dCtx := getDTokenContext(chiCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(chiCtx.r.Context(), mgr, authcheck.Request{
-				TokenValue: tokenValue,
-				Roles:      roles,
-				LogicType:  options.LogicType,
-			})
-			if err != nil {
-				if options.FailFunc != nil {
-					options.FailFunc(w, chiCtx.r, err)
-				} else {
-					writeErrorResponse(w, err)
+				if err := checkRequest(c, options, access.AuthType, req); err != nil {
+					failAuthentication(c, err, options.FailFunc)
+					return
 				}
-				return
 			}
-
-			next.ServeHTTP(w, chiCtx.r)
+			next.ServeHTTP(w, c.r)
 		})
 	}
+}
+
+// checkRequest uses the request updated by context binding and hooks. checkRequest 使用上下文绑定及钩子更新后的请求。
+func checkRequest(c *ChiContext, options *AuthOptions, authType string, req authcheck.Request) error {
+	mgr, err := resolveRequestManager(c.r, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		return err
+	}
+	scope := getDTokenContext(c, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	req.TokenValue = scope.GetTokenValue()
+	_, err = authcheck.CheckAndGetLoginID(c.r.Context(), mgr, req, authcheck.AccessOptions{})
+	return err
+}
+
+// failAuthentication passes the latest request to the failure handler. failAuthentication 将最新请求传给失败处理器。
+func failAuthentication(c *ChiContext, err error, failFunc func(http.ResponseWriter, *http.Request, error)) {
+	if failFunc != nil {
+		failFunc(c.w, c.r, err)
+		return
+	}
+	writeErrorResponse(c.w, err)
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -582,9 +390,6 @@ func runBeforeAuthHandler(w http.ResponseWriter, r *http.Request, options *AuthO
 	}
 
 	options.BeforeAuthHandler(w, r, req)
-	if cached, ok := GetDTokenContext(r); ok && cached.GetRequestContext().IsAborted() {
-		return true
-	}
 	return req.IsHandled()
 }
 
@@ -594,13 +399,7 @@ func GetDTokenContext(r *http.Request) (*DContext.DTokenContext, bool) {
 		return nil, false
 	}
 
-	v := r.Context().Value(DTokenCtxKey)
-	if v == nil {
-		return nil, false
-	}
-
-	dCtx, ok := v.(*DContext.DTokenContext)
-	return dCtx, ok && dCtx != nil
+	return GetDTokenContextByCtx(r.Context())
 }
 
 // GetDTokenContextByCtx gets DToken context by context GetDTokenContextByCtx 从上下文获取 DToken 上下文
@@ -656,36 +455,34 @@ func resolveRequestManager(r *http.Request, explicit *manager.Manager, authType 
 
 // prepareRequestContext binds cached metadata to the current request and writer before hooks run. prepareRequestContext 在钩子执行前将缓存元数据绑定到当前请求和响应写入器。
 func prepareRequestContext(w http.ResponseWriter, r *http.Request) *ChiContext {
-	chiCtx := NewChiContext(w, r).(*ChiContext)
+	c := NewChiContext(w, r).(*ChiContext)
 	if cached, ok := GetDTokenContext(r); ok {
 		if previous := cached.GetRequestContext(); previous != nil {
-			chiCtx.aborted = previous.IsAborted()
+			c.aborted = previous.IsAborted()
 		}
-		getDTokenContext(chiCtx, cached.GetManager())
+		c.Set(DTokenCtxKey, cached.WithRequestContext(c))
 	}
-	return chiCtx
+	return c
 }
 
-// getDTokenContext preserves bindings when adapting the same authentication instance. getDTokenContext 适配同一认证实例时保留绑定。
-func getDTokenContext(chiCtx *ChiContext, mgr *manager.Manager) *DContext.DTokenContext {
-	if v := chiCtx.r.Context().Value(DTokenCtxKey); v != nil {
-		if dCtx, ok := v.(*DContext.DTokenContext); ok {
-			if dCtx != nil && dCtx.GetManager() == mgr {
-				if dCtx.GetRequestContext() != chiCtx {
-					dCtx = dCtx.WithRequestContext(chiCtx)
-					chiCtx.Set(DTokenCtxKey, dCtx)
-				}
-				return dCtx
-			}
+// getDTokenContext preserves bindings only when adapting the same authentication instance. getDTokenContext 仅在适配同一认证实例时保留能力绑定。
+func getDTokenContext(c *ChiContext, mgr *manager.Manager) *DContext.DTokenContext {
+	previous, ok := GetDTokenContext(c.r)
+	if ok && previous.GetManager() == mgr {
+		if previous.GetRequestContext() == c {
+			return previous
 		}
+		scoped := previous.WithRequestContext(c)
+		c.Set(DTokenCtxKey, scoped)
+		return scoped
 	}
 
-	dCtx := DContext.NewContext(chiCtx, mgr)
-	if previous, ok := GetDTokenContext(chiCtx.r); ok {
-		dCtx.WithManagerResolver(previous.GetManagerResolver())
+	scoped := DContext.NewContext(c, mgr)
+	if ok {
+		scoped.WithManagerResolver(previous.GetManagerResolver())
 	}
-	chiCtx.Set(DTokenCtxKey, dCtx)
-	return dCtx
+	c.Set(DTokenCtxKey, scoped)
+	return scoped
 }
 
 // writeErrorResponse writes error response writeErrorResponse 写入错误响应

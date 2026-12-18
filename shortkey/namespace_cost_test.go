@@ -5,12 +5,12 @@ import "testing"
 // TestStorageNamespaceConstruction preserves key encoding and boundaries across independently constructed instances. TestStorageNamespaceConstruction 保持独立构造实例的键编码与命名空间边界。
 func TestStorageNamespaceConstruction(t *testing.T) {
 	for _, input := range []struct{ prefix, authType, want string }{
-		{"app", "user", "app:user:v2:"},
-		{"app:", "user:", "app:user:v2:"},
-		{"app:", "admin:user:", `app:admin\:user:v2:`},
-		{"app:admin:", "user:", `app\:admin:user:v2:`},
-		{`app\blue:`, `user\admin:`, `app\\blue:user\\admin:v2:`},
-		{"应用:", "用户:", "应用:用户:v2:"},
+		{"app", "user", "app:user:v1:"},
+		{"app:", "user:", "app:user:v1:"},
+		{"app:", "admin:user:", `app:admin\:user:v1:`},
+		{"app:admin:", "user:", `app\:admin:user:v1:`},
+		{`app\blue:`, `user\admin:`, `app\\blue:user\\admin:v1:`},
+		{"应用:", "用户:", "应用:用户:v1:"},
 	} {
 		t.Run(input.prefix+"/"+input.authType, func(t *testing.T) {
 			manager, err := NewDefaultManager(input.authType, input.prefix, newShortKeyTestStorage(), shortKeyTestCodec{})

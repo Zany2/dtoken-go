@@ -4,6 +4,8 @@ package gf
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
@@ -238,47 +240,7 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) gh
 
 // AuthMiddleware checks login status AuthMiddleware 校验登录状态
 func AuthMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(r *ghttp.Request) {
-		if isRequestAborted(r) {
-			return
-		}
-
-		authReq := newAuthHandleRequest(options, func() {
-			nextRequest(r)
-		}, func() {
-			r.ExitAll()
-		})
-		authReq.CheckLogin = true
-		if runBeforeAuthHandler(r.Context(), r, options, authReq) {
-			return
-		}
-
-		mgr, err := resolveRequestManager(r, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			CheckLogin: true,
-			LoginError: derror.ErrTokenExpired,
-		})
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		nextRequest(r)
-	}
+	return staticMiddleware(authcheck.Request{CheckLogin: true}, false, opts...)
 }
 
 // AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
@@ -296,10 +258,9 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc
 		accessReq := newRouteAccessRequest(options)
 		if options.RouteAccessHandler != nil {
 			options.RouteAccessHandler(r.Context(), r, accessReq)
-		}
-
-		if isRequestAborted(r) {
-			return
+			if isRequestAborted(r) {
+				return
+			}
 		}
 
 		if accessReq.skipAuth {
@@ -319,8 +280,8 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc
 		}
 
 		if !accessReq.skipPermission {
-			req.Permissions = append([]string{}, accessReq.Permissions...)
-			req.Roles = append([]string{}, accessReq.Roles...)
+			req.Permissions = accessReq.Permissions
+			req.Roles = accessReq.Roles
 			req.LogicType = accessReq.LogicType
 		}
 
@@ -331,10 +292,9 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) ghttp.HandlerFunc
 // runAccessCheck binds the request and checks all rules against one token identity. runAccessCheck 绑定请求上下文，用同一 Token 身份校验所有规则。
 func runAccessCheck(r *ghttp.Request, options *AuthOptions, mgr *manager.Manager, req authcheck.Request, access authcheck.AccessOptions) {
 	dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-	if authcheck.NeedAuth(req) {
-		req.TokenValue = dCtx.GetTokenValue()
+	if authcheck.NeedAuth(req) || access.Service != "" {
 		req.LoginError = derror.ErrTokenExpired
-		if _, err := authcheck.CheckWithOptions(r.Context(), mgr, req, access); err != nil {
+		if err := checkRequestAccess(r, dCtx, req, access); err != nil {
 			dispatchFail(r, options, err)
 			return
 		}
@@ -344,130 +304,56 @@ func runAccessCheck(r *ghttp.Request, options *AuthOptions, mgr *manager.Manager
 
 // PermissionMiddleware checks permissions PermissionMiddleware 校验权限
 func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) ghttp.HandlerFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(r *ghttp.Request) {
-		if isRequestAborted(r) {
-			return
-		}
-
-		authReq := newAuthHandleRequest(options, func() {
-			nextRequest(r)
-		}, func() {
-			r.ExitAll()
-		})
-		authReq.Permissions = append([]string{}, permissions...)
-		if runBeforeAuthHandler(r.Context(), r, options, authReq) {
-			return
-		}
-
-		if len(permissions) == 0 {
-			nextRequest(r)
-			return
-		}
-
-		mgr, err := resolveRequestManager(r, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: permissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		nextRequest(r)
-	}
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, false, opts...)
 }
 
 // PermissionPathMiddleware checks path permissions PermissionPathMiddleware 基于路径校验权限
 func PermissionPathMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) ghttp.HandlerFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(r *ghttp.Request) {
-		if isRequestAborted(r) {
-			return
-		}
-
-		reqPermissions := append([]string{}, permissions...)
-		reqPermissions = append(reqPermissions, r.URL.Path)
-
-		authReq := newAuthHandleRequest(options, func() {
-			nextRequest(r)
-		}, func() {
-			r.ExitAll()
-		})
-		authReq.Permissions = append([]string{}, reqPermissions...)
-		if runBeforeAuthHandler(r.Context(), r, options, authReq) {
-			return
-		}
-
-		if len(reqPermissions) == 0 {
-			nextRequest(r)
-			return
-		}
-
-		mgr, err := resolveRequestManager(r, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: reqPermissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		nextRequest(r)
-	}
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, true, opts...)
 }
 
 // RoleMiddleware checks roles RoleMiddleware 校验角色
 func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) ghttp.HandlerFunc {
+	return staticMiddleware(authcheck.Request{Roles: roles}, false, opts...)
+}
+
+// staticMiddleware captures rules at registration and keeps request data local. staticMiddleware 在注册时固定规则，请求数据仅在当前请求内使用。
+func staticMiddleware(rules authcheck.Request, includePath bool, opts ...AuthOption) ghttp.HandlerFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	rules.Permissions = slices.Clone(rules.Permissions)
+	rules.Roles = slices.Clone(rules.Roles)
+	rules.LogicType = options.LogicType
+	needAuth := includePath || authcheck.NeedAuth(rules)
 
 	return func(r *ghttp.Request) {
 		if isRequestAborted(r) {
 			return
 		}
 
-		authReq := newAuthHandleRequest(options, func() {
-			nextRequest(r)
-		}, func() {
-			r.ExitAll()
-		})
-		authReq.Roles = append([]string{}, roles...)
-		if runBeforeAuthHandler(r.Context(), r, options, authReq) {
-			return
+		check := rules
+		if includePath {
+			// GoFrame selects the handler before middleware runs. GoFrame 在执行中间件之前已选定处理器，保留钩子执行前的路径。
+			path := requestPath(r)
+			if strings.TrimSpace(path) == "" {
+				dispatchFail(r, options, derror.ErrInvalidParam)
+				return
+			}
+			check.Permissions = append(slices.Clip(rules.Permissions), path)
 		}
 
-		if len(roles) == 0 {
+		if options.BeforeAuthHandler != nil {
+			hook := newAuthHandleRequest(options, func() { nextRequest(r) }, r.ExitAll)
+			hook.CheckLogin = check.CheckLogin
+			hook.Permissions = slices.Clone(check.Permissions)
+			hook.Roles = slices.Clone(check.Roles)
+			if runBeforeAuthHandler(r.Context(), r, options, hook) {
+				return
+			}
+		}
+		if !needAuth {
 			nextRequest(r)
 			return
 		}
@@ -477,21 +363,7 @@ func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) ght
 			dispatchFail(r, options, err)
 			return
 		}
-
-		dCtx := getDContext(r, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(r.Context(), mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			Roles:      roles,
-			LogicType:  options.LogicType,
-		})
-		if err != nil {
-			dispatchFail(r, options, err)
-			return
-		}
-
-		nextRequest(r)
+		runAccessCheck(r, options, mgr, check, authcheck.AccessOptions{})
 	}
 }
 
@@ -563,31 +435,18 @@ func GetDTokenContextByCtx(ctx context.Context) (*DContext.DTokenContext, bool) 
 		return nil, false
 	}
 
-	request := g.RequestFromCtx(ctx)
-	if request == nil {
-		return nil, false
-	}
-	ctxVar := request.GetCtxVar(DTokenCtxKey)
-	if ctxVar == nil {
-		return nil, false
-	}
-
-	tokenContext, ok := ctxVar.Val().(*DContext.DTokenContext)
-	return tokenContext, ok && tokenContext != nil
+	return GetDTokenContext(g.RequestFromCtx(ctx))
 }
 
 // getDContext gets or creates DToken context getDContext 获取或创建 DToken 上下文
 func getDContext(r *ghttp.Request, mgr *manager.Manager) *DContext.DTokenContext {
-	if v := r.GetCtxVar(DTokenCtxKey); v != nil {
-		if dCtx, ok := v.Val().(*DContext.DTokenContext); ok {
-			if dCtx != nil && dCtx.GetManager() == mgr {
-				return dCtx
-			}
-		}
+	previous, ok := GetDTokenContext(r)
+	if ok && previous.GetManager() == mgr {
+		return previous
 	}
 
 	dCtx := DContext.NewContext(NewGFContext(r), mgr)
-	if previous, ok := GetDTokenContext(r); ok {
+	if ok {
 		dCtx.WithManagerResolver(previous.GetManagerResolver())
 	}
 	r.SetCtxVar(DTokenCtxKey, dCtx)

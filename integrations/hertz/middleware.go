@@ -4,6 +4,7 @@ package hertz
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -235,12 +236,31 @@ func RegisterDTokenContextMiddleware(ctx context.Context, opts ...AuthOption) he
 	}
 }
 
-// AuthMiddleware checks login status AuthMiddleware 校验登录状态
+// AuthMiddleware checks login status. AuthMiddleware 校验登录状态。
 func AuthMiddleware(ctx context.Context, opts ...AuthOption) hertzapp.HandlerFunc {
+	return staticMiddleware(authcheck.Request{CheckLogin: true, LoginError: derror.ErrTokenExpired}, opts...)
+}
+
+// PermissionMiddleware checks the permissions captured at registration. PermissionMiddleware 校验注册时指定的权限。
+func PermissionMiddleware(ctx context.Context, permissions []string, opts ...AuthOption) hertzapp.HandlerFunc {
+	return staticMiddleware(authcheck.Request{Permissions: permissions}, opts...)
+}
+
+// RoleMiddleware checks the roles captured at registration. RoleMiddleware 校验注册时指定的角色。
+func RoleMiddleware(ctx context.Context, roles []string, opts ...AuthOption) hertzapp.HandlerFunc {
+	return staticMiddleware(authcheck.Request{Roles: roles}, opts...)
+}
+
+// staticMiddleware owns its rules and only builds mutable hook metadata when a hook is installed. staticMiddleware 持有独立规则，仅在配置钩子时创建可修改的元数据。
+func staticMiddleware(req authcheck.Request, opts ...AuthOption) hertzapp.HandlerFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
 		opt(options)
 	}
+	req.Permissions = slices.Clone(req.Permissions)
+	req.Roles = slices.Clone(req.Roles)
+	req.LogicType = options.LogicType
+	needAuth := authcheck.NeedAuth(req)
 
 	return func(c context.Context, reqCtx *hertzapp.RequestContext) {
 		if reqCtx.IsAborted() {
@@ -248,42 +268,31 @@ func AuthMiddleware(ctx context.Context, opts ...AuthOption) hertzapp.HandlerFun
 		}
 		defer bindRequestContext(c, reqCtx)()
 
-		authReq := newAuthHandleRequest(options, func() {
-			if !reqCtx.IsAborted() {
-				reqCtx.Next(c)
+		if options.BeforeAuthHandler != nil {
+			hook := newAuthHandleRequest(options, func() {
+				if !reqCtx.IsAborted() {
+					reqCtx.Next(c)
+				}
+			}, reqCtx.Abort)
+			hook.CheckLogin = req.CheckLogin
+			hook.Permissions = slices.Clone(req.Permissions)
+			hook.Roles = slices.Clone(req.Roles)
+			if runBeforeAuthHandler(c, reqCtx, options, hook) {
+				return
 			}
-		}, func() {
-			reqCtx.Abort()
-		})
-		authReq.CheckLogin = true
-		if runBeforeAuthHandler(c, reqCtx, options, authReq) {
-			return
 		}
 
-		mgr, err := resolveRequestManager(reqCtx, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
+		if needAuth {
+			if err := checkRequest(c, reqCtx, options, options.AuthType, req); err != nil {
+				failAuthentication(c, reqCtx, err, options.FailFunc)
+				return
+			}
 		}
-
-		dCtx := getDTokenContext(reqCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(c, mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			CheckLogin: true,
-			LoginError: derror.ErrTokenExpired,
-		})
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
 		reqCtx.Next(c)
 	}
 }
 
-// AccessMiddleware resolves route rules and checks login, permissions, and roles AccessMiddleware 解析路由规则并校验登录、权限、角色
+// AccessMiddleware resolves dynamic rules once per request. AccessMiddleware 每次请求解析一次动态规则。
 func AccessMiddleware(ctx context.Context, opts ...AuthOption) hertzapp.HandlerFunc {
 	options := defaultAuthOptions()
 	for _, opt := range opts {
@@ -296,164 +305,37 @@ func AccessMiddleware(ctx context.Context, opts ...AuthOption) hertzapp.HandlerF
 		}
 		defer bindRequestContext(c, reqCtx)()
 
-		accessReq := newRouteAccessRequest(options)
+		access := newRouteAccessRequest(options)
 		if options.RouteAccessHandler != nil {
-			options.RouteAccessHandler(c, reqCtx, accessReq)
+			options.RouteAccessHandler(c, reqCtx, access)
+			if reqCtx.IsAborted() {
+				return
+			}
 		}
-
-		if reqCtx.IsAborted() {
-			return
+		if !access.skipAuth {
+			req := authcheck.Request{CheckLogin: true, CheckDisable: access.CheckDisable, LoginError: derror.ErrTokenExpired}
+			if !access.skipPermission {
+				req.Permissions, req.Roles, req.LogicType = access.Permissions, access.Roles, access.LogicType
+			}
+			if err := checkRequest(c, reqCtx, options, access.AuthType, req); err != nil {
+				failAuthentication(c, reqCtx, err, options.FailFunc)
+				return
+			}
 		}
-
-		if accessReq.skipAuth {
-			reqCtx.Next(c)
-			return
-		}
-
-		mgr, err := resolveRequestManager(reqCtx, options.Manager, accessReq.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
-		dCtx := getDTokenContext(reqCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		req := authcheck.Request{
-			TokenValue:   tokenValue,
-			CheckLogin:   true,
-			CheckDisable: accessReq.CheckDisable,
-			LoginError:   derror.ErrTokenExpired,
-		}
-
-		if !accessReq.skipPermission {
-			req.Permissions = append([]string{}, accessReq.Permissions...)
-			req.Roles = append([]string{}, accessReq.Roles...)
-			req.LogicType = accessReq.LogicType
-		}
-
-		_, err = authcheck.Check(c, mgr, req)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
 		reqCtx.Next(c)
 	}
 }
 
-// PermissionMiddleware checks permissions PermissionMiddleware 校验权限
-func PermissionMiddleware(
-	ctx context.Context,
-	permissions []string,
-	opts ...AuthOption,
-) hertzapp.HandlerFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
+// checkRequest binds the selected manager and fills only the request-local copy with the token. checkRequest 绑定选定的 Manager，仅在本次请求的规则副本中填入 Token。
+func checkRequest(c context.Context, reqCtx *hertzapp.RequestContext, options *AuthOptions, authType string, req authcheck.Request) error {
+	mgr, err := resolveRequestManager(reqCtx, options.Manager, authType, options.ManagerResolver)
+	if err != nil {
+		return err
 	}
-
-	return func(c context.Context, reqCtx *hertzapp.RequestContext) {
-		if reqCtx.IsAborted() {
-			return
-		}
-		defer bindRequestContext(c, reqCtx)()
-
-		authReq := newAuthHandleRequest(options, func() {
-			if !reqCtx.IsAborted() {
-				reqCtx.Next(c)
-			}
-		}, func() {
-			reqCtx.Abort()
-		})
-		authReq.Permissions = append([]string{}, permissions...)
-		if runBeforeAuthHandler(c, reqCtx, options, authReq) {
-			return
-		}
-
-		if len(permissions) == 0 {
-			reqCtx.Next(c)
-			return
-		}
-
-		mgr, err := resolveRequestManager(reqCtx, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
-		dCtx := getDTokenContext(reqCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(c, mgr, authcheck.Request{
-			TokenValue:  tokenValue,
-			Permissions: permissions,
-			LogicType:   options.LogicType,
-		})
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
-		reqCtx.Next(c)
-	}
-}
-
-// RoleMiddleware checks roles RoleMiddleware 校验角色
-func RoleMiddleware(
-	ctx context.Context,
-	roles []string,
-	opts ...AuthOption,
-) hertzapp.HandlerFunc {
-	options := defaultAuthOptions()
-	for _, opt := range opts {
-		opt(options)
-	}
-
-	return func(c context.Context, reqCtx *hertzapp.RequestContext) {
-		if reqCtx.IsAborted() {
-			return
-		}
-		defer bindRequestContext(c, reqCtx)()
-
-		authReq := newAuthHandleRequest(options, func() {
-			if !reqCtx.IsAborted() {
-				reqCtx.Next(c)
-			}
-		}, func() {
-			reqCtx.Abort()
-		})
-		authReq.Roles = append([]string{}, roles...)
-		if runBeforeAuthHandler(c, reqCtx, options, authReq) {
-			return
-		}
-
-		if len(roles) == 0 {
-			reqCtx.Next(c)
-			return
-		}
-
-		mgr, err := resolveRequestManager(reqCtx, options.Manager, options.AuthType, options.ManagerResolver)
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
-		dCtx := getDTokenContext(reqCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
-		tokenValue := dCtx.GetTokenValue()
-
-		_, err = authcheck.Check(c, mgr, authcheck.Request{
-			TokenValue: tokenValue,
-			Roles:      roles,
-			LogicType:  options.LogicType,
-		})
-		if err != nil {
-			failAuthentication(c, reqCtx, err, options.FailFunc)
-			return
-		}
-
-		reqCtx.Next(c)
-	}
+	scope := getDTokenContext(reqCtx, mgr).WithCapabilities(options.Capabilities).WithManagerResolver(options.ManagerResolver)
+	req.TokenValue = scope.GetTokenValue()
+	_, err = authcheck.CheckAndGetLoginID(c, mgr, req, authcheck.AccessOptions{})
+	return err
 }
 
 // newAuthHandleRequest creates auth handle request newAuthHandleRequest 创建认证处理请求
@@ -501,16 +383,13 @@ func GetDTokenContext(ctx *hertzapp.RequestContext) (*corecontext.DTokenContext,
 
 // getDTokenContext gets or creates dtoken context getDTokenContext 获取或创建 DToken 上下文
 func getDTokenContext(ctx *hertzapp.RequestContext, mgr *manager.Manager) *corecontext.DTokenContext {
-	if value, exists := ctx.Get(DTokenCtxKey); exists {
-		if dCtx, ok := value.(*corecontext.DTokenContext); ok {
-			if dCtx != nil && dCtx.GetManager() == mgr {
-				return dCtx
-			}
-		}
+	previous, ok := GetDTokenContext(ctx)
+	if ok && previous.GetManager() == mgr {
+		return previous
 	}
 
 	dCtx := corecontext.NewContext(NewHertzContext(ctx), mgr)
-	if previous, ok := GetDTokenContext(ctx); ok {
+	if ok {
 		dCtx.WithManagerResolver(previous.GetManagerResolver())
 	}
 	ctx.Set(DTokenCtxKey, dCtx)

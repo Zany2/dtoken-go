@@ -3,6 +3,7 @@ package kratos
 
 import (
 	"context"
+	"slices"
 
 	derror "github.com/Zany2/dtoken-go/errors"
 	authcheck "github.com/Zany2/dtoken-go/httpauth"
@@ -31,55 +32,41 @@ type Annotation struct {
 
 // GetHandler gets annotation middleware GetHandler 获取注解中间件
 func GetHandler(failFunc FailFunc, annotations ...*Annotation) middleware.Middleware {
+	// Snapshot static rules before the handler is shared by requests. 在请求共享处理器之前保存静态规则快照。
+	invalid := len(annotations) > 0 && annotations[0] == nil
+	var options AuthOptions
+	var req authcheck.Request
+	if len(annotations) > 0 && !invalid && !annotations[0].Ignore {
+		ann := annotations[0]
+		logic := ann.LogicType
+		if logic == "" {
+			logic = LogicAnd
+		}
+		options.AuthType, options.ManagerResolver = ann.AuthType, ann.ManagerResolver
+		req = authcheck.Request{
+			CheckLogin: ann.CheckLogin, CheckDisable: ann.CheckDisable,
+			Permissions: slices.Clone(ann.CheckPermission), Roles: slices.Clone(ann.CheckRole),
+			LogicType: logic, LoginError: derror.ErrNotLogin,
+		}
+	}
+	req.CheckLogin = authcheck.NeedAuth(req)
+
 	return func(next middleware.Handler) middleware.Handler {
-		return func(ctx context.Context, req any) (any, error) {
+		return func(ctx context.Context, payload any) (any, error) {
 			if isRequestAborted(ctx) {
 				return nil, nil
 			}
-			if len(annotations) > 0 && annotations[0] == nil {
+			if invalid {
 				return nil, dispatchFail(ctx, failFunc, derror.ErrInvalidParam)
 			}
-			if len(annotations) > 0 && annotations[0].Ignore {
-				return next(ctx, req)
-			}
-
-			// Apply defaults to a request-local copy, never to shared route configuration. 仅在请求内副本上应用默认值，不修改共享路由配置。
-			ann := Annotation{LogicType: LogicAnd}
-			if len(annotations) > 0 {
-				ann = *annotations[0]
-				if ann.LogicType == "" {
-					ann.LogicType = LogicAnd
+			if req.CheckLogin {
+				var err error
+				ctx, err = checkRequest(ctx, &options, options.AuthType, req)
+				if err != nil {
+					return nil, dispatchFail(ctx, failFunc, err)
 				}
 			}
-
-			needAuth := ann.CheckLogin || ann.CheckDisable || len(ann.CheckPermission) > 0 || len(ann.CheckRole) > 0
-			if !needAuth {
-				return next(ctx, req)
-			}
-
-			mgr, err := resolveRequestManager(ctx, nil, ann.AuthType, ann.ManagerResolver)
-			if err != nil {
-				return nil, dispatchFail(ctx, failFunc, err)
-			}
-
-			dCtx, ctx := getDTokenContext(ctx, mgr)
-			dCtx.WithManagerResolver(ann.ManagerResolver)
-			tokenValue := dCtx.GetTokenValue()
-
-			_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-				TokenValue:   tokenValue,
-				CheckLogin:   true,
-				CheckDisable: ann.CheckDisable,
-				Permissions:  ann.CheckPermission,
-				Roles:        ann.CheckRole,
-				LogicType:    ann.LogicType,
-				LoginError:   derror.ErrNotLogin,
-			})
-			if err != nil {
-				return nil, dispatchFail(ctx, failFunc, err)
-			}
-
-			return next(ctx, req)
+			return next(ctx, payload)
 		}
 	}
 }
@@ -165,27 +152,16 @@ func GetLoginIDFromRequest(ctx context.Context, authType ...string) (string, err
 
 // IsLoginFromRequest checks login state from request context IsLoginFromRequest 从请求上下文检查登录状态
 func IsLoginFromRequest(ctx context.Context, authType ...string) bool {
-	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
-	if err != nil {
-		return false
-	}
-
-	dCtx, ctx := getDTokenContext(ctx, mgr)
-	_, err = authcheck.Check(ctx, mgr, authcheck.Request{
-		TokenValue: dCtx.GetTokenValue(),
-		CheckLogin: true,
-	})
-	return err == nil
+	dCtx, ctx, err := requestScope(ctx, authType...)
+	return err == nil && dCtx.Auth().IsLogin(ctx)
 }
 
 // GetTokenFromRequest gets token from request context GetTokenFromRequest 从请求上下文获取 Token
 func GetTokenFromRequest(ctx context.Context, authType ...string) string {
-	mgr, err := resolveRequestManager(ctx, nil, firstAuthType(authType...))
+	dCtx, _, err := requestScope(ctx, authType...)
 	if err != nil {
 		return ""
 	}
-
-	dCtx, _ := getDTokenContext(ctx, mgr)
 	return dCtx.GetTokenValue()
 }
 

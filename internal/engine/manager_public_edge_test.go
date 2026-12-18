@@ -523,7 +523,8 @@ func TestManagerRefreshRevokeWrapsStorageErrors(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTestManager(t, nil)
 	refreshToken := "revoke-storage-error"
-	if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(refreshToken), RefreshTokenInfo{}, time.Minute); err != nil {
+	record := refreshTokenRecord{RefreshTokenInfo: RefreshTokenInfo{AuthType: mgr.config.AuthType, LoginID: "account", AccessToken: "access"}, AccessID: "life"}
+	if err := mgr.saveToStorage(ctx, mgr.getRefreshTokenKey(refreshToken), record, time.Minute); err != nil {
 		t.Fatalf("save refresh metadata error = %v", err)
 	}
 	storageErr := errors.New("revoke delete failed")

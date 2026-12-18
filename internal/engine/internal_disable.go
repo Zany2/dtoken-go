@@ -77,13 +77,13 @@ type storedDisableRecord struct {
 // matchesDisableIdentity requires explicit ownership and rejects records from another scope. matchesDisableIdentity 要求明确归属，并拒绝其他作用域的记录。
 func matchesDisableIdentity(actual, expected disableMarker) (bool, error) {
 	if actual.LoginID == "" || actual.Kind == "" {
-		return false, fmt.Errorf("%w: disable marker requires explicit loginId and kind; migrate legacy data offline", derror.ErrInvalidParam)
+		return false, fmt.Errorf("%w: disable marker requires explicit loginId and kind", derror.ErrInvalidParam)
 	}
 	if actual.LoginID != expected.LoginID || actual.Kind != expected.Kind ||
 		actual.Service != expected.Service || actual.Device != expected.Device || actual.DeviceID != expected.DeviceID {
 		return false, nil
 	}
-	// Keep runtime checks consistent with the offline marker validation. 运行时检查与离线封禁记录校验保持一致。
+	// Only service restrictions carry a level. 只有服务封禁可以指定等级。
 	if actual.DisableTime < 0 || actual.Level < 0 || actual.Kind != "service" && actual.Level != 0 {
 		return false, derror.ErrInvalidParam
 	}
@@ -109,7 +109,7 @@ func (m *Manager) saveDisableMarker(ctx context.Context, key string, marker disa
 	return m.saveToStorage(ctx, key, marker, expiration)
 }
 
-// loadDisableRecord reads one canonical key without probing legacy candidates. loadDisableRecord 只读取一个规范键，不探测旧键候选。
+// loadDisableRecord verifies the owner of the canonical key. loadDisableRecord 校验规范键对应封禁记录的归属。
 func (m *Manager) loadDisableRecord(ctx context.Context, key string, expected disableMarker) (*storedDisableRecord, error) {
 	var marker disableMarker
 	exists, err := m.loadDisableMarker(ctx, key, &marker)

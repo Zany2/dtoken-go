@@ -12,7 +12,7 @@ import (
 	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
-const tokenRecordPrefix = "dtk:2:" // tokenRecordPrefix identifies the compact detail format. tokenRecordPrefix 标识紧凑详情格式。
+const tokenRecordPrefix = "dtg:d:v1:" // tokenRecordPrefix identifies the compact detail format. tokenRecordPrefix 标识紧凑详情格式。
 
 // encodeTokenRecord encodes fixed credential fields without serializing extension data. encodeTokenRecord 编码固定凭据字段，不序列化扩展数据。
 func encodeTokenRecord(record *tokenRecord) string {
@@ -78,10 +78,15 @@ func decodeTokenRecord(data string) (*tokenRecord, error) {
 	return record, nil
 }
 
-// validTokenRecordFields checks fields shared by compact records and legacy Codec payloads. validTokenRecordFields 校验紧凑记录与旧 Codec 载荷共有的字段。
+// validAccessID keeps the lifecycle identifier separate from the unrestricted LoginID. validAccessID 确保登录批次标识与允许包含分隔符的 LoginID 可明确区分。
+func validAccessID(id string) bool {
+	return id != "" && !strings.ContainsAny(id, ":\n")
+}
+
+// validTokenRecordFields requires the complete v1 identity and terminal binding. validTokenRecordFields 要求完整的 v1 身份和终端关联。
 func validTokenRecordFields(record *tokenRecord) bool {
-	return record.LoginID != "" && record.CreateTime >= 0 && record.TerminalIndex >= 0 &&
-		record.Timeout >= -1 && record.ActiveTimeout >= -1 && (!record.HasExtra || record.AccessID != "")
+	return record.AuthType != "" && record.LoginID != "" && validAccessID(record.AccessID) &&
+		record.CreateTime >= 0 && record.TerminalIndex > 0 && validIssuedLifetime(record.Timeout) && record.ActiveTimeout >= -1
 }
 
 // loadTokenExtra loads extensions only for operations returning or copying token details. loadTokenExtra 仅为返回或复制 Token 详情的操作加载扩展数据。
@@ -111,8 +116,7 @@ func (m *Manager) loadTokenExtra(ctx context.Context, record *tokenRecord) error
 
 // prepareTokenRecord saves extensions using optional pre-encoded bytes; an omitted argument invokes Codec. prepareTokenRecord 保存扩展数据，可传入预编码字节；省略参数时调用 Codec。
 func (m *Manager) prepareTokenRecord(ctx context.Context, record *tokenRecord, expiration time.Duration, encodedExtra ...[]byte) error {
-	// Login or offline migration assigns identity before any runtime write. 登录或离线迁移在运行时写入前分配身份标识。
-	if record == nil || record.AccessID == "" || strings.Contains(record.AccessID, "\n") || record.LoginID == "" || record.AuthType != m.config.AuthType {
+	if record == nil || record.AuthType != m.config.AuthType || !validTokenRecordFields(record) {
 		return derror.ErrInvalidToken
 	}
 

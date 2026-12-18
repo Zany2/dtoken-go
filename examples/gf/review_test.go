@@ -46,7 +46,7 @@ func TestRouteAccessUsesMatchedRoute(t *testing.T) {
 	for _, path := range []string{"/admin", "/articles", "/access/admin", "/access/articles", "/access//admin", "/access//articles", "//access/admin/"} {
 		assertGFResponse(t, requestGF(s, http.MethodGet, path, "", token), http.StatusForbidden, dterror.CodePermissionDenied)
 	}
-	for _, target := range []string{"/access/admin", "/access/articles", "/access//admin"} {
+	for _, target := range []string{"/admin", "/articles", "/access/admin", "/access/articles", "/access//admin"} {
 		for _, credential := range []string{"", token} {
 			req := httptest.NewRequest(http.MethodGet, "/access/public", nil)
 			req.Header.Set(ghttp.HeaderXUrlPath, target)
@@ -68,6 +68,48 @@ func TestRouteAccessUsesMatchedRoute(t *testing.T) {
 	}
 	for _, path := range []string{"/admin", "/articles", "/access/admin", "/access/articles", "/access//admin", "/access//articles"} {
 		assertGFResponse(t, requestGF(s, http.MethodGet, path, "", token), http.StatusOK, dterror.CodeSuccess)
+	}
+}
+
+// gfAccessStorage counts foreground reads for the example's default namespace. gfAccessStorage 统计示例默认认证体系的前台读取次数。
+type gfAccessStorage struct {
+	dt2.Storage
+	tokens, details, sessions int
+}
+
+// Get separates credential and Session reads from restriction checks. Get 分别统计凭据和 Session 读取，排除封禁查询。
+func (s *gfAccessStorage) Get(ctx context.Context, key string) (any, error) {
+	switch {
+	case strings.Contains(key, ":token:"):
+		s.tokens++
+	case strings.Contains(key, ":token-detail:"):
+		s.details++
+	case strings.Contains(key, ":session:"):
+		s.sessions++
+	}
+	return s.Storage.Get(ctx, key)
+}
+
+// TestGFRouteAccessReads verifies each protected route resolves its token and grants once. TestGFRouteAccessReads 验证各受保护路由只读取一次凭据和授权数据。
+func TestGFRouteAccessReads(t *testing.T) {
+	storage := &gfAccessStorage{Storage: dt3.NewStorage()}
+	auth, err := dtoken.NewBuilder().Storage(storage).AutoRenew(false).AsyncEvent(false).IsPrintBanner(false).BuildInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(auth.Close)
+	s := newGFServer(t, func(s *ghttp.Server) {
+		if err := registerRoutes(s, auth); err != nil {
+			t.Fatal(err)
+		}
+	})
+	pair := decodeGFPair(t, requestGF(s, http.MethodPost, "/login", "username=alice&password=123456", ""))
+	for _, path := range []string{"/me", "/admin", "/articles", "/access/me", "/access/admin", "/access/articles"} {
+		storage.tokens, storage.details, storage.sessions = 0, 0, 0
+		assertGFResponse(t, requestGF(s, http.MethodGet, path, "", pair.AccessToken), http.StatusOK, dterror.CodeSuccess)
+		if storage.tokens != 1 || storage.details != 1 || storage.sessions != 1 {
+			t.Errorf("%s reads: token=%d detail=%d session=%d, want one each", path, storage.tokens, storage.details, storage.sessions)
+		}
 	}
 }
 
@@ -194,6 +236,9 @@ func TestAccountAndDeviceRestrictions(t *testing.T) {
 	if err := mgr.DisableDeviceAndDeviceID(ctx, "alice", "web", "gf-example", time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	for _, path := range []string{"/me", "/admin", "/articles", "/access/me", "/access/admin", "/access/articles"} {
+		assertGFResponse(t, requestGF(s, http.MethodGet, path, "", pair.AccessToken), http.StatusForbidden, dterror.CodeAccountDisabled)
+	}
 	assertGFResponse(t, requestGF(s, http.MethodPost, "/login", "username=alice&password=123456", ""), http.StatusForbidden, dterror.CodeAccountDisabled)
 	assertGFResponse(t, requestGF(s, http.MethodPost, "/refresh", "refreshToken="+pair.RefreshToken, ""), http.StatusForbidden, dterror.CodeAccountDisabled)
 	if err := mgr.UntieDeviceAndDeviceID(ctx, "alice", "web", "gf-example"); err != nil {
@@ -243,6 +288,11 @@ func TestStorageFailuresStayServerErrors(t *testing.T) {
 				{http.MethodPost, "/logout", ""},
 			} {
 				rec := requestGF(s, tc.method, tc.path, tc.body, "some-token")
+				// Binding alone supplies no verified account, so /me stops before any storage lookup. 仅绑定上下文没有已验证账号，/me 在访问存储之前返回。
+				if !withAuth && tc.path == "/me" {
+					assertGFResponse(t, rec, http.StatusUnauthorized, dterror.CodeNotLogin)
+					continue
+				}
 				assertGFResponse(t, rec, http.StatusInternalServerError, dterror.CodeServerError)
 				if strings.Contains(rec.Body.String(), "private storage") || !strings.Contains(rec.Body.String(), "internal server error") {
 					t.Fatalf("unsafe server response: %s", rec.Body.String())

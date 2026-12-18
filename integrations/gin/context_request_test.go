@@ -1,6 +1,7 @@
 package gin
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,6 +39,10 @@ func TestGinContextRequestAndResponse(t *testing.T) {
 	body, err := ctx.GetBody()
 	if err != nil || string(body) != "hello" {
 		t.Fatalf("GetBody() = %q, %v, want hello", body, err)
+	}
+	body, err = io.ReadAll(c.Request.Body)
+	if err != nil || string(body) != "hello" {
+		t.Fatalf("downstream body = %q, %v", body, err)
 	}
 	if got := ctx.GetClientIP(); got == "" {
 		t.Fatal("GetClientIP() returned empty value")

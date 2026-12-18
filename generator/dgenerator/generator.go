@@ -123,18 +123,13 @@ func (g *Generator) GetLoginInfoFromJWT(tokenStr string) (loginID, device, devic
 		return "", "", "", fmt.Errorf("loginId must be a non-empty string in token claims")
 	}
 
-	// Missing device claims remain compatible with older tokens; malformed values do not. 兼容旧 Token 缺失设备声明，但拒绝类型错误的值。
-	if value, exists := claims["device"]; exists {
-		device, ok = value.(string)
-		if !ok {
-			return "", "", "", fmt.Errorf("device must be a string in token claims")
-		}
+	device, ok = claims["device"].(string)
+	if !ok {
+		return "", "", "", fmt.Errorf("device must be a string in token claims")
 	}
-	if value, exists := claims["deviceId"]; exists {
-		deviceID, ok = value.(string)
-		if !ok {
-			return "", "", "", fmt.Errorf("deviceId must be a string in token claims")
-		}
+	deviceID, ok = claims["deviceId"].(string)
+	if !ok {
+		return "", "", "", fmt.Errorf("deviceId must be a string in token claims")
 	}
 
 	return loginID, device, deviceID, nil

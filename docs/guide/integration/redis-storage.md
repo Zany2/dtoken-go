@@ -152,7 +152,7 @@ Login state, session data, permissions, and roles use Redis. Nonce, OAuth2, Tick
 Core storage keys use a unified format. Namespace components are escaped independently; see [Namespace Rules](../reference/configuration.md#namespace-rules).
 
 ```text
-encoded KeyPrefix + encoded AuthType + v2: + businessPrefix + businessID
+encoded KeyPrefix + encoded AuthType + v1: + businessPrefix + businessID
 ```
 
 With default configuration:
@@ -165,22 +165,22 @@ AuthType  = auth:
 Common key examples:
 
 ```text
-dtoken:auth:v2:token:{token}                         -> lightweight identity/state mapping
-dtoken:auth:v2:token-detail:{accessID}               -> fixed-field details
-dtoken:auth:v2:token-extra:{accessID}                -> Extra
-dtoken:auth:v2:session:{loginID}                     -> session info
-dtoken:auth:v2:renew:{token}                         -> renew interval marker
-dtoken:auth:v2:active:{token}                        -> last activity time and per-login policy
-dtoken:auth:v2:refresh:{refreshToken}                -> refresh credential
-dtoken:auth:v2:refresh:token:{token}                 -> access-to-refresh link
-dtoken:auth:v2:disable:{loginID}                     -> account disable info
-dtoken:auth:v2:disable:service:{loginID}:{service}   -> service disable info
-dtoken:auth:v2:disable:device:{loginID}:{device}     -> device disable info
-dtoken:auth:v2:disable:device:id:{loginID}:{device}:{deviceID} -> individual device restriction
-dtoken:auth:v2:oauth2:client:{clientID}              -> OAuth2 client
+dtoken:auth:v1:token:{token}                         -> dtg:v1:<accessID>:<loginID> (active)
+dtoken:auth:v1:token-detail:{accessID}               -> dtg:d:v1:...
+dtoken:auth:v1:token-extra:{accessID}                -> Extra
+dtoken:auth:v1:session:{loginID}                     -> session info
+dtoken:auth:v1:renew:{token}                         -> renew interval marker
+dtoken:auth:v1:active:{token}                        -> last activity time and per-login policy
+dtoken:auth:v1:refresh:{refreshToken}                -> refresh credential
+dtoken:auth:v1:refresh:token:{token}                 -> access-to-refresh link
+dtoken:auth:v1:disable:{loginID}                     -> account disable info
+dtoken:auth:v1:disable:service:{loginID}:{service}   -> service disable info
+dtoken:auth:v1:disable:device:{loginID}:{device}     -> device disable info
+dtoken:auth:v1:disable:device:id:{loginID}:{device}:{deviceID} -> individual device restriction
+dtoken:auth:v1:oauth2:client:{clientID}              -> OAuth2 client
 ```
 
-Keys are created as needed. `token-detail` and `token-extra` use the login generation `accessID`. Only a non-nil `Extra` creates an extension record. Restriction keys escape backslashes and colons in account, service and device fields. The format is internal. Review [offline migration](../../design/namespace-copy.md) before upgrading.
+Keys are created as needed. `token-detail` and `token-extra` use the login generation `accessID`. Only a non-nil `Extra` creates an extension record. Restriction keys escape backslashes and colons in account, service and device fields. The format is internal.
 
 | Keys | Lifetime and cleanup |
 | --- | --- |
@@ -197,11 +197,11 @@ These rules describe successful operations. Multi-key writes are sequential and 
 Multiple auth systems are isolated by `AuthType`. The same Redis DB may contain:
 
 ```text
-dtoken:user-auth:v2:token:{token}
-dtoken:user-auth:v2:session:{loginID}
+dtoken:user-auth:v1:token:{token}
+dtoken:user-auth:v1:session:{loginID}
 
-dtoken:admin-auth:v2:token:{token}
-dtoken:admin-auth:v2:session:{loginID}
+dtoken:admin-auth:v1:token:{token}
+dtoken:admin-auth:v1:session:{loginID}
 ```
 
 The same `loginID` under different `AuthType` values is independent. Tokens, sessions, permissions, roles, disable data, and OAuth2 data are all separated by auth type.

@@ -96,7 +96,7 @@ The suite covers:
 The test only deletes keys under its own randomly generated prefix. It does not delete other prefixes, for example:
 
 ```text
-dtoken:gin-core-flow:v2:oauth2:client:demo-client
+dtoken:gin-core-flow:v1:oauth2:client:demo-client
 ```
 
 That kind of key usually comes from manually running the example server or from older test runs.

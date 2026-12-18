@@ -12,7 +12,6 @@ import (
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
 	manager "github.com/Zany2/dtoken-go/internal/engine"
-	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
 // TestMsgPackManagerDisableOwnership verifies flat disable fields and private ownership survive encoding. TestMsgPackManagerDisableOwnership 验证平铺封禁字段及内部归属经过编码后保持有效。
@@ -31,7 +30,7 @@ func TestMsgPackManagerDisableOwnership(t *testing.T) {
 		t.Fatalf("service metadata = %+v, %v", info, err)
 	}
 	if mgr.IsDisableService(ctx, `a\:b`, "pay") {
-		t.Fatal("MsgPack ownership was lost during legacy lookup")
+		t.Fatal("MsgPack disable lookup lost account ownership")
 	}
 	if err := mgr.UntieService(ctx, `a\:b`, "pay"); err != nil || !mgr.IsDisableService(ctx, "a:b", "pay") {
 		t.Fatalf("foreign service untie affected owner: %v", err)
@@ -55,91 +54,53 @@ func TestMsgPackManagerDisableOwnership(t *testing.T) {
 	}
 }
 
-// TestMsgPackManagerRefreshRecords verifies current and migrated records support refresh with MsgPack details. TestMsgPackManagerRefreshRecords 验证当前及迁移后的记录支持携带 MsgPack 详情的刷新操作。
+// TestMsgPackManagerRefreshRecords verifies token and terminal metadata survive refresh. TestMsgPackManagerRefreshRecords 验证刷新保留令牌和终端元数据。
 func TestMsgPackManagerRefreshRecords(t *testing.T) {
 	ctx := context.Background()
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%v", legacy), func(t *testing.T) {
-			cfg := config.DefaultConfig()
-			cfg.IsLog, cfg.IsPrintBanner, cfg.AsyncEvent, cfg.AutoRenew = false, false, false, false
-			cfg.Timeout, cfg.RefreshTokenTimeout = 60, 120
-			cfg.ActiveTimeout, cfg.RenewInterval = config.NoLimit, config.NoLimit
-			storage := &codecManagerStorage{items: make(map[string]codecManagerEntry)}
-			codec := NewMsgPackSerializer()
-			mgr := manager.NewManager(cfg, &codecManagerGenerator{}, storage, codec, adapter.NewNopLogger(), nil, nil)
-			t.Cleanup(mgr.CloseManager)
-			tokenExtra := map[string]any{"kind": "token"}
-			terminalExtra := map[string]any{"kind": "terminal"}
-			pair, err := mgr.LoginWithRefreshTokenOptions(ctx, manager.RefreshTokenOptions{LoginOptions: manager.LoginOptions{
-				LoginID: "msgpack-manager", Device: "web", DeviceID: "browser", Extra: tokenExtra, TerminalExtra: terminalExtra,
-			}})
-			if err != nil {
-				t.Fatalf("login with MsgPack error = %v", err)
-			}
-			if err = mgr.RenewTimeout(ctx, pair.AccessToken, 2*time.Minute); err != nil {
-				t.Fatalf("manual renewal error = %v", err)
-			}
-			shared, err := mgr.Login(ctx, pair.LoginID, "web", "browser")
-			if err != nil || shared != pair.AccessToken {
-				t.Fatalf("shared login = %q, %v, want %q", shared, err, pair.AccessToken)
-			}
-			wantTerminalExtra := terminalExtra
-			if legacy {
-				// Convert a legacy snapshot before publishing credentials to the current namespace. 将旧快照转换后再向当前命名空间发布凭据。
-				currentConfig := mgr.GetConfig()
-				namespace := utils.StorageNamespace(currentConfig.KeyPrefix, currentConfig.AuthType)
-				accessKey := config.TokenKeyPrefix + pair.AccessToken
-				refreshKey := manager.RefreshTokenKeyPrefix + pair.RefreshToken
-				access, err := mgr.GetTokenInfo(ctx, pair.AccessToken)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var refresh manager.RefreshTokenInfo
-				raw, err := utils.ToBytes(storage.items[namespace+refreshKey].value)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err = codec.Decode(raw, &refresh); err != nil {
-					t.Fatal(err)
-				}
-				values := make(map[string]any)
-				for key, value := range map[string]any{accessKey: access, refreshKey: refresh} {
-					values[key], err = codec.Encode(value)
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
-				changes, err := manager.UpgradeTokenSnapshot(ctx, codec, currentConfig.AuthType, values)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for key, change := range changes {
-					storage.items[namespace+key] = codecManagerEntry{value: change.Value, expires: storage.items[namespace+change.TTLSource].expires}
-				}
-				wantTerminalExtra = nil
-			}
-			next, err := mgr.RefreshToken(ctx, pair.RefreshToken)
-			if err != nil {
-				t.Fatalf("refresh with MsgPack error = %v", err)
-			}
-			info, err := mgr.GetTokenInfo(ctx, next.AccessToken)
-			if err != nil || !reflect.DeepEqual(info.Extra, tokenExtra) {
-				t.Fatalf("rotated token metadata = %+v, %v", info, err)
-			}
-			terminal, err := mgr.GetTerminalInfoByToken(ctx, next.AccessToken)
-			if err != nil || !reflect.DeepEqual(terminal.Extra, wantTerminalExtra) {
-				t.Fatalf("rotated terminal metadata = %+v, %v, want %+v", terminal, err, wantTerminalExtra)
-			}
-			if err = mgr.CheckLogin(ctx, pair.AccessToken); !errors.Is(err, derror.ErrInvalidToken) {
-				t.Fatalf("old access state = %v, want ErrInvalidToken", err)
-			}
-			if err = mgr.RevokeRefreshToken(ctx, next.RefreshToken); err != nil {
-				t.Fatalf("revoke with MsgPack error = %v", err)
-			}
-			if err = mgr.CheckLogin(ctx, next.AccessToken); !errors.Is(err, derror.ErrInvalidToken) {
-				t.Fatalf("revoked access state = %v, want ErrInvalidToken", err)
-			}
-		})
+	cfg := config.DefaultConfig()
+	cfg.IsLog, cfg.IsPrintBanner, cfg.AsyncEvent, cfg.AutoRenew = false, false, false, false
+	cfg.Timeout, cfg.RefreshTokenTimeout = 60, 120
+	cfg.ActiveTimeout, cfg.RenewInterval = config.NoLimit, config.NoLimit
+	storage := &codecManagerStorage{items: make(map[string]codecManagerEntry)}
+	codec := NewMsgPackSerializer()
+	mgr := manager.NewManager(cfg, &codecManagerGenerator{}, storage, codec, adapter.NewNopLogger(), nil, nil)
+	t.Cleanup(mgr.CloseManager)
+	tokenExtra := map[string]any{"kind": "token"}
+	terminalExtra := map[string]any{"kind": "terminal"}
+	pair, err := mgr.LoginWithRefreshTokenOptions(ctx, manager.RefreshTokenOptions{LoginOptions: manager.LoginOptions{
+		LoginID: "msgpack-manager", Device: "web", DeviceID: "browser", Extra: tokenExtra, TerminalExtra: terminalExtra,
+	}})
+	if err != nil {
+		t.Fatalf("login with MsgPack error = %v", err)
+	}
+	if err = mgr.RenewTimeout(ctx, pair.AccessToken, 2*time.Minute); err != nil {
+		t.Fatalf("manual renewal error = %v", err)
+	}
+	shared, err := mgr.Login(ctx, pair.LoginID, "web", "browser")
+	if err != nil || shared != pair.AccessToken {
+		t.Fatalf("shared login = %q, %v, want %q", shared, err, pair.AccessToken)
+	}
+	wantTerminalExtra := terminalExtra
+	next, err := mgr.RefreshToken(ctx, pair.RefreshToken)
+	if err != nil {
+		t.Fatalf("refresh with MsgPack error = %v", err)
+	}
+	info, err := mgr.GetTokenInfo(ctx, next.AccessToken)
+	if err != nil || !reflect.DeepEqual(info.Extra, tokenExtra) {
+		t.Fatalf("rotated token metadata = %+v, %v", info, err)
+	}
+	terminal, err := mgr.GetTerminalInfoByToken(ctx, next.AccessToken)
+	if err != nil || !reflect.DeepEqual(terminal.Extra, wantTerminalExtra) {
+		t.Fatalf("rotated terminal metadata = %+v, %v, want %+v", terminal, err, wantTerminalExtra)
+	}
+	if err = mgr.CheckLogin(ctx, pair.AccessToken); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("old access state = %v, want ErrInvalidToken", err)
+	}
+	if err = mgr.RevokeRefreshToken(ctx, next.RefreshToken); err != nil {
+		t.Fatalf("revoke with MsgPack error = %v", err)
+	}
+	if err = mgr.CheckLogin(ctx, next.AccessToken); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("revoked access state = %v, want ErrInvalidToken", err)
 	}
 }
 

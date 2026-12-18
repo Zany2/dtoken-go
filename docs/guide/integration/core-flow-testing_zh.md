@@ -96,7 +96,7 @@ dt-gcf-<当前实例的 32 位十六进制字符串>:*
 当前测试只删除自身随机前缀下的 key。其它前缀不会删除，例如：
 
 ```text
-dtoken:gin-core-flow:v2:oauth2:client:demo-client
+dtoken:gin-core-flow:v1:oauth2:client:demo-client
 ```
 
 这类 key 通常来自手动启动示例服务，或旧版本测试遗留。

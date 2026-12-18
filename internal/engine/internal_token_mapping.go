@@ -10,8 +10,8 @@ import (
 	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
-const tokenMappingPrefix = "dtm:2:" // tokenMappingPrefix identifies the mode-free primary record. tokenMappingPrefix 标识不含活跃模式的主记录。
-const tokenRevokedPrefix = "dtr:1:" // tokenRevokedPrefix retains ownership for revoked credentials. tokenRevokedPrefix 为已撤销凭据保留归属信息。
+const tokenMappingPrefix = "dtg:v1:"   // tokenMappingPrefix identifies the normal primary record. tokenMappingPrefix 标识正常主记录。
+const tokenRevokedPrefix = "dtg:r:v1:" // tokenRevokedPrefix keeps revoked records outside the normal prefix. tokenRevokedPrefix 将撤销记录与正常主记录隔离。
 
 // tokenMapping stores identity and revocation only; activity policy lives in the activity record. tokenMapping 仅存身份与撤销状态，活跃策略保存在活跃记录中。
 type tokenMapping struct {
@@ -26,7 +26,7 @@ func encodeTokenMapping(record *tokenRecord) string {
 	if record.Revoked {
 		prefix = tokenRevokedPrefix
 	}
-	return prefix + record.AccessID + "\n" + record.LoginID
+	return prefix + record.AccessID + ":" + record.LoginID
 }
 
 // storedTokenString accepts the string and byte representations supported by storage adapters. storedTokenString 接受存储适配器支持的字符串和字节表示。
@@ -63,8 +63,9 @@ func readTokenMapping(value any) (tokenMapping, error) {
 		}
 	}
 
-	accessID, loginID, ok := strings.Cut(payload, "\n")
-	if !ok || accessID == "" || loginID == "" {
+	// Only AccessID is delimiter-free. LoginID may itself contain colons. 仅 AccessID 不含分隔符，LoginID 可包含冒号。
+	accessID, loginID, ok := strings.Cut(payload, ":")
+	if !ok || accessID == "" || loginID == "" || strings.Contains(accessID, "\n") {
 		return tokenMapping{}, derror.ErrInvalidToken
 	}
 	return tokenMapping{accessID: accessID, loginID: loginID, revoked: revoked}, nil

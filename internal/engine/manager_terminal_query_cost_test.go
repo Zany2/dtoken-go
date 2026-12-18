@@ -234,13 +234,13 @@ func BenchmarkScopedTerminalQueries(b *testing.B) {
 			if i%10 == 0 {
 				device = "web"
 			}
-			sess.TerminalInfos[i] = TerminalInfo{LoginID: sess.LoginID, Device: device, DeviceID: "a", Token: fmt.Sprint(i)}
+			sess.TerminalInfos[i] = TerminalInfo{LoginID: sess.LoginID, Device: device, DeviceID: "a", Token: fmt.Sprint(i), Index: int64(i + 1)}
 			// Half of the selected entries have expired primary keys. 选中条目中一半的主键已过期。
 			if i%20 == 0 {
 				record := &tokenRecord{TokenInfo: TokenInfo{
 					AuthType: mgr.config.AuthType, LoginID: sess.LoginID, Device: device, DeviceID: "a",
 					Timeout: config.NoLimit, ActiveTimeout: config.NoLimit,
-				}, AccessID: fmt.Sprint(i)}
+				}, AccessID: fmt.Sprint(i), TerminalIndex: sess.TerminalInfos[i].Index}
 				if err := storeTestTokenRecord(ctx, mgr, sess.TerminalInfos[i].Token, record, 0); err != nil {
 					b.Fatal(err)
 				}

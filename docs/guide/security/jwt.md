@@ -38,7 +38,7 @@ The current generator writes claims like:
 }
 ```
 
-The built-in generator includes `loginId`, `device`, `deviceId` and `iat`, adding `exp` only for a positive global `Timeout`. Each independent issuance includes a random `jti` to distinguish tokens generated within the same second. Older tokens without `jti` remain readable.
+The built-in generator includes `loginId`, `device`, `deviceId` and `iat`, adding `exp` only for a positive global `Timeout`. Each independent issuance includes a random `jti` to distinguish tokens generated within the same second.
 
 ## Basic Usage
 
@@ -139,7 +139,7 @@ When `TokenStyleJWT` is enabled, explicitly configure `JwtSecretKey`. Empty or w
 
 The builder rejects these invalid keys during configuration validation. Direct JWT generation, parsing, and validation through `dgenerator` also return parameter errors. Tokens previously signed with the default key no longer pass JWT validation; configure a new key and log in again.
 
-The generator only signs and accepts `HS256`, rejecting `HS384`, `HS512`, and other algorithms. `GetLoginInfoFromJWT` accepts older tokens without `device` or `deviceId` and returns empty strings for missing fields. Present fields must be strings; `null` and other types return errors.
+The generator signs and accepts only `HS256`. `GetLoginInfoFromJWT` requires a nonempty string `loginId` and string claims `device` and `deviceId`. Empty device strings are valid. Missing fields, `null` and other types return errors.
 
 ### Do Not Treat It As Fully Stateless
 

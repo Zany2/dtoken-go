@@ -18,7 +18,7 @@ import (
 func TestCompactTokenRecordFormat(t *testing.T) {
 	want := tokenRecord{
 		TokenInfo: TokenInfo{AuthType: "user:体系", LoginID: "id:\x00用户", Device: "web:端", DeviceID: "", CreateTime: 42, Timeout: -1, ActiveTimeout: -1},
-		AccessID:  "access:id", TerminalIndex: 7, Revoked: true, HasExtra: true,
+		AccessID:  "access-id", TerminalIndex: 7, Revoked: true, HasExtra: true,
 	}
 	encoded := encodeTokenRecord(&want)
 	got, err := decodeTokenRecord(encoded)
@@ -31,8 +31,8 @@ func TestCompactTokenRecordFormat(t *testing.T) {
 		}
 	}
 	for _, malformed := range []string{
-		strings.Replace(encoded, "dtk:2:", "dtk:3:", 1), encoded + "tail",
-		"dtk:2:9999999999999999999999999:", "dtk:2:-1:x",
+		strings.Replace(encoded, "dtg:d:v1:", "dtg:d:v9:", 1), encoded + "tail",
+		"dtg:d:v1:9999999999999999999999999:", "dtg:d:v1:-1:x",
 		strings.Replace(encoded, "42:-1:", "9223372036854775808:-1:", 1),
 		encoded[:len(encoded)-2] + "4:",
 	} {
@@ -43,9 +43,13 @@ func TestCompactTokenRecordFormat(t *testing.T) {
 	for _, mutate := range []func(*tokenRecord){
 		func(r *tokenRecord) { r.LoginID = "" },
 		func(r *tokenRecord) { r.AccessID = "" },
+		func(r *tokenRecord) { r.AccessID = "a:b" },
+		func(r *tokenRecord) { r.AuthType = "" },
+		func(r *tokenRecord) { r.TerminalIndex = 0 },
 		func(r *tokenRecord) { r.CreateTime = -1 },
 		func(r *tokenRecord) { r.TerminalIndex = -1 },
 		func(r *tokenRecord) { r.Timeout = -2 },
+		func(r *tokenRecord) { r.Timeout = 0 },
 		func(r *tokenRecord) { r.ActiveTimeout = -2 },
 	} {
 		invalid := want
@@ -273,7 +277,7 @@ func TestCompactTokenCollisionCleansOnlyNewExtra(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			candidate := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "new", Extra: map[string]any{"owner": "new"}}, AccessID: "candidate-lifecycle"}
+			candidate := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "new", Timeout: 60, Extra: map[string]any{"owner": "new"}}, AccessID: "candidate-lifecycle", TerminalIndex: 1}
 			for _, prepared := range []bool{false, true} {
 				var encodedExtra [][]byte
 				if prepared {
@@ -341,41 +345,88 @@ func TestCompactTokenRejectsLegacyPayload(t *testing.T) {
 // TestCompactTokenRequiresRuntimeIdentity checks invalid credentials never fall back to Codec decoding. TestCompactTokenRequiresRuntimeIdentity 检查无效凭据不会回退到 Codec 解码。
 func TestCompactTokenRequiresRuntimeIdentity(t *testing.T) {
 	ctx := context.Background()
-	for _, scenario := range []string{"anonymous", "missing namespace", "foreign namespace", "malformed", "unknown version"} {
+	for _, scenario := range []string{"anonymous", "foreign lifecycle", "foreign account", "missing namespace", "foreign namespace", "zero lifetime", "malformed", "unknown version"} {
 		t.Run(scenario, func(t *testing.T) {
 			mgr := newTestManager(t, nil)
-			record := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "identity"}, AccessID: "lifecycle"}
+			record := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "identity", Timeout: 60}, AccessID: "lifecycle", TerminalIndex: 1}
+			primaryKey, detailKey := mgr.getTokenKey("token"), mgr.getTokenDetailKey(record.AccessID)
+			if err := mgr.storage.Set(ctx, primaryKey, encodeTokenMapping(&record), time.Minute); err != nil {
+				t.Fatal(err)
+			}
 			switch scenario {
 			case "anonymous":
 				record.AccessID = ""
+			case "foreign lifecycle":
+				record.AccessID = "other"
+			case "foreign account":
+				record.LoginID = "other"
 			case "missing namespace":
 				record.AuthType = ""
 			case "foreign namespace":
 				record.AuthType = "foreign:"
+			case "zero lifetime":
+				record.Timeout = 0
 			}
 			data := encodeTokenRecord(&record)
 			if scenario == "malformed" {
 				data = "{"
 			} else if scenario == "unknown version" {
-				data = strings.Replace(data, "dtk:2:", "dtk:3:", 1)
+				data = strings.Replace(data, "dtg:d:v1:", "dtg:d:v9:", 1)
 			}
-			if err := mgr.storage.Set(ctx, mgr.getTokenKey("invalid"), data, time.Minute); err != nil {
+			if err := mgr.storage.Set(ctx, detailKey, data, time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			storage := &managerGetCountingStorage{Storage: mgr.storage}
 			codec := &managerValidationCountingCodec{Codec: mgr.serializer}
 			mgr.storage, mgr.serializer = storage, codec
-			if mgr.IsLogin(ctx, "invalid") {
-				t.Fatal("invalid credential accepted")
+
+			// Lightweight checks read only the valid primary mapping. 轻量校验仅读取有效主映射。
+			if !mgr.IsLogin(ctx, "token") || mgr.CheckLogin(ctx, "token") != nil || storage.getCount(detailKey) != 0 {
+				t.Fatal("login checks depended on token details")
 			}
-			if err := mgr.CheckLogin(ctx, "invalid"); !errors.Is(err, derror.ErrInvalidToken) {
-				t.Fatalf("CheckLogin = %v, want ErrInvalidToken", err)
+			if info, err := mgr.GetTokenInfo(ctx, "token"); info != nil || !errors.Is(err, derror.ErrInvalidToken) {
+				t.Fatalf("GetTokenInfo = %+v, %v", info, err)
 			}
-			if storage.getCount(mgr.getTokenKey("invalid")) != 2 || codec.tokens.Load() != 0 || codec.sessions.Load() != 0 || codec.extras.Load() != 0 {
+			if storage.getCount(primaryKey) != 3 || storage.getCount(detailKey) != 1 || codec.tokens.Load() != 0 || codec.sessions.Load() != 0 || codec.extras.Load() != 0 {
 				t.Fatal("invalid credential used fallback reads or Codec decoding")
 			}
 		})
 	}
+}
+
+// TestTokenRenewalRequiresIssuedLifetime checks that a zero option is resolved once and never inferred from storage. TestTokenRenewalRequiresIssuedLifetime 验证登录时解析默认有效期，续期时不为存储记录补值。
+func TestTokenRenewalRequiresIssuedLifetime(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t, func(cfg *config.Config) { cfg.Timeout = 120 })
+	token, err := mgr.LoginWithOptions(ctx, LoginOptions{LoginID: "issued-timeout", Timeout: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := mgr.getTokenRecord(ctx, token)
+	if err != nil || record.Timeout != 120 || record.ActiveTimeout != 0 {
+		t.Fatalf("issued record = %+v, %v", record, err)
+	}
+
+	record.Timeout = 0
+	detailKey := mgr.getTokenDetailKey(record.AccessID)
+	if err := mgr.storage.Set(ctx, detailKey, encodeTokenRecord(record), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	before := captureTerminalLifecycle(t, mgr, ctx, []string{mgr.getTokenKey(token), detailKey, mgr.getSessionKey(record.LoginID)})
+	events := registerTerminalLifecycleEvents(mgr)
+	if err := mgr.RenewTimeout(ctx, token, time.Hour); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("manual renewal = %v", err)
+	}
+	if err := mgr.LoginByToken(ctx, token); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("forced renewal = %v", err)
+	}
+	if err := mgr.saveTokenRecord(ctx, token, record, time.Hour); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("invalid write = %v", err)
+	}
+	if len(events()) != 0 {
+		t.Fatal("rejected lifetime emitted events")
+	}
+	assertTerminalLifecycleUnchanged(t, mgr, ctx, before)
 }
 
 // TestCompactTokenWritesRejectMissingIdentity checks rejection precedes primary and extension writes. TestCompactTokenWritesRejectMissingIdentity 检查缺失身份在主记录及扩展写入前被拒绝。
@@ -383,7 +434,7 @@ func TestCompactTokenWritesRejectMissingIdentity(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTestManager(t, nil)
 	for _, extra := range []map[string]any{nil, {"payload": "value"}} {
-		record := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "anonymous", Extra: extra}}
+		record := tokenRecord{TokenInfo: TokenInfo{AuthType: mgr.config.AuthType, LoginID: "anonymous", Timeout: 60, Extra: extra}, TerminalIndex: 1}
 		if saved, err := mgr.createTokenRecord(ctx, "anonymous", &record, time.Minute); saved || !errors.Is(err, derror.ErrInvalidToken) {
 			t.Fatalf("create anonymous = %v, %v", saved, err)
 		}

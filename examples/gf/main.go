@@ -53,20 +53,18 @@ func registerRoutes(s *ghttp.Server, authInstance *dtoken.Auth) error {
 		group.POST("/refresh", handleRefresh)
 	})
 
+	access := gfdt.AccessMiddleware(ctx, gfdt.WithFailFunc(handleAuthFail), gfdt.WithRouteAccessHandler(resolveRouteAccess))
 	s.Group("/", func(group *ghttp.RouterGroup) {
-		group.Middleware(gfdt.AccessMiddleware(ctx, gfdt.WithFailFunc(handleAuthFail), gfdt.WithRouteAccessHandler(resolveRouteAccess)))
+		group.Middleware(access)
 		group.GET("/me", handleMe)
 		group.GET("/introspect", handleIntrospect)
-		group.GET("/admin", gfdt.CheckRoleMiddleware(ctx, []string{"admin"}, handleAdmin, handleAuthFail))
-		group.GET("/articles", gfdt.CheckPermissionMiddleware(ctx, []string{"article:read"}, handleArticles, handleAuthFail))
+		group.GET("/admin", handleAdmin)
+		group.GET("/articles", handleArticles)
 		group.POST("/logout", handleLogout)
 	})
 
 	s.Group("/access", func(group *ghttp.RouterGroup) {
-		group.Middleware(gfdt.AccessMiddleware(ctx,
-			gfdt.WithRouteAccessHandler(resolveRouteAccess),
-			gfdt.WithFailFunc(handleAuthFail),
-		))
+		group.Middleware(access)
 		group.GET("/public", handleAccessPublic)
 		group.GET("/me", handleMe)
 		group.GET("/articles", handleArticles)
@@ -156,18 +154,15 @@ func handleMe(r *ghttp.Request) {
 		return
 	}
 
-	loginID, err := dCtx.Auth().GetLoginID(r.Context())
+	ctx := r.Context()
+	loginID, err := gfdt.GetCurrentLoginIDByCtx(ctx)
 	if err != nil {
 		handleAuthFail(r, err)
 		return
 	}
 
-	roles, err := dCtx.Access().GetRoles(r.Context())
-	if err != nil {
-		handleAuthFail(r, err)
-		return
-	}
-	permissions, err := dCtx.Access().GetPermissions(r.Context())
+	// Query the verified account in the same namespace without validating the token again. 在同一认证体系下按已验证的账号查询，避免重复校验 Token。
+	roles, permissions, err := dCtx.GetManager().GetRolesAndPermissions(ctx, loginID)
 	if err != nil {
 		handleAuthFail(r, err)
 		return
@@ -229,9 +224,9 @@ func resolveRouteAccess(_ context.Context, r *ghttp.Request, req *gfdt.RouteAcce
 		req.SkipAuth()
 	case "/access/me":
 		req.SkipPermission()
-	case "/access/articles":
+	case "/articles", "/access/articles":
 		req.RequirePermissions("article:read")
-	case "/access/admin":
+	case "/admin", "/access/admin":
 		req.RequireRoles("admin")
 	}
 }

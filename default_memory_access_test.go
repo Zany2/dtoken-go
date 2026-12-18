@@ -20,6 +20,22 @@ func TestDefaultMemoryAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("RolesAndPermissions", func(t *testing.T) {
+		if _, err := LoginID(ctx, "profile"); err != nil {
+			t.Fatal(err)
+		}
+		if err := AddRoles(ctx, RoleOptions{LoginID: "profile", Role: "reader"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := AddPermissions(ctx, PermissionOptions{LoginID: "profile", Permission: "read"}); err != nil {
+			t.Fatal(err)
+		}
+		roles, permissions, err := GetRolesAndPermissions(ctx, "profile")
+		if err != nil || !slices.Equal(roles, []string{"reader"}) || !slices.Equal(permissions, []string{"read"}) {
+			t.Fatalf("roles=%v permissions=%v error=%v", roles, permissions, err)
+		}
+	})
+
 	t.Run("Permissions", func(t *testing.T) {
 		if err := AddPermissions(ctx, PermissionOptions{LoginID: "user", Permissions: []string{"read"}}); err != nil {
 			t.Fatal(err)

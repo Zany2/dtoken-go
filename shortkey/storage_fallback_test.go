@@ -31,7 +31,7 @@ func TestCreateFallbackPreservesExistingKey(t *testing.T) {
 	if constructorErr != nil {
 		t.Fatal(constructorErr)
 	}
-	first := &ShortKey{Key: "same", AuthType: "test", LoginID: "original", Status: StatusConfirmed}
+	first := &ShortKey{Key: "same", AuthType: "test", LoginID: "original", Status: StatusConfirmed, ExpiresAt: time.Now().Add(time.Minute)}
 	if saved, err := mgr.saveIfAbsent(ctx, first, time.Minute); err != nil || !saved {
 		t.Fatalf("first save = %v, %v", saved, err)
 	}

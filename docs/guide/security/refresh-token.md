@@ -72,13 +72,15 @@ The refresh token is independent from the old access token TTL. After natural ac
 
 If the access record contains a retirement marker and the reverse lookup still points to the supplied refresh credential, rotation consumes the credential, removes its lookup and returns `ErrInvalidRefreshToken` without issuing a new pair. Markers carry no lifecycle ID. Without a matching lookup, a later login’s marker does not block an independent older refresh credential. An unrecognized access record or missing or damaged details for the same lifecycle cause an error before consumption.
 
-Rotation preserves the login-time `Extra` (token data) and `TerminalExtra` (terminal data) separately, including when the old access token and Session have expired. Terminal data is stored as an optional field in the internal refresh record; existing public types and storage keys are unchanged. Older records without this field remain usable, but rotate without terminal extension data.
+Rotation preserves the login-time `Extra` (token data) and `TerminalExtra` (terminal data) separately, including when the old access token and Session have expired. Terminal data is stored as an optional field in the internal refresh record; existing public types and storage keys are unchanged.
 
 New logins have a random lifecycle identity in the internal access record, also saved with the refresh record. Renewal and shared login preserve it. Reusing the same access-token text, even within one second, creates a different identity: rotating or revoking an old refresh token must not remove the new login, its metadata, or its refresh binding. Cleanup rechecks this identity under the account lock; if the access record is already absent or inactive, it skips access-side cleanup. Expired terminal entries remain subject to normal session expiration or pruning.
 
 A fresh login that reuses expired access-token text detaches the old reverse index while preserving the old lifecycle's independently valid refresh credential. Issuing or logging out the new login cannot revoke that credential through the old index; later rotation of the old credential still follows the current login policy.
 
-Legacy pairs must be converted with PrepareAuthUpgrade before switching to the versioned namespace. Offline conversion matches anonymous pairs by account, device, and creation time on a best-effort basis, then assigns lifecycle identities; it cannot reconstruct identities never stored by the old version. Runtime access records require a nonempty lifecycle identity and the current AuthType, and legacy Token payloads are rejected without Codec decoding. Refresh metadata still uses Codec. All writers sharing the logical authentication system must switch together. This does not introduce distributed transactions or require CAS support from custom storage.
+The refresh record must carry the current `AuthType` and a nonempty `AccessID`. Rotation matches the account and login lifecycle by `LoginID` and `AccessID`. A subsequent login reusing the same token text has a different `AccessID`.
+
+Rotation checks the lifetimes saved at issuance. Both `AccessTTL` and `ExpiresIn` must be positive seconds or `-1` for unlimited lifetime. `ActiveTTL` accepts `0` to inherit the configured policy, `-1` to disable idle expiry, or positive seconds. Invalid lifetimes return `ErrInvalidRefreshToken` without consuming the refresh credential.
 
 ## Revoke Flow
 

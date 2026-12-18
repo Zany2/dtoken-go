@@ -4,12 +4,12 @@ package beego
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 
 	adapter "github.com/Zany2/dtoken-go/contract"
 	derror "github.com/Zany2/dtoken-go/errors"
+	"github.com/Zany2/dtoken-go/internal/utils"
 	beegocontext "github.com/beego/beego/v2/server/web/context"
 )
 
@@ -62,7 +62,7 @@ func (b *BeegoContext) GetMethod() string {
 
 // GetPath implements adapter.RequestContext GetPath 实现 adapter.RequestContext 接口
 func (b *BeegoContext) GetPath() string {
-	return b.c.Request.URL.Path
+	return requestPath(b.c)
 }
 
 // GetQuery implements adapter.RequestContext GetQuery 实现 adapter.RequestContext 接口
@@ -112,17 +112,12 @@ func (b *BeegoContext) GetPostForm(key string) string {
 // GetBody implements adapter.RequestContext GetBody 实现 adapter.RequestContext 接口
 func (b *BeegoContext) GetBody() ([]byte, error) {
 	if len(b.c.Input.RequestBody) > 0 {
-		return append([]byte{}, b.c.Input.RequestBody...), nil
+		return bytes.Clone(b.c.Input.RequestBody), nil
 	}
-	if b.c.Request == nil || b.c.Request.Body == nil {
+	if b.c.Request == nil {
 		return nil, nil
 	}
-	body, err := io.ReadAll(b.c.Request.Body)
-	if err != nil {
-		return nil, err
-	}
-	b.c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	return body, nil
+	return utils.ReadAndRestoreBody(&b.c.Request.Body)
 }
 
 // GetURL implements adapter.RequestContext GetURL 实现 adapter.RequestContext 接口

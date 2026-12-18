@@ -302,7 +302,7 @@ func (m *Manager) runLoginMaintenance(tokenValue string, identity loginIdentity,
 		if refreshActive {
 			var expiration *time.Duration
 			if renewed {
-				ttl := m.resolveTokenExpiration(latestTokenInfo)
+				ttl := storageExpiration(latestTokenInfo.Timeout)
 				expiration = &ttl
 			}
 			if err := m.writeLoginActivityLocked(bg, tokenValue, generation, override, storedAt, expiration); err != nil {
@@ -310,7 +310,7 @@ func (m *Manager) runLoginMaintenance(tokenValue string, identity loginIdentity,
 				return
 			}
 		} else if renewed {
-			if err := m.setStoredLifetime(bg, m.getActiveKey(tokenValue), m.resolveTokenExpiration(latestTokenInfo)); err != nil {
+			if err := m.setStoredLifetime(bg, m.getActiveKey(tokenValue), storageExpiration(latestTokenInfo.Timeout)); err != nil {
 				m.logger.Errorf("manager.runLoginMaintenance: failed to renew activity policy, error=%v", err)
 				return
 			}

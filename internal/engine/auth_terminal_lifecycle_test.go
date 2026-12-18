@@ -338,11 +338,11 @@ func TestManagerDirectRetirementRejectsSwapBeforeValidation(t *testing.T) {
 	}
 }
 
-// TestManagerMigratedTerminalLifecycleFallback verifies migrated records without terminal indexes support cleanup. TestManagerMigratedTerminalLifecycleFallback 验证迁移后无终端序号的记录支持终端清理。
-func TestManagerMigratedTerminalLifecycleFallback(t *testing.T) {
+// TestManagerRejectsMissingTerminalIndex verifies incomplete details cannot identify a terminal. TestManagerRejectsMissingTerminalIndex 验证缺失序号的详情不能关联终端。
+func TestManagerRejectsMissingTerminalIndex(t *testing.T) {
 	ctx := context.Background()
 	mgr := newTerminalLifecycleTestManager(t, nil)
-	token, err := mgr.LoginWithOptions(ctx, LoginOptions{LoginID: "legacy-terminal", Token: "legacy-terminal-token", Device: "web", DeviceID: "browser"})
+	token, err := mgr.LoginWithOptions(ctx, LoginOptions{LoginID: "missing-index", Token: "missing-index-token", Device: "web", DeviceID: "browser"})
 	if err != nil {
 		t.Fatalf("login error = %v", err)
 	}
@@ -352,21 +352,10 @@ func TestManagerMigratedTerminalLifecycleFallback(t *testing.T) {
 	}
 	record.TerminalIndex = 0
 	if err = updateTestTokenRecord(ctx, mgr, token, record); err != nil {
-		t.Fatalf("save legacy token record error = %v", err)
+		t.Fatal(err)
 	}
-	sess, err := mgr.getSession(ctx, record.LoginID)
-	if err != nil {
-		t.Fatalf("get session error = %v", err)
-	}
-	destroyed, timedOut, err := mgr.pruneExpiredTerminals(ctx, sess, nil)
-	if err != nil || destroyed || len(timedOut) != 0 || len(sess.TerminalInfos) != 1 {
-		t.Fatalf("legacy cleanup = %v, %+v, %+v, %v", destroyed, timedOut, sess.TerminalInfos, err)
-	}
-	if err = mgr.Logout(ctx, token); err != nil {
-		t.Fatalf("legacy Logout() error = %v", err)
-	}
-	if mgr.storage.Exists(ctx, mgr.getTokenKey(token)) {
-		t.Fatal("legacy token record remains after logout")
+	if _, err = mgr.getTokenRecord(ctx, token); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("missing terminal index = %v", err)
 	}
 }
 

@@ -29,6 +29,7 @@ Build registers automatically; duplicate names return errors.ErrManagerAlreadyRe
 | Terminate by criteria | `auth.Logout` / `auth.Kickout` / `auth.Replace` with `dtoken.LogoutOptions` |
 | Mutate permissions and check one permission | `auth.AddPermissions` / `auth.RemovePermissions` / `auth.CheckPermission` with `dtoken.PermissionOptions` |
 | Mutate roles and check one role | `auth.AddRoles` / `auth.RemoveRoles` / `auth.CheckRole` with `dtoken.RoleOptions` |
+| Read account roles and permissions together | `roles, permissions, err := auth.GetRolesAndPermissions(ctx, loginID)` |
 | Boolean permission and role checks | `auth.HasPermission(ctx, loginID, permission)` / `auth.HasRole(ctx, loginID, role)` |
 | Disable an account, service, or device | `auth.Disable` / `auth.DisableService` / `auth.DisableDevice` with their typed options |
 | Query and persist session data | `auth.GetSession` / `auth.SetSessionValue` / `auth.GetSessionValue` |

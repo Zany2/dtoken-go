@@ -318,14 +318,12 @@ func (m *Manager) save(ctx context.Context, ticket *Ticket, timeout time.Duratio
 	}
 
 	// Clamp storage TTL after encoding so state writes cannot extend the precise deadline. 编码后按精确截止时间限制存储 TTL，避免状态回写延长有效期。
-	if !ticket.ExpiresAt.IsZero() {
-		ttl := remainingDuration(ticket)
-		if ttl <= 0 {
-			return ErrTicketExpired
-		}
-		if timeout <= 0 || ttl < timeout {
-			timeout = ttl
-		}
+	ttl := remainingDuration(ticket)
+	if ttl <= 0 {
+		return ErrTicketExpired
+	}
+	if timeout <= 0 || ttl < timeout {
+		timeout = ttl
 	}
 
 	if err = m.storage.Set(ctx, m.getTicketKey(ticket.Ticket), encoded, timeout); err != nil {
@@ -359,7 +357,7 @@ func (m *Manager) decode(value any, ticketValue string) (*Ticket, error) {
 	if err = m.serializer.Decode(rawData, &ticket); err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
-	// Match the same optional trailing separator as storage keys, including existing payloads. 与存储键保持相同的可选末尾分隔符语义，并兼容已有载荷。
+	// Use the same AuthType normalization as the storage key. 使用与存储键一致的 AuthType 规范化规则。
 	if ticket.Ticket != ticketValue || strings.TrimSuffix(ticket.AuthType, ":") != strings.TrimSuffix(m.authType, ":") {
 		return nil, ErrInvalidTicket
 	}
@@ -368,7 +366,7 @@ func (m *Manager) decode(value any, ticketValue string) (*Ticket, error) {
 
 // checkAlive validates ticket state and expiration. checkAlive 校验 Ticket 状态与有效期。
 func (m *Manager) checkAlive(ticket *Ticket, now time.Time) error {
-	if ticket == nil || ticket.Ticket == "" {
+	if ticket == nil || ticket.Ticket == "" || ticket.ExpiresAt.IsZero() {
 		return ErrInvalidTicket
 	}
 	switch ticket.Status {
@@ -382,7 +380,7 @@ func (m *Manager) checkAlive(ticket *Ticket, now time.Time) error {
 	default:
 		return ErrInvalidTicket
 	}
-	if expiresAt := expirationTime(ticket); !expiresAt.IsZero() && !now.Before(expiresAt) {
+	if !now.Before(ticket.ExpiresAt) {
 		return ErrTicketExpired
 	}
 	return nil
@@ -416,23 +414,9 @@ func checkConstraints(ticket *Ticket, opts ValidateOptions) error {
 	return nil
 }
 
-// expirationTime reads the precise deadline with compatibility for legacy payloads. expirationTime 读取精确截止时间，并兼容旧版载荷。
-func expirationTime(ticket *Ticket) time.Time {
-	if ticket == nil {
-		return time.Time{}
-	}
-	if !ticket.ExpiresAt.IsZero() {
-		return ticket.ExpiresAt
-	}
-	if ticket.ExpiresIn > 0 {
-		return time.Unix(ticket.CreateTime+ticket.ExpiresIn, 0)
-	}
-	return time.Time{}
-}
-
 // remainingDuration calculates the remaining ticket lifetime. remainingDuration 计算 Ticket 剩余有效期。
 func remainingDuration(ticket *Ticket) time.Duration {
-	ttl := time.Until(expirationTime(ticket))
+	ttl := time.Until(ticket.ExpiresAt)
 	if ttl <= 0 {
 		return 0
 	}

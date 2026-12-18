@@ -1,20 +1,25 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/Zany2/dtoken-go/config"
+	derror "github.com/Zany2/dtoken-go/errors"
 	"github.com/Zany2/dtoken-go/internal/utils"
+	"github.com/Zany2/dtoken-go/storage/memory"
 )
 
 // TestManagerNamespaceConstruction verifies stable key boundaries and configuration snapshots. TestManagerNamespaceConstruction 验证固定键边界与配置快照。
 func TestManagerNamespaceConstruction(t *testing.T) {
 	for _, input := range []struct{ prefix, authType, want string }{
-		{"dtoken:", "user:", "dtoken:user:v2:"},
-		{"app:", "admin:user:", `app:admin\:user:v2:`},
-		{"app:admin:", "user:", `app\:admin:user:v2:`},
-		{`tenant\blue:`, `admin\ops:`, `tenant\\blue:admin\\ops:v2:`},
-		{"应用:", "用户:", "应用:用户:v2:"},
+		{"dtoken:", "user:", "dtoken:user:v1:"},
+		{"app:", "admin:user:", `app:admin\:user:v1:`},
+		{"app:admin:", "user:", `app\:admin:user:v1:`},
+		{`tenant\blue:`, `admin\ops:`, `tenant\\blue:admin\\ops:v1:`},
+		{"应用:", "用户:", "应用:用户:v1:"},
 	} {
 		t.Run(input.want, func(t *testing.T) {
 			cfg := config.DefaultConfig()
@@ -29,6 +34,7 @@ func TestManagerNamespaceConstruction(t *testing.T) {
 			}
 			for _, key := range []struct{ got, suffix string }{
 				{mgr.getTokenKey("credential"), config.TokenKeyPrefix + "credential"},
+				{mgr.getTokenDetailKey("life"), "token-detail:life"},
 				{mgr.getTokenExtraKey("life"), "token-extra:life"},
 				{mgr.getSessionKey("user"), SessionKeyPrefix + "user"},
 				{mgr.getRenewKey("credential"), RenewKeyPrefix + "credential"},
@@ -45,6 +51,53 @@ func TestManagerNamespaceConstruction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestManagerIgnoresOtherStorageVersions verifies a miss never probes or migrates another namespace. TestManagerIgnoresOtherStorageVersions 验证当前键缺失时不探测或迁移其他版本的数据。
+func TestManagerIgnoresOtherStorageVersions(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.DefaultConfig()
+	cfg.KeyPrefix, cfg.AuthType = "app:", "user:"
+	base := memory.NewStorage()
+	storage := &managerGetCountingStorage{Storage: base}
+	mgr := NewManager(cfg, nil, storage, managerTestCodec{}, nil, nil, nil)
+	t.Cleanup(mgr.CloseManager)
+
+	suffixes := []string{config.TokenKeyPrefix + "token", SessionKeyPrefix + "user", RefreshTokenKeyPrefix + "refresh", DisableKeyPrefix + "user"}
+	var keys []string
+	for _, prefix := range []string{"app:user:", "app:user:v2:"} {
+		for _, suffix := range suffixes {
+			key := prefix + suffix
+			if err := base.Set(ctx, key, "dtg:v1:life:user", time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			keys = append(keys, key)
+		}
+	}
+
+	if err := mgr.CheckLogin(ctx, "token"); !errors.Is(err, derror.ErrInvalidToken) {
+		t.Fatalf("CheckLogin = %v", err)
+	}
+	if _, err := mgr.GetSession(ctx, "user"); !errors.Is(err, derror.ErrSessionNotFound) {
+		t.Fatalf("GetSession = %v", err)
+	}
+	if _, err := mgr.RefreshToken(ctx, "refresh"); !errors.Is(err, derror.ErrInvalidRefreshToken) {
+		t.Fatalf("RefreshToken = %v", err)
+	}
+	if err := mgr.CheckDisable(ctx, "user"); err != nil {
+		t.Fatalf("CheckDisable = %v", err)
+	}
+	for _, key := range keys {
+		if storage.getCount(key) != 0 || !base.Exists(ctx, key) {
+			t.Errorf("unexpected access or deletion of %q", key)
+		}
+	}
+	for _, suffix := range suffixes {
+		key := "app:user:v1:" + suffix
+		if storage.getCount(key) != 1 || base.Exists(ctx, key) {
+			t.Errorf("expected a single read with no write for %q", key)
+		}
 	}
 }
 

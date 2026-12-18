@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -263,7 +262,7 @@ func (s *OAuth2Server) ExchangeCodeForTokenWithPKCE(ctx context.Context, code, c
 		return nil, derror.ErrInvalidGrantType
 	}
 
-	authCode, err := s.getAuthorizationCode(ctx, code)
+	authCode, snapshot, err := s.getAuthorizationCode(ctx, code)
 	if err != nil {
 		return nil, err
 	}
@@ -293,46 +292,56 @@ func (s *OAuth2Server) ExchangeCodeForTokenWithPKCE(ctx context.Context, code, c
 	if err = verifyCodeChallenge(authCode.CodeChallenge, authCode.CodeChallengeMethod, codeVerifier); err != nil {
 		return nil, err
 	}
-	if err = s.markAuthorizationCodeUsed(ctx, authCode); err != nil {
+	if err = s.markAuthorizationCodeUsed(ctx, authCode, snapshot); err != nil {
 		return nil, err
 	}
 
 	return s.generateAccessToken(ctx, authCode.UserID, authCode.ClientID, authCode.Scopes)
 }
 
-// getAuthorizationCode loads and validates stored authorization-code metadata. getAuthorizationCode 加载并校验已存储的授权码元数据。
-func (s *OAuth2Server) getAuthorizationCode(ctx context.Context, code string) (*AuthorizationCode, error) {
+// getAuthorizationCode keeps the validated bytes for the atomic claim. getAuthorizationCode 保留校验过的授权码快照供原子领取时核对。
+func (s *OAuth2Server) getAuthorizationCode(ctx context.Context, code string) (*AuthorizationCode, string, error) {
 	if code == "" {
-		return nil, derror.ErrInvalidAuthCode
+		return nil, "", derror.ErrInvalidAuthCode
 	}
 	data, err := s.storage.Get(ctx, s.getCodeKey(code))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
+		return nil, "", fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 	if data == nil {
-		return nil, derror.ErrInvalidAuthCode
+		return nil, "", derror.ErrInvalidAuthCode
 	}
-	return s.decodeAuthorizationCode(data, code)
-}
-
-// decodeAuthorizationCode verifies the identity of a stored authorization code. decodeAuthorizationCode 校验已存储授权码的身份。
-func (s *OAuth2Server) decodeAuthorizationCode(data any, code string) (*AuthorizationCode, error) {
 	rawData, err := utils.ToBytes(data)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
+		return nil, "", fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
 	}
+	snapshot := s.claimSnapshot(rawData)
+	authCode, err := s.decodeAuthorizationCode(rawData, code)
+	return authCode, snapshot, err
+}
+
+// claimSnapshot freezes the bytes before decoding only when the backend returns the consumed record. claimSnapshot 仅在存储能返回实际消费记录时保留解码前的字节快照。
+func (s *OAuth2Server) claimSnapshot(raw []byte) string {
+	if _, ok := s.storage.(adapter.AtomicStorage); ok {
+		return string(raw)
+	}
+	return ""
+}
+
+// decodeAuthorizationCode verifies the identity and deadline of a stored code. decodeAuthorizationCode 校验已存储授权码的身份与截止时间。
+func (s *OAuth2Server) decodeAuthorizationCode(rawData []byte, code string) (*AuthorizationCode, error) {
 	var authCode AuthorizationCode
-	if err = s.serializer.Decode(rawData, &authCode); err != nil {
+	if err := s.serializer.Decode(rawData, &authCode); err != nil {
 		return nil, fmt.Errorf("%w: %v", derror.ErrSerializeFailed, err)
 	}
-	if authCode.Code != code || authCode.ClientID == "" || authCode.UserID == "" {
+	if authCode.Code != code || authCode.ClientID == "" || authCode.UserID == "" || authCode.ExpiresAt.IsZero() {
 		return nil, derror.ErrInvalidAuthCode
 	}
 	return &authCode, nil
 }
 
 // markAuthorizationCodeUsed persists the used state while preserving the remaining TTL. markAuthorizationCodeUsed 保留剩余有效期并持久化已使用状态。
-func (s *OAuth2Server) markAuthorizationCodeUsed(ctx context.Context, authCode *AuthorizationCode) error {
+func (s *OAuth2Server) markAuthorizationCodeUsed(ctx context.Context, authCode *AuthorizationCode, snapshot string) error {
 	if authCode == nil || authCode.Code == "" {
 		return derror.ErrInvalidAuthCode
 	}
@@ -350,11 +359,21 @@ func (s *OAuth2Server) markAuthorizationCodeUsed(ctx context.Context, authCode *
 		if data == nil {
 			return derror.ErrInvalidAuthCode
 		}
-		claimed, err := s.decodeAuthorizationCode(data, authCode.Code)
+		raw, err := utils.ToBytes(data)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
 		}
-		if claimed.Used {
+
+		// Only a changed record needs decoding to distinguish a replay. 仅当记录变化时重新解码，以识别重复兑换。
+		if string(raw) != snapshot {
+			claimed, err := s.decodeAuthorizationCode(raw, authCode.Code)
+			if err != nil {
+				return err
+			}
+			if !claimed.Used {
+				return derror.ErrInvalidAuthCode
+			}
+
 			// Keep the used marker so later requests retain the replay error. 保留已使用记录，使后续请求仍可识别重复兑换。
 			if remaining := remainingAuthCodeDuration(claimed); remaining > 0 {
 				if err = s.storage.Set(ctx, s.getCodeKey(claimed.Code), data, remaining); err != nil {
@@ -387,15 +406,7 @@ func remainingAuthCodeDuration(authCode *AuthorizationCode) time.Duration {
 	if authCode == nil || authCode.ExpiresIn <= 0 {
 		return 0
 	}
-	deadline := authCode.ExpiresAt
-	if deadline.IsZero() {
-		// Keep old records readable without overflowing timestamp addition. 兼容旧记录并避免时间戳相加溢出。
-		if authCode.CreateTime > math.MaxInt64-authCode.ExpiresIn {
-			return 0
-		}
-		deadline = time.Unix(authCode.CreateTime+authCode.ExpiresIn, 0)
-	}
-	ttl := time.Until(deadline)
+	ttl := time.Until(authCode.ExpiresAt)
 	if ttl <= 0 {
 		return 0
 	}
@@ -497,6 +508,7 @@ func (s *OAuth2Server) refreshAccessToken(ctx context.Context, clientID, refresh
 		return nil, fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
 	}
 
+	snapshot := s.claimSnapshot(rawData)
 	var accessTokenInfo AccessToken
 	err = s.serializer.Decode(rawData, &accessTokenInfo)
 	if err != nil {
@@ -535,7 +547,7 @@ func (s *OAuth2Server) refreshAccessToken(ctx context.Context, clientID, refresh
 	if err != nil {
 		return nil, err
 	}
-	if err = s.consumeRefreshToken(ctx, key); err != nil {
+	if err = s.consumeRefreshToken(ctx, key, snapshot); err != nil {
 		_ = s.deleteTokenPair(ctx, token)
 		return nil, err
 	}
@@ -545,14 +557,21 @@ func (s *OAuth2Server) refreshAccessToken(ctx context.Context, clientID, refresh
 	return token, nil
 }
 
-// consumeRefreshToken removes a refresh token with atomic semantics when available. consumeRefreshToken 优先使用原子语义消费刷新令牌。
-func (s *OAuth2Server) consumeRefreshToken(ctx context.Context, key string) error {
+// consumeRefreshToken verifies the consumed record against the validated grant when available. consumeRefreshToken 在存储支持时核对实际消费的记录与已校验授权是否一致。
+func (s *OAuth2Server) consumeRefreshToken(ctx context.Context, key, snapshot string) error {
 	if atomicStorage, ok := s.storage.(adapter.AtomicStorage); ok {
 		value, err := atomicStorage.GetAndDelete(ctx, key)
 		if err != nil {
 			return fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 		}
 		if value == nil {
+			return derror.ErrInvalidRefreshToken
+		}
+		raw, err := utils.ToBytes(value)
+		if err != nil {
+			return fmt.Errorf("%w: %v", derror.ErrTypeConvert, err)
+		}
+		if string(raw) != snapshot {
 			return derror.ErrInvalidRefreshToken
 		}
 		return nil
@@ -758,7 +777,7 @@ func (s *OAuth2Server) isValidGrantType(client *Client, grantType GrantType) boo
 	return false
 }
 
-// normalizeCodeChallengeMethod normalizes the PKCE challenge method. normalizeCodeChallengeMethod 规范化 PKCE 挑战方法。
+// normalizeCodeChallengeMethod applies PKCE defaults at issuance only. normalizeCodeChallengeMethod 仅在签发时应用 PKCE 默认值。
 func normalizeCodeChallengeMethod(codeChallenge, method string) (string, error) {
 	if codeChallenge == "" {
 		if method != "" {
@@ -805,9 +824,9 @@ func validPKCEVerifier(value string) bool {
 
 // verifyCodeChallenge verifies a PKCE verifier against the stored challenge. verifyCodeChallenge 根据已存储挑战校验 PKCE 校验器。
 func verifyCodeChallenge(codeChallenge, method, codeVerifier string) error {
-	method, err := normalizeCodeChallengeMethod(codeChallenge, method)
-	if err != nil {
-		return err
+	// The stored challenge and method must be present together. 已存挑战值与挑战方法必须成对出现。
+	if (codeChallenge == "") != (method == "") {
+		return derror.ErrInvalidAuthCode
 	}
 	if codeChallenge == "" {
 		if codeVerifier != "" {
@@ -815,21 +834,20 @@ func verifyCodeChallenge(codeChallenge, method, codeVerifier string) error {
 		}
 		return nil
 	}
+	if method != CodeChallengeMethodPlain && method != CodeChallengeMethodS256 {
+		return derror.ErrInvalidParam
+	}
 	if !validPKCEVerifier(codeVerifier) {
 		return derror.ErrInvalidCodeVerifier
 	}
-	switch method {
-	case CodeChallengeMethodPlain:
-		if codeVerifier != codeChallenge {
-			return derror.ErrInvalidCodeVerifier
-		}
-	case CodeChallengeMethodS256:
+
+	expected := codeVerifier
+	if method == CodeChallengeMethodS256 {
 		sum := sha256.Sum256([]byte(codeVerifier))
-		if base64.RawURLEncoding.EncodeToString(sum[:]) != codeChallenge {
-			return derror.ErrInvalidCodeVerifier
-		}
-	default:
-		return derror.ErrInvalidParam
+		expected = base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	if expected != codeChallenge {
+		return derror.ErrInvalidCodeVerifier
 	}
 	return nil
 }

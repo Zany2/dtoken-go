@@ -37,6 +37,9 @@ oauth2.GrantTypePassword
 - Access Token：`2` 小时
 - Refresh Token：`30` 天
 
+授权码必须包含精确截止时间 `ExpiresAt`。缺少该字段时返回 `ErrInvalidAuthCode`，到期时返回 `ErrAuthCodeExpired`。存储键已过期消失时，服务端只能识别为无效授权码。
+
+使用 `AtomicStorage` 时，授权码兑换和刷新令牌轮换会核对预检快照与 `GetAndDelete` 实际取出的字节。记录发生变化时，操作失败，已取出的记录不会自动恢复。仍在有效期内的已用授权码会保留使用标记，重复兑换返回 `ErrAuthCodeUsed`。普通存储按顺序执行读取和写入，无法提供跨实例的原子消费保证。
 
 ## 显式组合服务
 
@@ -190,7 +193,7 @@ token, err := service.ExchangeOAuth2CodeForTokenWithPKCE(
 )
 ```
 
-`codeChallengeMethod` 支持 `oauth2.CodeChallengeMethodPlain` 和 `oauth2.CodeChallengeMethodS256`。如果传入了 challenge 但 method 为空，默认按 `plain` 处理。统一令牌入口 `OAuth2Token` 也可以通过 `TokenRequest.CodeVerifier` 处理 `authorization_code` 请求。
+`codeChallengeMethod` 支持 `oauth2.CodeChallengeMethodPlain` 和 `oauth2.CodeChallengeMethodS256`。签发授权码时，传入 challenge 但省略 method 会将 `plain` 写入记录。兑换时，已存的 challenge 和 method 只存在其中一项会返回 `ErrInvalidAuthCode`。统一令牌入口 `OAuth2Token` 也可以通过 `TokenRequest.CodeVerifier` 处理 `authorization_code` 请求。
 
 当前实现仍要求非空客户端密钥，PKCE 不替代客户端身份认证。verifier 和 `plain` challenge 必须为 43–128 个 ASCII 字符，仅允许 `A-Z`、`a-z`、`0-9`、`-`、`.`、`_`、`~`。S256 challenge 必须是 SHA-256 摘要的 43 字符无填充 base64url 编码。challenge 和 verifier 中的空白字符会被拒绝，不再自动裁剪。只提供 method 而没有 challenge，或为未启用 PKCE 的授权码提交 verifier，均会被拒绝。
 
