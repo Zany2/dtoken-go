@@ -9,6 +9,11 @@ import (
 
 // exchangeRequest shares authentication, request limits, policy, and consumption between HTTP and shared-store clients. exchangeRequest 为 HTTP 和共享存储客户端复用认证、请求限制、策略及消费流程。
 func (h *HTTPServer) exchangeRequest(r *http.Request) (*TicketExchangeResult, error) {
+	return h.exchangeRequestWithSessions(r, nil, true)
+}
+
+// exchangeRequestWithSessions keeps local and HTTP resolvers separate. exchangeRequestWithSessions 隔离本地和 HTTP 兑换的中心查询。
+func (h *HTTPServer) exchangeRequestWithSessions(r *http.Request, centers CenterSessionResolver, remote bool) (*TicketExchangeResult, error) {
 	if err := h.initializationError(); err != nil {
 		return nil, err
 	}
@@ -31,7 +36,12 @@ func (h *HTTPServer) exchangeRequest(r *http.Request) (*TicketExchangeResult, er
 	if err := h.verifyRequest(r.Context(), r.Form, ActionToken, true); err != nil {
 		return nil, err
 	}
-	return h.exchangeCredential(r, r.Form)
+	core := h.exchangeCore(r)
+	core.centers = centers
+	if remote && h.options.CheckSign && h.options.EnableSLO {
+		core.httpCenters, _ = h.options.Sessions.(CenterSessionResolver)
+	}
+	return core.exchangeCredential(r.Context(), r.Form)
 }
 
 // exchangeSharedStore runs the existing exchange pipeline locally without sending an HTTP request. exchangeSharedStore 在本地执行既有兑换流程，不发送 HTTP 请求。
@@ -50,7 +60,9 @@ func (c *ClientApp) exchangeSharedStore(ctx context.Context, values url.Values) 
 		return nil, err
 	}
 	if c.config.ExchangeService != nil {
-		return c.config.ExchangeService.Exchange(ctx, values)
+		service := *c.config.ExchangeService
+		service.centers = c.centers
+		return service.Exchange(ctx, values)
 	}
 	target, err := joinURL(c.config.ServerURL, c.config.Endpoints.Token)
 	if err != nil {
@@ -64,7 +76,7 @@ func (c *ClientApp) exchangeSharedStore(ctx context.Context, values url.Values) 
 	}
 	defer request.Body.Close()
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	return c.config.SharedStoreServer.exchangeRequest(request)
+	return c.config.SharedStoreServer.exchangeRequestWithSessions(request, c.centers, false)
 }
 
 // exchangeCore binds shared protocol rules and adapts only the legacy HTTP hook. exchangeCore 绑定共用协议规则，仅适配旧 HTTP 钩子。

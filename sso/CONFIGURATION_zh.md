@@ -37,13 +37,12 @@ HTTP(S) URL 校验拒绝显式空端口、零端口及超出范围的端口。�
 package main
 
 import (
-	"net/http"
-
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // assembleSSO checks configuration and transfers the server lifetime to the caller on success. assembleSSO 检查配置，成功后由调用方管理 Server 生命周期。
-func assembleSSO(resolve sso.LoginIDResolver, exchangeKey, signingKey string) (*sso.Server, http.Handler, *sso.ClientApp, error) {
+func assembleSSO(resolve sso.LoginIDResolver, exchangeKey, signingKey string) (*sso.Server, *gin.Engine, *sso.ClientApp, error) {
 	server := sso.NewServer()
 	options := sso.DefaultHTTPOptions()
 	options.RequestLimits = sso.RequestLimits{MaxQueryBytes: 8 << 10, MaxBodyBytes: 64 << 10}
@@ -104,6 +103,6 @@ func main() {}
 
 全部内联配置通过检查后才开始写注册记录，校验不会向调用方 map 回填客户端 ID。实际注册仍是非事务性的顺序操作：存储故障可能留下部分注册结果，包含对既有记录的覆盖，不执行回滚。构造失败不会关闭传入的 Server、HTTP 客户端或借用存储，应用继续负责资源清理。
 
-旧 `NewClientApp`、`NewHTTPServer`、`RegisterClient` 签名保留。旧 HTTP 构造入口保留路由、参数、防重放及注册错误，自身端点配置无效时不会在组装 mux 时触发 panic。初始化失败时，`Handler()` 返回固定 HTTP 500 响应；端点配置无效或缺少核心对象时，`Register(mux)` 不注册路由。挂载独立处理器前应使用带校验的入口或检查 `InitializationError()`。应用 mux 已有路由造成的外部冲突仍遵循 `http.ServeMux` 的 panic 行为，由应用负责处理。旧构造器不会执行本页列出的全部严格校验。
+`Handler()` 在初始化失败时返回固定响应为 500 的 Gin 引擎。缺少核心对象或端点配置错误时 `Register(router)` 不注册路由。端点只能使用互异的静态路径，解码后也不能包含 Gin 参数标记 `:` 或 `*`。挂载到已有路由前应排除路径冲突，重复注册会触发 Gin 的 panic。
 
 四个 HTTP／Gin 示例均在监听前检查配置。`config_validation_test.go` 补充了写入前拒绝、资源所有权、旧路由入口、注册检查、诊断、组件接入和签名授权／换票流程的回归源码。执行方式见[测试说明](TESTING_zh.md)。

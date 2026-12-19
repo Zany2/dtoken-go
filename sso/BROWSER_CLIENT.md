@@ -1,5 +1,13 @@
 # Browser client integration
 
+All managed deployments support browser and account logout via `ScopedLogoutHandler`. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+
+Pattern three uses `DeploymentHTTP` and `DeploymentConfig.NewBrowserClient` with nil login and logout hooks. Read local sessions with `SharedSessionHandler` or `ResolveSession`. Mount `browser.LogoutCallbackHandler()` on the registered POST route for signed notifications. See the [independent example](examples/independent/README.md).
+
+Pattern two uses `DeploymentSharedStore` and `DeploymentConfig.NewBrowserClient` to create application sessions. Use `SharedSessionHandler` or `ResolveSession` for application and center checks, with nil login and logout hooks. See the [complete example](examples/sharedstore/README.md).
+
+For shared cookies use `DeploymentConfig.NewBrowserClient` with `CallbackHandler(nil)` and `LogoutHandler(nil, true, "/")`. See [pattern one](DEPLOYMENT_MODES.md). The examples below cover credential-based flows.
+
 The same browser handlers support HTTP and shared-store exchange. Set `ClientApp`'s `SharedStoreServer` for local exchange, or `UseHTTPCheck=true` to force HTTP. Both paths share state, PKCE, local-session hooks, and logout. See [deployment patterns](DEPLOYMENT_MODES.md).
 
 `BrowserClient` composes login initiation, browser binding, callback validation, credential exchange/lookup, session deadlines, and logout handlers on top of `ClientApp`. Local sessions remain application-owned: use root `dtoken.Auth` or an existing session system without global registration. Existing low-level APIs remain unchanged.
@@ -29,20 +37,16 @@ if err != nil {
     return err
 }
 
-mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodGet {
-        w.Header().Set("Allow", "GET")
-        http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    if err := browser.BeginLogin(w, r, "/orders", nil); err != nil {
-        http.Error(w, "cannot start login", http.StatusInternalServerError)
+router := gin.New()
+router.GET("/login", func(c *gin.Context) {
+    if err := browser.BeginLogin(c, "/orders", nil); err != nil {
+        c.String(http.StatusInternalServerError, "cannot start login")
     }
 })
-mux.HandleFunc("/sso/callback", browser.CallbackHandler(establishSession))
-mux.HandleFunc("/logout", browser.LogoutHandler(clearSession, false, "/"))
-mux.HandleFunc("/logout-all", browser.LogoutHandler(clearSession, true, "/"))
-mux.HandleFunc("/sso/logout-callback", clientApp.LogoutCallbackHandler(
+router.GET("/sso/callback", browser.CallbackHandler(establishSession))
+router.POST("/logout", browser.LogoutHandler(clearSession, false, "/"))
+router.POST("/logout-all", browser.LogoutHandler(clearSession, true, "/"))
+router.POST("/sso/logout-callback", clientApp.LogoutCallbackHandler(
     func(r *http.Request, callback sso.LogoutCallback) error {
         return revokeLocalSessionsByLoginID(r.Context(), callback.LoginID)
     },
@@ -51,13 +55,13 @@ mux.HandleFunc("/sso/logout-callback", clientApp.LogoutCallbackHandler(
 
 Protected pages check the application's local session first, calling `BeginLogin` only when unauthenticated. Pass an application-local destination as `returnTo` (empty means `/`), plus optional authorization `extra url.Values`. The component replaces `Params.Back` with random state and retains the business destination exclusively in server-side storage.
 
-Gin can use `gin.WrapF(browser.CallbackHandler(...))` and `gin.WrapF(browser.LogoutHandler(...))`, or pass `c.Writer` and `c.Request` through an adapter. Frameworks do not need their own copies of state verification and exchange logic.
+The routes accept Gin handlers directly. For manual callback handling use `browser.CompleteLogin(c)`.
 
 ## Application session hooks
 
 ```go
-func establishSession(w http.ResponseWriter, r *http.Request, result *sso.BrowserLoginResult) error
-func clearSession(w http.ResponseWriter, r *http.Request) error
+func establishSession(c *gin.Context, result *sso.BrowserLoginResult) error
+func clearSession(c *gin.Context) error
 ```
 
 - Establish a session using `result.Identity.LoginID`, scopes, and metadata. Both the server-side session deadline and cookie deadline must be bounded by `result.ExpiresAt`; cookies alone do not enforce server-side expiration. Subsequent automatic renewal must not exceed that deadline.
@@ -95,7 +99,7 @@ Destinations must be application-local paths such as `/orders?id=1`. Absolute UR
 
 ## Example and verification
 
-The standard-library client includes an optional full integration, preserving its original default entry point. Run manually from the workspace root:
+The `sso_client` example includes an optional full integration, preserving its original default entry point. Run manually from the workspace root:
 
 ```powershell
 go run ./examples/sso_client -browser-flow

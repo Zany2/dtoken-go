@@ -15,6 +15,7 @@ import (
 	"github.com/Zany2/dtoken-go/contract"
 	"github.com/Zany2/dtoken-go/sso"
 	redisstore "github.com/Zany2/dtoken-go/storage/redis"
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
@@ -50,35 +51,37 @@ func run(ctx context.Context, role string) error {
 	defer app.close()
 	server := &http.Server{Addr: cfg.listen, Handler: app.handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	log.Printf("SSO %s listening on %s; public origin %s", cfg.role, cfg.listen, cfg.publicURL)
-	return serve(ctx, server)
+	return serve(ctx, server, &app.drain)
 }
 
-// serve stops admission and waits for handlers after connection closure so storage outlives in-flight operations. serve 停止接收请求并在连接关闭后等待处理器返回，确保存储生命周期覆盖在途操作。
-func serve(ctx context.Context, server *http.Server) error {
-	var active sync.WaitGroup
-	var mu sync.Mutex
-	accepting := true
-	handler := server.Handler
-	if handler == nil {
-		handler = http.DefaultServeMux
+// requestDrain tracks Gin handlers until storage can be released. requestDrain 跟踪 Gin 处理器，确保退出后再释放存储。
+type requestDrain struct {
+	mu       sync.Mutex
+	stopping bool
+	active   sync.WaitGroup
+}
+
+// track excludes new requests once shutdown starts. track 停机开始后拒绝新请求。
+func (d *requestDrain) track(c *gin.Context) {
+	d.mu.Lock()
+	if d.stopping {
+		d.mu.Unlock()
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
 	}
-	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		if !accepting {
-			mu.Unlock()
-			http.Error(w, "server shutting down", http.StatusServiceUnavailable)
-			return
-		}
-		active.Add(1)
-		mu.Unlock()
-		defer active.Done()
-		handler.ServeHTTP(w, r)
-	})
-	stopAdmission := func() { mu.Lock(); accepting = false; mu.Unlock() }
+	d.active.Add(1)
+	d.mu.Unlock()
+	defer d.active.Done()
+	c.Next()
+}
+
+// serve retains transport timeouts and waits for Gin handlers after connections close. serve 保留传输超时并在关闭连接后等待 Gin 处理器退出。
+func serve(ctx context.Context, server *http.Server, drain *requestDrain) error {
+	stopAdmission := func() { drain.mu.Lock(); drain.stopping = true; drain.mu.Unlock() }
 	defer func() {
 		stopAdmission()
 		_ = server.Close()
-		active.Wait()
+		drain.active.Wait()
 	}()
 
 	result := make(chan error, 1)

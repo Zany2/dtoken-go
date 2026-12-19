@@ -113,7 +113,7 @@ func TestRequestLimitsRepeatedCallbackRejection(t *testing.T) {
 		t.Fatalf("first verification: %v", err)
 	}
 	calls := 0
-	handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil })
+	handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil }))
 	w := httptest.NewRecorder()
 	handler(w, r)
 	if w.Code != http.StatusBadRequest || calls != 0 {

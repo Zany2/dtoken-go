@@ -2,6 +2,29 @@
 
 本文档说明 SSO 独立模块的推荐验证方式，覆盖内存模式、Redis 模式、Server/Client 联调和统一登出。
 
+## 三种部署模式验收
+
+部署模式描述域名和认证存储的关系。Ticket、OAuth2 Code、共享 Token 和远程会话是协议凭证类型。接入配置见[部署指南](DEPLOYMENT_MODES_zh.md)。
+
+| 场景 | 预期结果 | 回归用例 |
+| --- | --- | --- |
+| 中心登录与会话 | 验证身份后创建会话，读取不续期。后端返回不一致的令牌时停止登录跳转 | [中心登录](center_login_test.go)、[会话后端](session_backend_test.go)、[Cookie 解析](shared_cookie_test.go) |
+| 同主域名、同存储 | 两个子域复用中心 Cookie，无需 Ticket，拒绝只退出单个子域 | [共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
+| 不同主域名、同存储 | 本地兑换一次性 Ticket，每个域使用自己的 Cookie，访问时复查中心登录 | [共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
+| 不同主域名、不同存储 | HTTP 兑换后映射本地账号，签名注销阻止迟到的回调，乱序通知保留最长撤销期限 | [独立存储](independent_test.go)、[Gin 流程](examples/independent/main_test.go) |
+| 混合部署 | 同账号双浏览器分别验证应用、浏览器和账号退出。通知未确认或授权延长时保留中心登录 | [分范围注销](scoped_logout_test.go) |
+| 浏览器及外部模块 | 转义路径上的状态 Cookie 能正确签发和清除，仓库外模块可通过 Gin 完成登录和注销 | [浏览器](browser_test.go)、[独立消费者](../.github/scripts/testdata/sso-browser-consumer_test.go) |
+
+以下命令在仓库根目录执行。前两条包含模块内的三个 Gin 示例。最后一条使用临时模块，需要 Bash 和支持竞态检测的 Go 环境。
+
+```bash
+go test ./sso/... -count=1
+go test -race ./sso/... -count=1
+bash .github/scripts/check-sso-consumer.sh
+```
+
+本阶段仅做静态复核，以上命令尚未执行。真实浏览器还需检查跨域跳转、Cookie 作用域和双浏览器隔离。Redis 多进程验证需单独执行。
+
 ## 发布集成检查
 
 现有 CI 已加入 SSO、其 Redis 适配器及全部五个 SSO 示例的独立竞态步骤。仓库外用例 [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) 只使用公开 API，覆盖四种模式、带校验的构造入口、HTTP 门面、签名、自定义参数名、防重放配置、PKCE 及消费／撤销后的失效。由 [check-consumer.sh](../.github/scripts/check-consumer.sh) 复制到临时外部模块执行，普通模块测试命令不会自动发现此 `testdata` 用例。
@@ -185,7 +208,7 @@ http://localhost:9100/sso/logout
 - Client 根据 `loginId` 删除本地会话。
 - 再次访问 `http://localhost:9101/protected` 会重新跳转到登录中心。
 
-标准库服务端采用严格单点注销：回调失败时保留中心 Cookie 和客户端会话索引，便于重试，但不回滚已经成功的客户端回调。Gin 服务端采用尽力单点注销：即使回调失败，也清除中心 Cookie 和索引。因此，不可达客户端可能保留本地会话，直到本地注销或会话到期；仅凭中心返回成功，不能确认所有客户端均已注销。
+`sso_server`采用严格单点注销：回调失败时保留中心 Cookie 和客户端会话索引，便于重试，但不回滚已经成功的客户端回调。`sso_gin_server` 采用尽力单点注销：即使回调失败，也清除中心 Cookie 和索引。因此，不可达客户端可能保留本地会话，直到本地注销或会话到期；仅凭中心返回成功，不能确认所有客户端均已注销。
 
 客户端 `/logout` 只删除当前浏览器的本地会话。中心仍登录时，再次访问 `/protected` 可能立即重新登录。
 

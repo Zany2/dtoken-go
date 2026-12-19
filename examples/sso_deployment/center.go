@@ -15,10 +15,11 @@ import (
 	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/contract"
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // mountCenter binds issuance, exchange, inspection, and logout to the same center Auth. mountCenter 将签发、兑换、检查及注销绑定到同一中心 Auth。
-func (a *application) mountCenter(mux *http.ServeMux, storage contract.Storage, replay *sso.ReplayProtection, transport http.RoundTripper) error {
+func (a *application) mountCenter(mux *gin.Engine, storage contract.Storage, replay *sso.ReplayProtection, transport http.RoundTripper) error {
 	a.protocol = sso.NewServer(sso.WithStorage(storage), sso.WithKeyPrefix(a.cfg.storagePrefix()+"protocol:"))
 	options := sso.DefaultHTTPOptions()
 	options.Clients, options.Cookie, options.LoginPageURL = a.cfg.clients, a.cookie, a.cfg.publicURL+"/login"
@@ -65,8 +66,9 @@ func (a *application) mountCenter(mux *http.ServeMux, storage contract.Storage, 
 	}
 	a.centerHTTP = handler
 	handler.Register(mux)
-	mux.HandleFunc("/login", a.login)
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux.Any("/login", a.login)
+	mux.GET("/", func(ctx *gin.Context) {
+		w := ctx.Writer
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<h1>SSO login center</h1><p>Start sign-in or global logout from a registered application.</p>`)
 	})
@@ -74,7 +76,8 @@ func (a *application) mountCenter(mux *http.ServeMux, storage contract.Storage, 
 }
 
 // login demonstrates an explicit fixed-account authenticator; replace this credential check with the real identity system. login 演示显式配置的固定账号认证，接入时应替换为实际身份系统。
-func (a *application) login(w http.ResponseWriter, r *http.Request) {
+func (a *application) login(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	switch r.Method {
 	case http.MethodGet:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -82,27 +85,27 @@ func (a *application) login(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		// Compare against configured public origin, never untrusted forwarding headers. 与配置的公开来源比较，不信任转发头。
 		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != a.cfg.publicURL || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			http.Error(w, "invalid login origin", http.StatusForbidden)
+			ctx.String(http.StatusForbidden, "invalid login origin\n")
 			return
 		}
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "invalid login form", http.StatusBadRequest)
+			ctx.String(http.StatusBadRequest, "invalid login form\n")
 			return
 		}
 		actualUser, actualPassword := sha256.Sum256([]byte(r.PostForm.Get("username"))), sha256.Sum256([]byte(r.PostForm.Get("password")))
 		expectedUser, expectedPassword := sha256.Sum256([]byte(a.cfg.demoUser)), sha256.Sum256([]byte(a.cfg.demoPassword))
 		if subtle.ConstantTimeCompare(actualUser[:], expectedUser[:])&subtle.ConstantTimeCompare(actualPassword[:], expectedPassword[:]) != 1 {
-			http.Error(w, "invalid credentials", http.StatusUnauthorized)
+			ctx.String(http.StatusUnauthorized, "invalid credentials\n")
 			return
 		}
 		if err := a.startSession(w, r, a.cfg.demoUser, time.Now().Add(2*time.Hour)); err != nil {
-			http.Error(w, "cannot create center session", http.StatusServiceUnavailable)
+			ctx.String(http.StatusServiceUnavailable, "cannot create center session\n")
 			return
 		}
-		http.Redirect(w, r, localBack(r.PostForm.Get("back")), http.StatusSeeOther)
+		ctx.Redirect(http.StatusSeeOther, localBack(r.PostForm.Get("back")))
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		ctx.String(http.StatusMethodNotAllowed, "method not allowed\n")
 	}
 }
 

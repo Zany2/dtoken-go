@@ -42,7 +42,7 @@ func TestCredentialActiveHook(t *testing.T) {
 			h := NewHTTPServer(server, options)
 			w := httptest.NewRecorder()
 			query := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "mode": {string(mode)}, "scope": {"profile"}}
-			h.HandleAuthorize(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+query.Encode(), nil))
+			h.HandleAuthorize(ginTestContext(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+query.Encode(), nil)))
 			if w.Code != http.StatusFound {
 				t.Fatalf("authorize: %d %s", w.Code, w.Body.String())
 			}

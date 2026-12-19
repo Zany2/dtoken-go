@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestEndpointConfiguration checks literal routing and decoded collisions before mux registration. TestEndpointConfiguration 检查路由注册前的字面路径和解码后冲突。
@@ -18,7 +20,7 @@ func TestEndpointConfiguration(t *testing.T) {
 			t.Fatalf("valid route %q: %v", route, err)
 		}
 	}
-	for _, route := range []string{"/", "relative", "GET /auth", "/auth/", "//auth", "/a/../auth", "/a/%2e%2e/auth", "/{name}", "/{$}", "/%7Bname%7D", "/a?b", "/a#b", "/a%2fb", "/a%5Cb", "/a%00b", "/a b", "/%zz", "/sso/%74oken"} {
+	for _, route := range []string{"/", "relative", "GET /auth", "/auth/", "//auth", "/a/../auth", "/a/%2e%2e/auth", "/{name}", "/{$}", "/%7Bname%7D", "/a?b", "/a#b", "/a%2fb", "/a%5Cb", "/a%00b", "/a b", "/%zz", "/:id", "/%3aid", "/a/*path", "/%2Apath", "/sso/%74oken"} {
 		t.Run(route, func(t *testing.T) {
 			options := HTTPOptions{ServerOptions: ServerOptions{Endpoints: Endpoints{Authorize: route}}}
 			if err := options.Endpoints.Validate(); !errors.Is(err, ErrSSOConfig) {
@@ -35,7 +37,7 @@ func TestEndpointConfiguration(t *testing.T) {
 			if rec.Code != http.StatusInternalServerError {
 				t.Fatalf("invalid handler status = %d", rec.Code)
 			}
-			mux := http.NewServeMux()
+			mux := gin.New()
 			h.Register(mux)
 			rec = httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sso/token", nil))
@@ -110,10 +112,10 @@ func TestCheckedStartupFailures(t *testing.T) {
 		if !errors.Is(h.InitializationError(), ErrServerNotInitialized) {
 			t.Fatalf("legacy uninitialized core: %v", h.InitializationError())
 		}
-		h.Register(http.NewServeMux())
+		h.Register(gin.New())
 	}
 	var zero HTTPServer
-	zero.Register(http.NewServeMux())
+	zero.Register(gin.New())
 	storage := &registrationFailureStorage{MemoryStorage: NewMemoryStorage(), failWrite: true}
 	s := NewServer(WithStorage(storage))
 	defer s.Close()
@@ -298,5 +300,21 @@ func TestCheckedConfigurationSignedLifecycle(t *testing.T) {
 	}
 	if _, err := app.ExchangeTicket(context.Background(), ticket, client.RedirectURIs[0]); err == nil {
 		t.Fatal("ticket replay accepted")
+	}
+}
+
+// TestGinGroupRoutes checks decoded static paths and protocol errors under a parent route. TestGinGroupRoutes 检查路由组下的解码静态路径及协议错误。
+func TestGinGroupRoutes(t *testing.T) {
+	server := NewServer()
+	defer server.Close()
+	h := NewHTTPServer(server, HTTPOptions{ServerOptions: ServerOptions{Endpoints: Endpoints{Authorize: "/center/%61uth"}}})
+	router := gin.New()
+	h.Register(router.Group("/tenant"))
+	for path, want := range map[string]int{"/tenant/center/auth": 405, "/tenant/center/%61uth": 405, "/center/auth": 404, "/tenant/sso/authorize": 404} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Code != want {
+			t.Fatalf("%s status = %d, want %d", path, rec.Code, want)
+		}
 	}
 }

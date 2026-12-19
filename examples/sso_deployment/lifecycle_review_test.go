@@ -14,6 +14,7 @@ import (
 
 	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // TestDeploymentCanonicalOrigins accepts browser serialization and rejects equivalent center/client origins. TestDeploymentCanonicalOrigins 接受浏览器来源序列化并拒绝等价中心和子应用来源。
@@ -105,18 +106,22 @@ func TestShutdownWaitsForHandlersAfterConnectionClose(t *testing.T) {
 	address := make(chan string, 1)
 	entered, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	shutdown := make(chan struct{})
-	server := &http.Server{Addr: "127.0.0.1:0", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var drain requestDrain
+	router := gin.New()
+	router.Use(drain.track)
+	router.GET("/", func(c *gin.Context) {
 		close(entered)
-		<-r.Context().Done()
+		<-c.Request.Context().Done()
 		close(canceled)
 		<-release
-	}), BaseContext: func(listener net.Listener) context.Context {
+	})
+	server := &http.Server{Addr: "127.0.0.1:0", Handler: router, BaseContext: func(listener net.Listener) context.Context {
 		address <- listener.Addr().String()
 		return context.Background()
 	}}
 	server.RegisterOnShutdown(func() { close(shutdown) })
 	finished := make(chan error, 1)
-	go func() { finished <- serve(ctx, server) }()
+	go func() { finished <- serve(ctx, server, &drain) }()
 	t.Cleanup(func() {
 		cancel()
 		_ = server.Close()

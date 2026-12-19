@@ -33,7 +33,7 @@ config.RequestLimits = limits // Application inbound callbacks 子应用入站�
 | `ClientApp.VerifyLogoutCallback` / `LogoutCallbackHandler` | POST 查询串和表单 |
 | `BrowserClient.CompleteLogin` / `CallbackHandler` | GET 查询串，检查在消费 state 与联系中心之前 |
 
-直接挂载各处理器同样生效，不要求通过中心 `Handler()` 的 ServeMux。自定义路由与协议参数名不影响字节限制。Query／Body 仍按标准库规则合并，后续单值参数及 PKCE 检查继续生效。
+直接挂载各处理器同样生效，不要求通过中心 `Handler()` 的 Gin 引擎。自定义路由与协议参数名不影响字节限制。Query／Body 仍按标准库规则合并，后续单值参数及 PKCE 检查继续生效。
 
 ## 表单中间件及 HTTP 边界
 

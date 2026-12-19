@@ -26,7 +26,7 @@ func TestPKCEBrowserFlowIsolation(t *testing.T) {
 			app := NewClientApp(ClientConfig{Mode: mode, ClientID: client.ClientID, ClientSecret: client.ClientSecret, ServerURL: "https://center.example",
 				HTTPClient: &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {
 					out := httptest.NewRecorder()
-					h.HandleToken(out, r)
+					h.HandleToken(ginTestContext(out, r))
 					return out.Result(), nil
 				})},
 			})
@@ -55,7 +55,7 @@ func TestPKCEBrowserFlowIsolation(t *testing.T) {
 					t.Fatal("flow proof was missing or exposed to the browser")
 				}
 				out := httptest.NewRecorder()
-				h.HandleAuthorize(out, httptest.NewRequest("GET", auth.String(), nil))
+				h.HandleAuthorize(ginTestContext(out, httptest.NewRequest("GET", auth.String(), nil)))
 				if out.Code != http.StatusFound {
 					t.Fatalf("authorization: %d %s", out.Code, out.Body.String())
 				}
@@ -75,18 +75,18 @@ func TestPKCEBrowserFlowIsolation(t *testing.T) {
 			mixed.RawQuery = query.Encode()
 			request := httptest.NewRequest("GET", mixed.String(), nil)
 			request.AddCookie(cookies[0])
-			if _, err := b.CompleteLogin(httptest.NewRecorder(), request); !errors.Is(err, ErrBrowserExchange) {
+			if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), request)); !errors.Is(err, ErrBrowserExchange) {
 				t.Fatalf("accepted cross-flow credential: %v", err)
 			}
 			request = httptest.NewRequest("GET", callbacks[1].String(), nil)
 			request.AddCookie(cookies[1])
-			result, err := b.CompleteLogin(httptest.NewRecorder(), request)
+			result, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), request))
 			if err != nil || result.Identity.LoginID != "alice" {
 				t.Fatalf("legitimate flow failed after interception: %v", err)
 			}
 			request = httptest.NewRequest("GET", callbacks[0].String(), nil)
 			request.AddCookie(cookies[0])
-			if _, err := b.CompleteLogin(httptest.NewRecorder(), request); !errors.Is(err, ErrInvalidLoginState) {
+			if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), request)); !errors.Is(err, ErrInvalidLoginState) {
 				t.Fatalf("failed exchange reused consumed browser state: %v", err)
 			}
 		})
@@ -98,12 +98,12 @@ func TestPKCEBrowserRejectsStateDowngrade(t *testing.T) {
 	b := newBrowserTestClient(t, nil, nil)
 	auth, cookie := beginBrowserTestLogin(t, b, "/")
 	b.options.PKCE = true
-	if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("unbound pending flow accepted after enabling PKCE: %v", err)
 	}
 	for _, key := range []string{"code_challenge", "code_challenge_method", "code_verifier"} {
 		out := httptest.NewRecorder()
-		if err := b.BeginLogin(out, httptest.NewRequest("GET", "/login", nil), "/", url.Values{key: {"injected"}}); !errors.Is(err, ErrInvalidPKCE) || out.Header().Get("Location") != "" {
+		if err := b.BeginLogin(ginTestContext(out, httptest.NewRequest("GET", "/login", nil)), "/", url.Values{key: {"injected"}}); !errors.Is(err, ErrInvalidPKCE) || out.Header().Get("Location") != "" {
 			t.Fatalf("caller proof injection: %v", err)
 		}
 	}

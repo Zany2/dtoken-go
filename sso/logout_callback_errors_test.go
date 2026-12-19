@@ -38,7 +38,7 @@ func TestLogoutCallbackErrorsStorage(t *testing.T) {
 				t.Fatalf("direct verification lost diagnostics: %v", err)
 			}
 			calls := 0
-			handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil })
+			handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil }))
 			w := replayTestRequest(handler, http.MethodPost, "/callback", values)
 			if w.Code != http.StatusInternalServerError || w.Body.String() != "Internal Server Error\n" || calls != 0 {
 				t.Fatalf("storage failure response: status=%d body=%q calls=%d", w.Code, w.Body.String(), calls)
@@ -62,13 +62,13 @@ func TestLogoutCallbackErrorsHook(t *testing.T) {
 	protection := newReplayTestProtection(t, nil)
 	app := NewClientApp(ClientConfig{ClientID: "app", CheckSign: true, SecretKey: "key", ReplayProtection: protection})
 	calls := 0
-	handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
+	handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
 		calls++
 		if calls == 1 {
 			return errors.New("private-session-store credentials")
 		}
 		return nil
-	})
+	}))
 	values := protection.stamp(url.Values{"client": {"app"}, "loginId": {"alice"}}, DefaultParamNames(), ActionLogoutCallback)
 	values = NewSigner("key").AttachSign(values)
 	w := replayTestRequest(handler, http.MethodPost, "/callback", values)
@@ -109,7 +109,7 @@ func TestLogoutCallbackErrorsStatus(t *testing.T) {
 				values = NewSigner("key").AttachSign(values)
 			}
 			calls := 0
-			handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil })
+			handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil }))
 			method := tc.method
 			if method == "" {
 				method = http.MethodPost

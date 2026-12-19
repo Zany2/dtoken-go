@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestSharedStoreBrowserSSO reuses one center login across two origins and revokes both application sessions. TestSharedStoreBrowserSSO 跨两个来源复用一次中心登录并撤销两个应用会话。
@@ -82,7 +84,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		handlers[u.Host] = app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
+		handlers[u.Host] = ginTestHandler(app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
 			mu.Lock()
 			defer mu.Unlock()
 			if callback.ClientID != client.ClientID || callback.LoginID != "alice" {
@@ -90,7 +92,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 			}
 			delete(localSessions, client.ClientID)
 			return nil
-		})
+		}))
 		browser, err := NewBrowserClient(app, BrowserClientOptions{PKCE: true, Storage: NewMemoryStorage(), CallbackURL: client.RedirectURIs[0], StateCookie: CookieOptions{SecretKey: "local-state-key"}})
 		if err != nil {
 			t.Fatal(err)
@@ -99,7 +101,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, authorize.String(), nil)
 		request.AddCookie(centerCookie)
 		out := httptest.NewRecorder()
-		h.HandleAuthorize(out, request)
+		h.HandleAuthorize(ginTestContext(out, request))
 		if out.Code != http.StatusFound {
 			t.Fatalf("center authorization: %d %s", out.Code, out.Body.String())
 		}
@@ -107,7 +109,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 		callback := httptest.NewRequest(http.MethodGet, callbackURL, nil)
 		callback.AddCookie(cookie)
 		out = httptest.NewRecorder()
-		browser.CallbackHandler(func(_ http.ResponseWriter, _ *http.Request, result *BrowserLoginResult) error {
+		ginTestHandler(browser.CallbackHandler(func(_ *gin.Context, result *BrowserLoginResult) error {
 			if result.Identity.LoginID != "alice" || result.ReturnTo != "/orders" || time.Until(result.ExpiresAt) > time.Minute {
 				return ErrInvalidRequest
 			}
@@ -115,13 +117,13 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 			defer mu.Unlock()
 			localSessions[client.ClientID] = result.Identity.LoginID
 			return nil
-		})(out, callback)
+		}))(out, callback)
 		if out.Code != http.StatusSeeOther || out.Header().Get("Location") != "/orders" {
 			t.Fatalf("application login: %d %s", out.Code, out.Body.String())
 		}
 		callback = httptest.NewRequest(http.MethodGet, callbackURL, nil)
 		callback.AddCookie(cookie)
-		if _, err := browser.CompleteLogin(httptest.NewRecorder(), callback); !errors.Is(err, ErrInvalidLoginState) {
+		if _, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), callback)); !errors.Is(err, ErrInvalidLoginState) {
 			t.Fatalf("callback replay: %v", err)
 		}
 		if firstApp == nil {
@@ -140,7 +142,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, target, nil)
 	r.AddCookie(centerCookie)
 	out := httptest.NewRecorder()
-	h.HandleLogout(out, r)
+	h.HandleLogout(ginTestContext(out, r))
 	if out.Code != http.StatusOK || centerLoggedIn || len(localSessions) != 0 {
 		t.Fatalf("global logout: %d %s", out.Code, out.Body.String())
 	}
@@ -158,7 +160,7 @@ func TestSharedStoreBrowserSSO(t *testing.T) {
 	r = httptest.NewRequest(http.MethodGet, authorize, nil)
 	r.AddCookie(centerCookie)
 	out = httptest.NewRecorder()
-	h.HandleAuthorize(out, r)
+	h.HandleAuthorize(ginTestContext(out, r))
 	u, err := url.Parse(out.Header().Get("Location"))
 	if err != nil || out.Code != http.StatusFound || u.Host != "center.example" || u.Path != "/login" {
 		t.Fatal("old center session still authorized after logout")

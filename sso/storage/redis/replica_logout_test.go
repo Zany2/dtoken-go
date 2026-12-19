@@ -92,14 +92,14 @@ func TestRedisReplicasAccountLogoutRecovery(t *testing.T) {
 	alphaApp := f.client(t, alphaStore, alpha, sso.ModeTicket, secondHTTP.Handler())
 	betaApp := f.client(t, betaStore, beta, sso.ModeTicket, secondHTTP.Handler())
 	var alphaCalls, betaCalls atomic.Int32
-	transport.handlers["alpha.example"] = alphaApp.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
+	transport.handlers["alpha.example"] = ginTestHandler(alphaApp.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
 		alphaCalls.Add(1)
 		return alphaStore.Delete(r.Context(), f.prefix+"alpha-session:"+callback.LoginID)
-	})
-	transport.handlers["beta.example"] = betaApp.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
+	}))
+	transport.handlers["beta.example"] = ginTestHandler(betaApp.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
 		betaCalls.Add(1)
 		return betaStore.Delete(r.Context(), f.prefix+"beta-session:"+callback.LoginID)
-	})
+	}))
 	for _, key := range []string{"center-session:alice", "alpha-session:alice", "beta-session:alice", "center-session:bob", "alpha-session:bob"} {
 		if err := f.admin.Set(context.Background(), f.prefix+key, "active", time.Minute); err != nil {
 			t.Fatal(err)

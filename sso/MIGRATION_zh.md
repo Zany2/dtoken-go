@@ -1,5 +1,11 @@
 # SSO 升级与发布指南
 
+## Gin HTTP 接入
+
+未发版期间直接切换 HTTP 接口。中心使用 `handler.Register(router)`，其中 `router` 为 Gin 引擎或路由组。`handler.Handler()` 返回独立 Gin 引擎。单独挂载的中心处理器接收 `*gin.Context`。
+
+浏览器调用 `BeginLogin(c, returnTo, extra)` 和 `CompleteLogin(c)`。登录回调、退出和通知处理器可直接注册为 Gin 路由，远程鉴权使用 `router.GET(path, guard.Middleware(), endpoint)`。业务会话钩子仍可读取底层请求。
+
 [English](MIGRATION.md) · [发布验收清单](RELEASE_CHECKLIST_zh.md)
 
 本文汇总已有 SSO 调用方升级当前源码需要核对的行为，以及工作区之外的交付验证。本文不指定发布版本号，也不表示当前改动已通过构建、回归或真实部署验收。
@@ -58,7 +64,7 @@ bash .github/scripts/check-consumer.sh "$ROOT_VERSION" "$GIN_VERSION" "$SSO_VERS
 
 ## SSO 专用发布检查
 
-SSO 的四模块发布集合为根模块、`sso`、`storage/redis` 和 `sso/storage/redis`。新增脚本不依赖 Gin，也不加载 `go.work`；它在临时消费者模块中检查公开 API。以下命令由使用者运行，Windows 使用 Git Bash：
+SSO 的四模块发布集合为根模块、`sso`、`storage/redis` 和 `sso/storage/redis`。新增脚本无需单独接入框架集成模块，也不加载 `go.work`；它在临时消费者模块中检查公开 API。以下命令由使用者运行，Windows 使用 Git Bash：
 
 ```bash
 # 当前源码：只替换这四个模块。

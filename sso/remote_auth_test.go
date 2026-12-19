@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // newRemoteAuthTestApp creates an isolated client using a controlled transport. newRemoteAuthTestApp 使用受控传输创建隔离客户端。
@@ -122,7 +124,7 @@ func TestRemoteAuthResponseValidation(t *testing.T) {
 					t.Fatal("unexpected protocol request or forwarded application authorization")
 				}
 				out := httptest.NewRecorder()
-				writeJSON(out, http.StatusOK, OKResponse(info))
+				writeJSON(ginTestContext(out, nil), http.StatusOK, OKResponse(info))
 				return out.Result(), nil
 			}))
 			a, err := NewRemoteAuth(app, RemoteAuthOptions{RequiredScopes: []string{"read", "write"}})
@@ -173,7 +175,7 @@ func TestRemoteAuthErrorsAndContext(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := httptest.NewRecorder()
-			a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ })).ServeHTTP(out, remoteAuthTestRequest())
+			remoteTestHandler(a, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ })).ServeHTTP(out, remoteAuthTestRequest())
 			if out.Code != test.want || calls != 0 || strings.Contains(out.Body.String(), private) || out.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("rejection: status %d, calls %d, body %s", out.Code, calls, out.Body.String())
 			}
@@ -184,7 +186,7 @@ func TestRemoteAuthErrorsAndContext(t *testing.T) {
 	}
 	app := newRemoteAuthTestApp(logoutReviewTransport(func(*http.Request) (*http.Response, error) {
 		out := httptest.NewRecorder()
-		writeJSON(out, 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
+		writeJSON(ginTestContext(out, nil), 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
 		return out.Result(), nil
 	}))
 	a, err := NewRemoteAuth(app, RemoteAuthOptions{})
@@ -192,7 +194,7 @@ func TestRemoteAuthErrorsAndContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	remoteTestHandler(a, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		identity, ok := RemoteIdentityFromContext(r.Context())
 		if !ok || identity.LoginID != "alice" || r.Context().Err() != nil {
@@ -206,12 +208,12 @@ func TestRemoteAuthErrorsAndContext(t *testing.T) {
 		t.Fatal("valid identity did not reach business handler")
 	}
 	observed := false
-	a.options.OnError = func(w http.ResponseWriter, r *http.Request, err error) {
+	a.options.OnError = func(c *gin.Context, err error) {
 		observed = errors.Is(err, ErrRemoteCredential)
-		w.WriteHeader(http.StatusTeapot)
+		c.Status(http.StatusTeapot)
 	}
 	out := httptest.NewRecorder()
-	a.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("custom error allowed access") })).ServeHTTP(out, httptest.NewRequest("GET", "/", nil))
+	remoteTestHandler(a, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("custom error allowed access") })).ServeHTTP(out, httptest.NewRequest("GET", "/", nil))
 	if !observed || out.Code != http.StatusTeapot {
 		t.Fatal("custom rejection handler not called")
 	}
@@ -228,7 +230,7 @@ func TestRemoteAuthStoredSession(t *testing.T) {
 			t.Fatal("local session cookie was forwarded or resolved credential was lost")
 		}
 		out := httptest.NewRecorder()
-		writeJSON(out, 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
+		writeJSON(ginTestContext(out, nil), 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
 		return out.Result(), nil
 	}))
 	a, err := NewRemoteAuth(app, RemoteAuthOptions{ResolveCredential: func(r *http.Request) (string, error) {
@@ -256,4 +258,11 @@ func TestRemoteAuthStoredSession(t *testing.T) {
 	if _, ok := RemoteIdentityFromContext(r.Context()); ok {
 		t.Fatal("direct authentication unexpectedly mutated caller context")
 	}
+}
+
+// remoteTestHandler exercises the Gin middleware and downstream handler together. remoteTestHandler 联合检查 Gin 中间件及后续处理器。
+func remoteTestHandler(guard *RemoteAuth, next http.Handler) *gin.Engine {
+	router := gin.New()
+	router.Any("/*path", guard.Middleware(), gin.WrapH(next))
+	return router
 }

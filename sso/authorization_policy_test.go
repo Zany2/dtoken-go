@@ -108,7 +108,7 @@ func TestAuthorizationPolicyIssueAndInspect(t *testing.T) {
 			values := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "mode": {string(mode)}, "scope": {"profile email"}, "loginId": {"forged"}, "callback": {"https://app.example.com/logout"}}
 			issue := func() *httptest.ResponseRecorder {
 				out := httptest.NewRecorder()
-				h.HandleAuthorize(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil))
+				h.HandleAuthorize(ginTestContext(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil)))
 				return out
 			}
 			if out := issue(); out.Code != 403 || out.Header().Get("Location") != "" || extraCalls != 0 {

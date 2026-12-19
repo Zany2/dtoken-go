@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // TestSafeBackAllowsLocalPathsOnly verifies login redirects cannot leave the site. TestSafeBackAllowsLocalPathsOnly 验证登录重定向只能指向站内路径。
@@ -38,13 +39,13 @@ func TestSafeBackAllowsLocalPathsOnly(t *testing.T) {
 func TestHomeAndLoginFlow(t *testing.T) {
 	center := newTestCenter(t)
 	anonymous := httptest.NewRecorder()
-	center.home(anonymous, httptest.NewRequest(http.MethodGet, "/", nil))
+	serveDemoRoute(center.home, anonymous, httptest.NewRequest(http.MethodGet, "/", nil))
 	if anonymous.Code != http.StatusOK || !strings.Contains(anonymous.Body.String(), "not logged in") {
 		t.Fatalf("anonymous home status=%d body=%q, want not logged in", anonymous.Code, anonymous.Body.String())
 	}
 
 	page := httptest.NewRecorder()
-	center.login(page, httptest.NewRequest(http.MethodGet, "/login?back=%2Fprotected%3Ffrom%3Dlogin", nil))
+	serveDemoRoute(center.login, page, httptest.NewRequest(http.MethodGet, "/login?back=%2Fprotected%3Ffrom%3Dlogin", nil))
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "/protected?from=login") {
 		t.Fatalf("login page status=%d body=%q, want local back path", page.Code, page.Body.String())
 	}
@@ -53,7 +54,7 @@ func TestHomeAndLoginFlow(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	loggedIn := httptest.NewRecorder()
-	center.login(loggedIn, request)
+	serveDemoRoute(center.login, loggedIn, request)
 	if loggedIn.Code != http.StatusFound || loggedIn.Header().Get("Location") != "/protected" {
 		t.Fatalf("login redirect status=%d location=%q, want /protected", loggedIn.Code, loggedIn.Header().Get("Location"))
 	}
@@ -66,7 +67,7 @@ func TestHomeAndLoginFlow(t *testing.T) {
 	homeRequest := httptest.NewRequest(http.MethodGet, "/", nil)
 	homeRequest.AddCookie(loginCookie)
 	authenticated := httptest.NewRecorder()
-	center.home(authenticated, homeRequest)
+	serveDemoRoute(center.home, authenticated, homeRequest)
 	if authenticated.Code != http.StatusOK || !strings.Contains(authenticated.Body.String(), "loginId: alice") {
 		t.Fatalf("authenticated home status=%d body=%q, want alice", authenticated.Code, authenticated.Body.String())
 	}
@@ -74,7 +75,7 @@ func TestHomeAndLoginFlow(t *testing.T) {
 	unsafe := httptest.NewRecorder()
 	unsafeRequest := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("back=https%3A%2F%2Fevil.example%2F"))
 	unsafeRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	center.login(unsafe, unsafeRequest)
+	serveDemoRoute(center.login, unsafe, unsafeRequest)
 	if unsafe.Code != http.StatusFound || unsafe.Header().Get("Location") != "/" {
 		t.Fatalf("unsafe back status=%d location=%q, want /", unsafe.Code, unsafe.Header().Get("Location"))
 	}
@@ -90,13 +91,13 @@ func TestLoginRejectsMalformedFormAndUnsupportedMethod(t *testing.T) {
 	malformed := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("back=%zz"))
 	malformed.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	malformedRecorder := httptest.NewRecorder()
-	center.login(malformedRecorder, malformed)
+	serveDemoRoute(center.login, malformedRecorder, malformed)
 	if malformedRecorder.Code != http.StatusBadRequest {
 		t.Fatalf("malformed form status = %d, want %d", malformedRecorder.Code, http.StatusBadRequest)
 	}
 
 	unsupported := httptest.NewRecorder()
-	center.login(unsupported, httptest.NewRequest(http.MethodPut, "/login", nil))
+	serveDemoRoute(center.login, unsupported, httptest.NewRequest(http.MethodPut, "/login", nil))
 	if unsupported.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("unsupported method status = %d, want %d", unsupported.Code, http.StatusMethodNotAllowed)
 	}
@@ -183,4 +184,12 @@ func TestHTTPSSORoutesIssueAndExchangeTicket(t *testing.T) {
 	if replay.Code != http.StatusBadRequest {
 		t.Fatalf("replayed ticket status = %d, want 400", replay.Code)
 	}
+}
+
+// serveDemoRoute runs one Gin endpoint with the supplied request. serveDemoRoute 使用指定请求执行单个 Gin 端点。
+func serveDemoRoute(handler gin.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	c, _ := gin.CreateTestContext(w)
+	c.Request = r
+	handler(c)
+	c.Writer.WriteHeaderNow()
 }

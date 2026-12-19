@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/contract"
+	"github.com/gin-gonic/gin"
 )
 
 // newBrowserTestClient builds a browser integration with optional custom storage and transport. newBrowserTestClient 使用可选自定义存储与传输构建浏览器接入。
@@ -26,7 +27,7 @@ func newBrowserTestClient(t *testing.T, storage contract.Storage, transport http
 	if transport == nil {
 		transport = logoutReviewTransport(func(*http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
-			writeJSON(w, http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice", RemainTokenTimeout: 60}))
+			writeJSON(ginTestContext(w, nil), http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice", RemainTokenTimeout: 60}))
 			return w.Result(), nil
 		})
 	}
@@ -45,7 +46,7 @@ func newBrowserTestClient(t *testing.T, storage contract.Storage, transport http
 func beginBrowserTestLogin(t *testing.T, b *BrowserClient, returnTo string) (*url.URL, *http.Cookie) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	if err := b.BeginLogin(w, httptest.NewRequest(http.MethodGet, "https://app.example/login", nil), returnTo, nil); err != nil {
+	if err := b.BeginLogin(ginTestContext(w, httptest.NewRequest(http.MethodGet, "https://app.example/login", nil)), returnTo, nil); err != nil {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(w.Header().Get("Location"))
@@ -80,24 +81,24 @@ func TestBrowserBindingAndParallelTabs(t *testing.T) {
 		t.Fatal("parallel flows share a cookie")
 	}
 	for _, cookie := range []*http.Cookie{nil, secondCookie} {
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, first, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, first, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 			t.Fatalf("cross-browser binding: %v", err)
 		}
 	}
 	otherBrowser := *secondCookie
 	otherBrowser.Name = firstCookie.Name
-	if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, first, &otherBrowser)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, first, &otherBrowser))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("different binding with matching cookie name: %v", err)
 	}
 	duplicate := browserTestCallback(b, first, firstCookie)
 	duplicate.AddCookie(firstCookie)
-	if _, err := b.CompleteLogin(httptest.NewRecorder(), duplicate); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), duplicate)); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("duplicate cookie: %v", err)
 	}
 	for i, auth := range []*url.URL{second, first} {
 		cookie := []*http.Cookie{secondCookie, firstCookie}[i]
 		w := httptest.NewRecorder()
-		result, err := b.CompleteLogin(w, browserTestCallback(b, auth, cookie))
+		result, err := b.CompleteLogin(ginTestContext(w, browserTestCallback(b, auth, cookie)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +110,7 @@ func TestBrowserBindingAndParallelTabs(t *testing.T) {
 		if len(cleared) != 1 || cleared[0].Name != cookie.Name || cleared[0].MaxAge != -1 {
 			t.Fatalf("wrong flow cleared: %+v", cleared)
 		}
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 			t.Fatalf("callback replay: %v", err)
 		}
 	}
@@ -128,7 +129,7 @@ func TestBrowserConcurrentCallback(t *testing.T) {
 			transport := logoutReviewTransport(func(*http.Request) (*http.Response, error) {
 				exchanges.Add(1)
 				w := httptest.NewRecorder()
-				writeJSON(w, http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice"}))
+				writeJSON(ginTestContext(w, nil), http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice"}))
 				return w.Result(), nil
 			})
 			first := newBrowserTestClient(t, storage, transport)
@@ -144,7 +145,7 @@ func TestBrowserConcurrentCallback(t *testing.T) {
 				go func(i int) {
 					defer wg.Done()
 					b := []*BrowserClient{first, second}[i%2]
-					_, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))
+					_, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)))
 					if err == nil {
 						successes.Add(1)
 					} else if !errors.Is(err, ErrInvalidLoginState) {
@@ -169,15 +170,15 @@ func TestBrowserFailureLifecycle(t *testing.T) {
 			if upstreamFailure {
 				http.Error(w, "secret-token-and-upstream-details", 500)
 			} else {
-				writeJSON(w, 200, OKResponse(TicketExchangeResult{LoginID: "alice"}))
+				writeJSON(ginTestContext(w, nil), 200, OKResponse(TicketExchangeResult{LoginID: "alice"}))
 			}
 			return w.Result(), nil
 		}))
 		auth, cookie := beginBrowserTestLogin(t, b, "/")
-		handler := b.CallbackHandler(func(http.ResponseWriter, *http.Request, *BrowserLoginResult) error {
+		handler := ginTestHandler(b.CallbackHandler(func(*gin.Context, *BrowserLoginResult) error {
 			calls++
 			return errors.New("local-store-sensitive-details")
-		})
+		}))
 		w := httptest.NewRecorder()
 		handler(w, browserTestCallback(b, auth, cookie))
 		want, wantCalls := http.StatusInternalServerError, 1
@@ -187,7 +188,7 @@ func TestBrowserFailureLifecycle(t *testing.T) {
 		if w.Code != want || calls != wantCalls || strings.Contains(w.Body.String(), "details") || len(w.Result().Cookies()) != 1 {
 			t.Fatalf("failure: %d calls=%d body=%s", w.Code, calls, w.Body.String())
 		}
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 			t.Fatalf("failed request reused state: %v", err)
 		}
 		fresh, freshCookie := beginBrowserTestLogin(t, b, "/")
@@ -202,7 +203,7 @@ func TestBrowserInputAndDeadlines(t *testing.T) {
 	b := newBrowserTestClient(t, nil, nil)
 	for _, target := range []string{"https://evil.example", "//evil.example", "/%2fevil.example", "/\\evil.example", "/%5cevil.example", "/ok%0d%0aLocation:evil", "javascript:alert(1)"} {
 		w := httptest.NewRecorder()
-		if err := b.BeginLogin(w, httptest.NewRequest("GET", "/login", nil), target, nil); !errors.Is(err, ErrInvalidReturnTo) || len(w.Result().Cookies()) != 0 {
+		if err := b.BeginLogin(ginTestContext(w, httptest.NewRequest("GET", "/login", nil)), target, nil); !errors.Is(err, ErrInvalidReturnTo) || len(w.Result().Cookies()) != 0 {
 			t.Fatalf("return path %q: %v", target, err)
 		}
 	}
@@ -228,10 +229,10 @@ func TestBrowserInputAndDeadlines(t *testing.T) {
 		auth, cookie := beginBrowserTestLogin(t, b, "/")
 		r := browserTestCallback(b, auth, cookie)
 		r.URL.RawQuery += query
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), r); err == nil {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), r)); err == nil {
 			t.Fatalf("accepted query %q", query)
 		}
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); err != nil {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); err != nil {
 			t.Fatalf("malformed callback consumed valid state: %v", err)
 		}
 	}
@@ -282,7 +283,7 @@ func TestBrowserStateExpiry(t *testing.T) {
 	if err := b.options.Storage.Set(context.Background(), key, string(payload), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("expired state: %v", err)
 	}
 }
@@ -301,13 +302,13 @@ func TestBrowserLogout(t *testing.T) {
 		{"POST", "https://app.example", true, true, 500},
 	} {
 		calls := 0
-		h := b.LogoutHandler(func(http.ResponseWriter, *http.Request) error {
+		h := ginTestHandler(b.LogoutHandler(func(*gin.Context) error {
 			calls++
 			if tc.fail {
 				return errors.New("failed")
 			}
 			return nil
-		}, tc.global, "/signed-out")
+		}, tc.global, "/signed-out"))
 		r := httptest.NewRequest(tc.method, "https://app.example/logout", nil)
 		if tc.origin != "" {
 			r.Header.Set("Origin", tc.origin)
@@ -343,5 +344,33 @@ func TestBrowserLogout(t *testing.T) {
 		} else if u.String() != "/signed-out" {
 			t.Fatalf("local redirect: %s", u)
 		}
+	}
+}
+
+// TestBrowserEscapedCallbackPath checks the browser-visible path on issue and deletion. TestBrowserEscapedCallbackPath 检查签发和清除时浏览器可见的路径。
+func TestBrowserEscapedCallbackPath(t *testing.T) {
+	base := newBrowserTestClient(t, nil, nil)
+	opts := base.options
+	const path = "/%E5%BA%94%E7%94%A8/callback"
+	opts.CallbackURL, opts.StateCookie.Path = "https://app.example"+path, ""
+	b, err := NewBrowserClient(base.app, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, cookie := beginBrowserTestLogin(t, b, "/")
+	if cookie.Path != path {
+		t.Fatalf("state cookie path = %q", cookie.Path)
+	}
+	w := httptest.NewRecorder()
+	if _, err := b.CompleteLogin(ginTestContext(w, browserTestCallback(b, auth, cookie))); err != nil {
+		t.Fatal(err)
+	}
+	if cleared := w.Result().Cookies(); len(cleared) != 1 || cleared[0].Path != path || cleared[0].MaxAge >= 0 {
+		t.Fatal("state cookie was not cleared at the callback path")
+	}
+
+	opts.StateCookie.Path = "/%E5%BA%94%E7%94%A8"
+	if _, err := NewBrowserClient(base.app, opts); err != nil {
+		t.Fatal(err)
 	}
 }

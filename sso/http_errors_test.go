@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // assertHTTPFailure checks the public envelope and response protections without accepting identity data. assertHTTPFailure 检查公开错误格式及响应保护，不接受身份数据。
@@ -71,15 +73,15 @@ func TestHTTPErrorInitialization(t *testing.T) {
 		},
 	})
 	store.failWrite = false
-	mux := http.NewServeMux()
+	mux := gin.New()
 	h.Register(mux)
 	for _, tc := range []struct {
 		path    string
 		handler http.HandlerFunc
 	}{
-		{"/sso/authorize", h.HandleAuthorize}, {"/sso/token", h.HandleToken},
-		{"/sso/introspect", h.HandleIntrospect}, {"/sso/userinfo", h.HandleUserInfo},
-		{"/sso/revoke", h.HandleRevoke}, {"/sso/logout", h.HandleLogout},
+		{"/sso/authorize", ginTestHandler(h.HandleAuthorize)}, {"/sso/token", ginTestHandler(h.HandleToken)},
+		{"/sso/introspect", ginTestHandler(h.HandleIntrospect)}, {"/sso/userinfo", ginTestHandler(h.HandleUserInfo)},
+		{"/sso/revoke", ginTestHandler(h.HandleRevoke)}, {"/sso/logout", ginTestHandler(h.HandleLogout)},
 	} {
 		for _, handler := range []http.Handler{tc.handler, mux, h.Handler()} {
 			before := calls
@@ -153,5 +155,30 @@ func TestHTTPErrorReplayStorage(t *testing.T) {
 				t.Fatalf("recovery HTTP=%d observers=%d", w.Code, observed)
 			}
 		})
+	}
+}
+
+// TestGinSSOResponseContentType checks protocol responses override upstream defaults. TestGinSSOResponseContentType 检查协议响应是否覆盖上游预设的响应类型。
+func TestGinSSOResponseContentType(t *testing.T) {
+	server := NewServer()
+	defer server.Close()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Header("Content-Type", "text/html")
+		c.Next()
+	})
+	NewHTTPServer(server, HTTPOptions{}).Register(router)
+	app := NewClientApp(ClientConfig{ClientID: "app", ServerURL: "https://center.example"})
+	router.GET("/callback", app.LogoutCallbackHandler(nil))
+
+	for path, want := range map[string]string{
+		"/sso/token": "application/json; charset=utf-8",
+		"/callback":  "text/plain; charset=utf-8",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if got := w.Result().Header.Get("Content-Type"); w.Code != http.StatusMethodNotAllowed || got != want {
+			t.Fatalf("%s: status=%d content-type=%q, want 405 %q", path, w.Code, got, want)
+		}
 	}
 }

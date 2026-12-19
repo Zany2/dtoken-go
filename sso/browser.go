@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/contract"
+	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -45,7 +46,7 @@ type BrowserClientOptions struct {
 
 // BrowserLoginResult provides verified identity, safe navigation, and a bounded session deadline. BrowserLoginResult 提供已验证身份、安全返回路径及受限会话截止时间。
 type BrowserLoginResult struct {
-	// Identity contains center-validated identity and metadata. Identity 包含中心验证后的身份和元数据。
+	// Identity retains CenterID when HTTP login maps LoginID to a local account. Identity 在 HTTP 登录映射本地 LoginID 时保留 CenterID。
 	Identity TicketExchangeResult
 	// ReturnTo is a validated application-local path retained during login. ReturnTo 是登录期间保存且已校验的应用内路径。
 	ReturnTo string
@@ -54,14 +55,15 @@ type BrowserLoginResult struct {
 }
 
 // BrowserLoginFunc establishes a local session before returning, retiring the previous session only after success. BrowserLoginFunc 返回前建立本地会话，成功后才撤销旧会话。
-type BrowserLoginFunc func(http.ResponseWriter, *http.Request, *BrowserLoginResult) error
+type BrowserLoginFunc func(*gin.Context, *BrowserLoginResult) error
 
 // BrowserLogoutFunc revokes the current local session and clears its cookie, tolerating repeated calls. BrowserLogoutFunc 撤销当前本地会话并清除 Cookie，应允许重复调用。
-type BrowserLogoutFunc func(http.ResponseWriter, *http.Request) error
+type BrowserLogoutFunc func(*gin.Context) error
 
 // BrowserClient composes browser login and logout on top of ClientApp; share an instance for ordinary storage. BrowserClient 基于 ClientApp 组装浏览器登录与退出，普通存储应共用同一实例。
 type BrowserClient struct {
 	app     *ClientApp
+	shared  *DeploymentConfig // Session settings for managed deployments. 托管模式的会话配置。
 	options BrowserClientOptions
 	origin  string
 	mu      sync.Mutex
@@ -94,7 +96,7 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 		options.StateCookie.Name = "dtoken_sso_state"
 	}
 	if options.StateCookie.Path == "" {
-		options.StateCookie.Path = defaultCookiePath(callback.Path)
+		options.StateCookie.Path = defaultCookiePath(callback.EscapedPath())
 	}
 	if options.StateCookie.MaxAge == 0 {
 		options.StateCookie.MaxAge = 5 * time.Minute
@@ -113,7 +115,7 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 		return nil, ErrBrowserConfig
 	}
 	probe := &http.Cookie{Name: options.StateCookie.Name + "_" + rand.Text(), Path: options.StateCookie.Path}
-	if err := probe.Valid(); err != nil || !strings.HasPrefix(options.StateCookie.Path, "/") || !browserCookiePathMatches(callback.Path, options.StateCookie.Path) {
+	if err := probe.Valid(); err != nil || !strings.HasPrefix(options.StateCookie.Path, "/") || !browserCookiePathMatches(callback.EscapedPath(), options.StateCookie.Path) {
 		return nil, ErrBrowserConfig
 	}
 	if options.SessionMaxAge == 0 {
@@ -132,7 +134,8 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 }
 
 // BeginLogin stores a one-time browser-bound flow and redirects to the center; returnTo must be application-local. BeginLogin 保存一次性浏览器绑定流程并跳转中心，returnTo 必须为应用内路径。
-func (b *BrowserClient) BeginLogin(w http.ResponseWriter, r *http.Request, returnTo string, extra url.Values) error {
+func (b *BrowserClient) BeginLogin(c *gin.Context, returnTo string, extra url.Values) error {
+	w, r := c.Writer, c.Request
 	browserHeaders(w)
 	if err := r.Context().Err(); err != nil {
 		return err
@@ -159,7 +162,24 @@ func (b *BrowserClient) BeginLogin(w http.ResponseWriter, r *http.Request, retur
 	values.Set(b.app.config.Params.Back, state)
 	var target, verifier string
 	var err error
-	if b.options.PKCE {
+	if b.shared != nil && b.shared.Deployment != DeploymentSharedCookie {
+		if values.Has(b.app.config.Params.Deployment) || values.Has(b.app.config.Params.Callback) {
+			return ErrInvalidRequest
+		}
+		values.Set(b.app.config.Params.Deployment, string(b.shared.Deployment))
+	}
+	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
+		p := b.app.config.Params
+		for _, name := range protocolParamNames(p) {
+			if name != p.Back && values.Has(name) {
+				return ErrInvalidRequest
+			}
+		}
+		values.Set(p.Deployment, string(DeploymentSharedCookie))
+		values.Set(p.Client, b.app.config.ClientID)
+		values.Set(p.Redirect, b.options.CallbackURL)
+		target, err = b.app.buildServerURL(b.app.config.Endpoints.Authorize, ActionAuthorize, values)
+	} else if b.options.PKCE {
 		verifier = NewPKCEVerifier()
 		target, err = b.app.AuthURLWithPKCE(b.options.CallbackURL, verifier, values)
 	} else {
@@ -180,12 +200,13 @@ func (b *BrowserClient) BeginLogin(w http.ResponseWriter, r *http.Request, retur
 		return err
 	}
 	SetLoginIDCookie(w, b.stateCookie(state), binding)
-	http.Redirect(w, r, target, http.StatusFound)
+	c.Redirect(http.StatusFound, target)
 	return nil
 }
 
 // CompleteLogin consumes valid browser state before HTTP or shared-store exchange; failures require a new login flow. CompleteLogin 在 HTTP 或共享存储兑换前消费有效浏览器状态，失败后必须重新发起登录。
-func (b *BrowserClient) CompleteLogin(w http.ResponseWriter, r *http.Request) (*BrowserLoginResult, error) {
+func (b *BrowserClient) CompleteLogin(c *gin.Context) (*BrowserLoginResult, error) {
+	w, r := c.Writer, c.Request
 	browserHeaders(w)
 	if err := r.Context().Err(); err != nil {
 		return nil, err
@@ -202,6 +223,28 @@ func (b *BrowserClient) CompleteLogin(w http.ResponseWriter, r *http.Request) (*
 	state := values.Get(params.Back)
 	if len(values[params.Back]) != 1 || !validBrowserStateID(state) {
 		return nil, ErrInvalidLoginState
+	}
+	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
+		info, err := b.verifySharedReturn(r, values, state)
+		if err != nil {
+			return nil, err
+		}
+		record, err := b.consumeState(r, state)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		ClearLoginIDCookie(w, b.stateCookie(state))
+		deadline := info.deadline()
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return nil, ErrSharedSession
+		}
+		return &BrowserLoginResult{
+			Identity: TicketExchangeResult{LoginID: info.LoginID, CenterID: info.LoginID, DeviceID: info.DeviceID},
+			ReturnTo: record.ReturnTo, ExpiresAt: deadline,
+		}, nil
 	}
 	req := CredentialRequest{Mode: b.app.config.Mode, RedirectURI: b.options.CallbackURL}
 	credentialKey := map[Mode]string{ModeTicket: params.Ticket, ModeOAuth2: params.Code, ModeSharedToken: params.TokenValue, ModeRemoteSession: params.SessionID}[req.Mode]
@@ -251,48 +294,52 @@ func (b *BrowserClient) CompleteLogin(w http.ResponseWriter, r *http.Request) (*
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBrowserExchange, err)
 	}
-	return &BrowserLoginResult{Identity: *identity, ReturnTo: record.ReturnTo, ExpiresAt: expiresAt}, nil
+	result := &BrowserLoginResult{Identity: *identity, ReturnTo: record.ReturnTo, ExpiresAt: expiresAt}
+	if b.shared != nil && b.shared.Deployment != DeploymentSharedCookie {
+		if err := b.establishTerminal(c, result); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }
 
-// CallbackHandler establishes an application session then redirects; hooks must not write a response body or redirect. CallbackHandler 建立应用会话后跳转，钩子不得写响应体或自行跳转。
-func (b *BrowserClient) CallbackHandler(login BrowserLoginFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if login == nil {
-			browserWriteError(w, ErrBrowserConfig)
+// CallbackHandler redirects after login. Pass nil for managed deployments. CallbackHandler 在登录后跳转，托管模式传 nil。
+func (b *BrowserClient) CallbackHandler(login BrowserLoginFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		r := c.Request
+		if (b.shared != nil && login != nil) || (b.shared == nil && login == nil) {
+			browserWriteError(c, ErrBrowserConfig)
 			return
 		}
-		result, err := b.CompleteLogin(w, r)
+		result, err := b.CompleteLogin(c)
 		if err != nil {
-			browserWriteError(w, err)
+			browserWriteError(c, err)
 			return
 		}
-		if err := login(w, r, result); err != nil {
-			browserWriteError(w, err)
-			return
+		if login != nil {
+			if err := login(c, result); err != nil {
+				browserWriteError(c, err)
+				return
+			}
 		}
 		if err := r.Context().Err(); err != nil {
-			browserWriteError(w, err)
+			browserWriteError(c, err)
 			return
 		}
-		http.Redirect(w, r, result.ReturnTo, http.StatusSeeOther)
+		c.Redirect(http.StatusSeeOther, result.ReturnTo)
 	}
 }
 
-// LogoutHandler requires same-origin POST, revokes local state, then redirects locally or to center logout. LogoutHandler 要求同源 POST，撤销本地状态后跳转本地页面或中心注销入口。
-func (b *BrowserClient) LogoutHandler(logout BrowserLogoutFunc, global bool, returnTo string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+// LogoutHandler requires same-origin POST. Managed deployments use a nil hook and shared cookies require global logout. LogoutHandler 要求同源 POST，托管模式传 nil，共享 Cookie 只允许全局退出。
+func (b *BrowserClient) LogoutHandler(logout BrowserLogoutFunc, global bool, returnTo string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		w, r := c.Writer, c.Request
 		browserHeaders(w)
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			browserWriteError(w, ErrMethodNotAllowed)
+		if !b.validLogoutPost(c) {
 			return
 		}
-		if len(r.Header.Values("Origin")) != 1 || browserRequestOrigin(r.Header.Get("Origin")) != b.origin || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			http.Error(w, "invalid logout origin", http.StatusForbidden)
-			return
-		}
-		if logout == nil {
-			browserWriteError(w, ErrBrowserConfig)
+		if (b.shared != nil && (logout != nil || (!global && b.shared.Deployment == DeploymentSharedCookie))) || (b.shared == nil && logout == nil) {
+			browserWriteError(c, ErrBrowserConfig)
 			return
 		}
 		target := returnTo
@@ -300,30 +347,38 @@ func (b *BrowserClient) LogoutHandler(logout BrowserLogoutFunc, global bool, ret
 			target = "/"
 		}
 		if !validBrowserReturnTo(target) {
-			browserWriteError(w, ErrInvalidReturnTo)
+			browserWriteError(c, ErrInvalidReturnTo)
 			return
 		}
 		if global {
 			var err error
 			target, err = b.app.SignoutURL("", nil)
 			if err != nil {
-				browserWriteError(w, err)
+				browserWriteError(c, err)
 				return
 			}
 		}
 		if err := r.Context().Err(); err != nil {
-			browserWriteError(w, err)
+			browserWriteError(c, err)
 			return
 		}
-		if err := logout(w, r); err != nil {
-			browserWriteError(w, err)
-			return
+		// Leave the shared cookie intact until the center has resolved the logout subject. 中心确认注销主体前保留共享 Cookie。
+		if b.shared != nil && b.shared.Deployment != DeploymentSharedCookie {
+			if err := b.logoutTerminal(c); err != nil {
+				browserWriteError(c, err)
+				return
+			}
+		} else if logout != nil {
+			if err := logout(c); err != nil {
+				browserWriteError(c, err)
+				return
+			}
 		}
 		if err := r.Context().Err(); err != nil {
-			browserWriteError(w, err)
+			browserWriteError(c, err)
 			return
 		}
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		c.Redirect(http.StatusSeeOther, target)
 	}
 }
 
@@ -379,14 +434,16 @@ func browserHeaders(w http.ResponseWriter) {
 }
 
 // browserWriteError returns bounded public errors without exposing upstream bodies or credentials. browserWriteError 返回固定公开错误，不泄露上游响应体或凭证。
-func browserWriteError(w http.ResponseWriter, err error) {
-	browserHeaders(w)
+func browserWriteError(c *gin.Context, err error) {
+	browserHeaders(c.Writer)
 	status, message := http.StatusInternalServerError, "sso browser operation failed"
 	switch {
 	case errors.Is(err, ErrRequestTooLarge):
 		status, message = http.StatusRequestEntityTooLarge, ErrRequestTooLarge.Error()
 	case errors.Is(err, ErrBrowserExchange):
 		status, message = http.StatusBadGateway, "sso exchange failed; restart login"
+	case errors.Is(err, ErrSharedSession), errors.Is(err, ErrSessionRevoked):
+		status, message = http.StatusUnauthorized, ErrSharedSession.Error()
 	case errors.Is(err, ErrInvalidLoginState):
 		status, message = http.StatusBadRequest, ErrInvalidLoginState.Error()
 	case errors.Is(err, ErrInvalidReturnTo), errors.Is(err, ErrInvalidRequest), errors.Is(err, ErrInvalidPKCE):
@@ -394,5 +451,13 @@ func browserWriteError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrMethodNotAllowed):
 		status, message = http.StatusMethodNotAllowed, "method not allowed"
 	}
-	http.Error(w, message, status)
+	writeTextError(c, status, message)
+}
+
+// writeTextError stops the Gin chain and preserves the plain-text callback error format. writeTextError 终止 Gin 处理链并保留回调的纯文本错误格式。
+func writeTextError(c *gin.Context, status int, message string) {
+	c.Abort()
+	c.Header("Content-Type", "text/plain; charset=utf-8")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.String(status, "%s\n", message)
 }

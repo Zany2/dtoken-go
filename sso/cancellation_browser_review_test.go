@@ -3,9 +3,10 @@ package sso
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestCancellationReviewBrowserBegin suppresses cookies and redirects when state persistence finishes after cancellation. TestCancellationReviewBrowserBegin 在状态持久化取消后完成时禁止设置 Cookie 和跳转。
@@ -18,7 +19,7 @@ func TestCancellationReviewBrowserBegin(t *testing.T) {
 			cancel()
 		}
 		w := httptest.NewRecorder()
-		err := browser.BeginLogin(w, httptest.NewRequest("GET", "/login", nil).WithContext(ctx), "/", nil)
+		err := browser.BeginLogin(ginTestContext(w, httptest.NewRequest("GET", "/login", nil).WithContext(ctx)), "/", nil)
 		cancel()
 		wantWrites := 1
 		if early {
@@ -36,21 +37,21 @@ func TestCancellationReviewBrowserHooks(t *testing.T) {
 	authorize, cookie := beginBrowserTestLogin(t, browser, "/protected")
 	ctx, cancel := context.WithCancel(context.Background())
 	calls := 0
-	login := browser.CallbackHandler(func(http.ResponseWriter, *http.Request, *BrowserLoginResult) error { calls++; cancel(); return nil })
+	login := ginTestHandler(browser.CallbackHandler(func(*gin.Context, *BrowserLoginResult) error { calls++; cancel(); return nil }))
 	w := httptest.NewRecorder()
 	login(w, browserTestCallback(browser, authorize, cookie).WithContext(ctx))
 	cancel()
 	if w.Code < 400 || calls != 1 || w.Header().Get("Location") != "" {
 		t.Fatalf("late login success = %d, calls=%d", w.Code, calls)
 	}
-	if _, err := browser.CompleteLogin(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("state restored after hook cancellation: %v", err)
 	}
 	for _, global := range []bool{false, true} {
 		for _, early := range []bool{false, true} {
 			ctx, cancel := context.WithCancel(context.Background())
 			calls := 0
-			logout := browser.LogoutHandler(func(http.ResponseWriter, *http.Request) error { calls++; cancel(); return nil }, global, "/")
+			logout := ginTestHandler(browser.LogoutHandler(func(*gin.Context) error { calls++; cancel(); return nil }, global, "/"))
 			r := httptest.NewRequest("POST", "https://app.example/logout", nil).WithContext(ctx)
 			r.Header.Set("Origin", "https://app.example")
 			if early {

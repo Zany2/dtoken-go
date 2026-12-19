@@ -32,7 +32,7 @@ clientConfig.ReplayProtection = clientReplay
 app := sso.NewClientApp(clientConfig)
 ```
 
-继续把 `handler.Handler()` 注册到中心路由，把 `app.LogoutCallbackHandler(...)` 注册到子应用回调路由。Gin 等集成通过同一标准 HTTP 协议层使用这些配置。
+中心使用 `handler.Register(router)`，子应用使用 `router.POST("/sso/logout-callback", app.LogoutCallbackHandler(fn))`，两端都直接注册到 Gin。
 
 - 必须启用 `CheckSign`，并配置客户端签名密钥。中心优先使用注册项 `Client.SecretKey`，否则使用 `ServerOptions.SecretKey`；子应用 `ClientConfig.SecretKey` 必须匹配。`ClientSecret` 仍按现有凭证交换规则配置。
 - 保护模式要求显式、单值的 `client`，子应用必须设置 `ClientID`。匿名兼容场景也须显式发送已注册的 `ClientAnonymous`。

@@ -115,7 +115,7 @@ func TestCancellationReviewCenterLogoutStages(t *testing.T) {
 				OnLogoutResult: func(_ *http.Request, got LogoutResult) { observations++; result = got },
 			})
 			w := httptest.NewRecorder()
-			h.HandleLogout(w, httptest.NewRequest("POST", "/sso/logout", nil).WithContext(ctx))
+			h.HandleLogout(ginTestContext(w, httptest.NewRequest("POST", "/sso/logout", nil).WithContext(ctx)))
 			if w.Code < 400 || len(w.Result().Cookies()) != 0 || observations != 1 || result.Stage != stage || result.Result != "" || !errors.Is(result.Cause, context.Canceled) {
 				t.Fatalf("logout cancellation = %+v, status=%d observers=%d", result, w.Code, observations)
 			}
@@ -130,13 +130,13 @@ func TestCancellationReviewClientAcknowledgement(t *testing.T) {
 		protection := newReplayTestProtection(t, nil)
 		app := NewClientApp(ClientConfig{ClientID: "app", CheckSign: true, SecretKey: "signing-key", ReplayProtection: protection})
 		calls, cancelHook := 0, !early
-		handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
+		handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
 			calls++
 			if cancelHook {
 				cancel()
 			}
 			return nil
-		})
+		}))
 		values := protection.stamp(url.Values{"client": {"app"}, "loginId": {"alice"}}, DefaultParamNames(), ActionLogoutCallback)
 		values = NewSigner("signing-key").AttachSign(values)
 		request := func(ctx context.Context) *http.Request {

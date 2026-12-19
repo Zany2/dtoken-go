@@ -1,6 +1,6 @@
 # SSO 第一阶段：公共兑换核心与会话契约
 
-本阶段完成公共兑换服务、部署装配校验和会话后端契约。默认 Auth 适配、中心 simple 授权、三种模式的一体化浏览器装配及浏览器范围统一退出仍按[架构方案](ARCHITECTURE_zh.md)后续阶段实现；新增配置校验通过不代表这些流程已经可用。
+已有公共兑换服务、[内置会话后端](README_zh.md#内置会话后端)和[模式一共享会话流程](DEPLOYMENT_MODES_zh.md)。[模式二](examples/sharedstore/README_zh.md)已支持本地兑换和终端关联。[模式三](examples/independent/README_zh.md)支持独立会话关联、账号映射和签名注销，[分范围注销](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)已提供混合部署用例，见[架构方案](ARCHITECTURE_zh.md)。
 
 ## 已可使用的公共兑换服务
 
@@ -45,7 +45,7 @@ if err != nil {
 // 将 clientApp 传入现有 BrowserClient，仍使用原有业务登录和退出钩子。
 ```
 
-中心的客户端登记由中心管理，本地兑换构造器只读取现有记录。`ServerURL` 仍用于浏览器授权和退出；`Introspect`、`UserInfo`、`Revoke` 仍通过 HTTP。共享协议存储本身不等于共享 Auth 账号会话，标准模式二还需要下一阶段的会话接入。
+中心的客户端登记由中心管理，本地兑换构造器只读取现有记录。`ServerURL` 仍用于浏览器授权和退出；`Introspect`、`UserInfo`、`Revoke` 仍通过 HTTP。共享协议存储本身不等于共享 Auth 账号会话，模式二仍需要应用接入共享认证会话。
 
 应用结束时按既有所有权规则释放 `peer` 及存储；`ExchangeService` 没有需要单独关闭的资源。构造后不要并发修改配置所引用的依赖。
 
@@ -71,17 +71,17 @@ if err != nil {
 
 | 部署值 | 当前检查 |
 | --- | --- |
-| `DeploymentSharedCookie` | 要求会话后端，禁止本地兑换或强制 HTTP 兑换配置 |
-| `DeploymentSharedStore` | 要求会话后端和本地兑换服务，禁止强制 HTTP |
-| `DeploymentHTTP` | 要求会话后端，禁止配置本地兑换服务 |
+| `DeploymentSharedCookie` | 要求共享会话后端、签名 Cookie 和具名客户端，不使用兑换服务或退出回调登记 |
+| `DeploymentSharedStore` | 要求支持中心查询的会话后端、本域签名 Cookie 和本地兑换服务，禁止强制 HTTP 或登记退出回调 |
+| `DeploymentHTTP` | 要求签名、注销回调、本域 Cookie 和支持 `GrantRevoker` 的独立后端，禁止配置本地兑换服务 |
 
-标准部署要求底层配置使用 Ticket，模式一后续的 simple 分支不会实际兑换 Ticket。未指定部署值会报配置错误；旧 `ClientConfig` 不需要增加任何部署选择。
+标准部署保留客户端默认的 `ModeTicket` 配置。模式一授权只发送 `deployment=shared-cookie`，省略凭证模式，不签发或兑换 Ticket。必须显式指定部署方式。
 
-静态校验无法证明不同进程是否共享同一 Redis 数据范围、Auth 命名空间或 Cookie，也无法判断远端中心是否支持新流程。当前不把 `DeploymentConfig` 转换成登录处理器，避免误把模式一运行成普通 Ticket 流程。
+静态校验无法证明不同进程是否共享同一 Redis 数据范围、Auth 命名空间或 Cookie，也无法判断远端中心是否支持新流程。`DeploymentConfig.NewBrowserClient` 为模式一装配共享会话，模式二自动建立关联终端，模式三在 HTTP 兑换后自动建立独立会话并可映射账号。
 
 `SessionBackend` 只负责 `Resolve`、`Create`、`Revoke`，与 Cookie 和业务用户名密码验证分离。无有效会话时 `Resolve` 返回 `nil, nil`，存储故障必须返回错误。`SessionInfo` 的 Token 和 `SessionRevoke` 的 Token 不参与 JSON 序列化。
 
-`SessionGrant` 提供中心主体、登录生命周期、应用和期限契约。它本身不是认证凭据，也尚未加入 Ticket 或存储载荷。本地后端只撤销单个 Token 或本地账号会话；跨应用全局退出由后续 SSO 协调层解析关联后调用，不能把本地账号注销误称为全局注销。
+`SessionGrant` 提供中心主体、登录生命周期、应用和期限契约。内置后端在子会话记录中保存授权快照。模式二的 Ticket 记录携带该关联，本地兑换时复查中心登录。模式三通过 HTTP 返回应用、中心登录关联与授权截止时间，应用按关联处理中心签名通知。普通兑换响应不增加这些字段。
 
 ## 验证范围
 

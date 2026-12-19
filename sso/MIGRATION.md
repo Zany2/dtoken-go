@@ -1,5 +1,11 @@
 # SSO upgrade and release guide
 
+## Gin HTTP integration
+
+The pre-release HTTP API now uses Gin. Pass a Gin engine or route group to `handler.Register(router)`. Use `handler.Handler()` for a standalone Gin engine. Individual center handlers take a `*gin.Context`.
+
+Use `BeginLogin(c, returnTo, extra)` and `CompleteLogin(c)`. Register browser and logout handlers directly and use `router.GET(path, guard.Middleware(), endpoint)` for remote authentication. Application session hooks still have access to the underlying request.
+
 [中文](MIGRATION_zh.md) · [Release checklist](RELEASE_CHECKLIST.md)
 
 This guide collects compatibility checks for existing SSO consumers and verification outside the workspace. It assigns no release version and does not establish passing builds, regression tests or deployment acceptance for the current changes.
@@ -58,7 +64,7 @@ The existing two-version form still checks only root and Gin. Three versions inc
 
 ## Dedicated SSO release checks
 
-The SSO release set consists of root, `sso`, `storage/redis` and `sso/storage/redis`. The dedicated script does not depend on Gin or load `go.work`; it checks public APIs in a temporary consumer module. Run manually, using Git Bash on Windows:
+The SSO release set consists of root, `sso`, `storage/redis` and `sso/storage/redis`. The dedicated script does not require the framework integration module or load `go.work`; it checks public APIs in a temporary consumer module. Run manually, using Git Bash on Windows:
 
 ```bash
 # Current sources: replace only these four modules.

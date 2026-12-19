@@ -52,7 +52,7 @@ type Options = sso.HTTPOptions
 // RequestLimits bounds inbound protocol queries and form bodies. RequestLimits 限制入站协议查询串与表单体。
 type RequestLimits = sso.RequestLimits
 
-// Server exposes SSO routes by using net/http only. Server 使用标准库 net/http 暴露 SSO 路由。
+// Server exposes SSO routes through Gin. Server 通过 Gin 暴露 SSO 路由。
 type Server = sso.HTTPServer
 
 // CookieOptions defines shared-cookie behavior for same-site SSO. CookieOptions 定义同站 SSO 的共享 Cookie 行为。

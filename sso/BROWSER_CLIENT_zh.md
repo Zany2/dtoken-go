@@ -1,5 +1,13 @@
 # 浏览器客户端完整接入
 
+三种托管模式均可通过 `ScopedLogoutHandler` 选择当前浏览器或账号全端退出。模式二、三还支持单应用退出。中心配置 `LogoutOrigin` 后启用同源确认，并拒绝无范围的旧请求。见[分范围注销和混合部署](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
+
+模式三使用 `DeploymentHTTP` 和 `DeploymentConfig.NewBrowserClient`，登录与退出钩子传 nil。通过 `SharedSessionHandler` 或 `ResolveSession` 读取独立会话。必须挂载 `POST` 路由到 `browser.LogoutCallbackHandler()`，接收中心签名通知。见[独立存储示例](examples/independent/README_zh.md)。
+
+模式二使用 `DeploymentSharedStore` 和 `DeploymentConfig.NewBrowserClient`，自动创建本应用终端。使用 `SharedSessionHandler` 或 `ResolveSession` 校验当前应用和中心登录，回调及退出钩子均传 nil。见[完整示例](examples/sharedstore/README_zh.md)。
+
+模式一通过 `DeploymentConfig.NewBrowserClient` 复用中心会话，回调和退出分别使用 `CallbackHandler(nil)`、`LogoutHandler(nil, true, "/")`。见[模式一接入](DEPLOYMENT_MODES_zh.md)。以下示例面向需要凭证的应用。
+
 同一套浏览器处理器支持跨域 HTTP 兑换和共享存储兑换：配置 `ClientApp` 的 `SharedStoreServer` 选择本地兑换，`UseHTTPCheck=true` 强制 HTTP。两种路径共用 state、PKCE、本地会话钩子及退出流程，见[部署方式](DEPLOYMENT_MODES_zh.md)。
 
 `BrowserClient` 在 `ClientApp` 上组合登录发起、浏览器状态绑定、回调校验、凭证兑换／查询、会话期限计算和退出处理器。应用仍管理本地会话，可接入根包 `dtoken.Auth` 或已有会话系统，无需全局注册。已有 `ClientApp` 接口不变，浏览器组件为可选接入。
@@ -29,20 +37,16 @@ if err != nil {
     return err
 }
 
-mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodGet {
-        w.Header().Set("Allow", "GET")
-        http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    if err := browser.BeginLogin(w, r, "/orders", nil); err != nil {
-        http.Error(w, "cannot start login", http.StatusInternalServerError)
+router := gin.New()
+router.GET("/login", func(c *gin.Context) {
+    if err := browser.BeginLogin(c, "/orders", nil); err != nil {
+        c.String(http.StatusInternalServerError, "cannot start login")
     }
 })
-mux.HandleFunc("/sso/callback", browser.CallbackHandler(establishSession))
-mux.HandleFunc("/logout", browser.LogoutHandler(clearSession, false, "/"))
-mux.HandleFunc("/logout-all", browser.LogoutHandler(clearSession, true, "/"))
-mux.HandleFunc("/sso/logout-callback", clientApp.LogoutCallbackHandler(
+router.GET("/sso/callback", browser.CallbackHandler(establishSession))
+router.POST("/logout", browser.LogoutHandler(clearSession, false, "/"))
+router.POST("/logout-all", browser.LogoutHandler(clearSession, true, "/"))
+router.POST("/sso/logout-callback", clientApp.LogoutCallbackHandler(
     func(r *http.Request, callback sso.LogoutCallback) error {
         return revokeLocalSessionsByLoginID(r.Context(), callback.LoginID)
     },
@@ -51,13 +55,13 @@ mux.HandleFunc("/sso/logout-callback", clientApp.LogoutCallbackHandler(
 
 受保护页面先查询应用本地登录态，未登录时调用 `BeginLogin`，已登录时照常处理。可把经过校验的当前应用路径传入 `returnTo`，空值默认为 `/`；额外授权参数通过 `extra url.Values` 传入。组件会用随机状态覆盖 `Params.Back`，业务返回地址只保存在服务端状态中。
 
-Gin 可直接用 `gin.WrapF(browser.CallbackHandler(...))`、`gin.WrapF(browser.LogoutHandler(...))`，或在适配器中传入 `c.Writer` 和 `c.Request`。无需为每个框架复制状态校验和兑换逻辑。
+上述路由直接使用 `gin.HandlerFunc`。手动处理回调时调用 `browser.CompleteLogin(c)`。
 
 ## 应用会话契约
 
 ```go
-func establishSession(w http.ResponseWriter, r *http.Request, result *sso.BrowserLoginResult) error
-func clearSession(w http.ResponseWriter, r *http.Request) error
+func establishSession(c *gin.Context, result *sso.BrowserLoginResult) error
+func clearSession(c *gin.Context) error
 ```
 
 - `establishSession` 使用 `result.Identity.LoginID`、授权范围及元数据建立本地会话；服务端会话截止时间与 Cookie 截止时间都不得超过 `result.ExpiresAt`。不要仅通过 Cookie 控制过期，也不要在后续自动续期时越过该截止时间。
@@ -95,7 +99,7 @@ Cookie 默认仅限当前主机、路径为回调路径、SameSite=Lax、HttpOnl
 
 ## 示例与验证
 
-标准库客户端增加可选完整示例，保留默认旧入口。从工作区根目录手动运行：
+`sso_client`增加可选完整示例，保留默认旧入口。从工作区根目录手动运行：
 
 ```powershell
 go run ./examples/sso_client -browser-flow

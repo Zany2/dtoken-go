@@ -85,7 +85,7 @@ func TestHTTPResponseLogoutReport(t *testing.T) {
 			},
 		}}
 		w := &responseWriterProbe{ResponseRecorder: httptest.NewRecorder()}
-		h.writeLogoutResult(w, httptest.NewRequest("POST", "/sso/logout", nil), result)
+		h.writeLogoutResult(ginTestContext(w, httptest.NewRequest("POST", "/sso/logout", nil)), result)
 		if !json.Valid(w.Body.Bytes()) || strings.Contains(w.Body.String(), "private-") || lifecycle != 1 || observed != map[bool]int{true: 1, false: 0}[failed] || w.headers != 1 || w.writes != 1 {
 			t.Fatal("logout response or observation changed")
 		}
@@ -152,9 +152,9 @@ func TestHTTPResponseEncoding(t *testing.T) {
 				}}}
 				response := OKResponse(map[string]any{"identity": "private-alice", "extension": tc.value})
 				if center {
-					h.writeHTTPResponse(w, httptest.NewRequest("POST", "/sso/token", nil), 200, response)
+					h.writeHTTPResponse(ginTestContext(w, httptest.NewRequest("POST", "/sso/token", nil)), 200, response)
 				} else {
-					writeJSON(w, 200, response)
+					writeJSON(ginTestContext(w, nil), 200, response)
 				}
 				assertHTTPFailure(t, w.ResponseRecorder, 500)
 				if w.Body.String() != "{\"code\":500,\"message\":\"SSO response encoding failed\"}\n" || w.headers != 1 || w.writes != 1 || observed != map[bool]int{false: 0, true: 1}[center] {
@@ -173,7 +173,7 @@ func TestHTTPResponseSuccessAndDisconnect(t *testing.T) {
 		w := &responseWriterProbe{ResponseRecorder: httptest.NewRecorder(), fail: disconnect}
 		observed := 0
 		h := &HTTPServer{options: HTTPOptions{OnHTTPError: func(*http.Request, int, error) { observed++ }}}
-		h.writeHTTPResponse(w, httptest.NewRequest("POST", "/", nil), 200, response)
+		h.writeHTTPResponse(ginTestContext(w, httptest.NewRequest("POST", "/", nil)), 200, response)
 		if marshaler.calls != 1 || w.headers != 1 || w.writes != 1 || observed != 0 || w.Code != 200 {
 			t.Fatal("response was encoded or committed more than once")
 		}

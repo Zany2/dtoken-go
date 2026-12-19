@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // Example client settings define local endpoints, credentials, and cookie lifetime. Example client settings 定义本地端点、凭证和 Cookie 有效期。
@@ -70,7 +71,7 @@ func runClientDemo(browserFlow bool) error {
 	if err := clientApp.Validate(); err != nil {
 		return err
 	}
-	handler := http.Handler(newDemoHandler())
+	handler := newDemoHandler()
 	if browserFlow {
 		var closeStorage func()
 		var err error
@@ -81,36 +82,38 @@ func runClientDemo(browserFlow bool) error {
 		defer closeStorage()
 	}
 	log.Printf("SSO client listening on http://%s", addr)
-	return http.ListenAndServe(addr, handler)
+	return handler.Run(addr)
 }
 
 // newDemoHandler shares the actual routes with regression tests. newDemoHandler 与回归测试共用实际路由。
-func newDemoHandler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", home)
-	mux.HandleFunc("/protected", protected)
-	mux.HandleFunc("/sso/callback", callback)
-	mux.HandleFunc("/sso/logout-callback", clientApp.LogoutCallbackHandler(logoutCallback))
-	mux.HandleFunc("/logout", logout)
+func newDemoHandler() *gin.Engine {
+	mux := gin.New()
+	mux.Any("/", home)
+	mux.Any("/protected", protected)
+	mux.Any("/sso/callback", callback)
+	mux.Any("/sso/logout-callback", clientApp.LogoutCallbackHandler(logoutCallback))
+	mux.Any("/logout", logout)
 
 	return mux
 }
 
 // home renders the SSO client landing page. home 渲染 SSO 客户端首页。
-func home(w http.ResponseWriter, r *http.Request) {
+func home(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
+		ctx.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	_, _ = fmt.Fprint(w, "SSO Client\n\nopen: http://localhost:9001/protected\n")
 }
 
 // protected redirects unauthenticated users to SSO and serves protected content. protected 将未登录用户重定向到 SSO 并返回受保护内容。
-func protected(w http.ResponseWriter, r *http.Request) {
+func protected(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		ctx.String(http.StatusMethodNotAllowed, "method not allowed\n")
 		return
 	}
 	loginID, ok := localLoginID(r)
@@ -118,28 +121,29 @@ func protected(w http.ResponseWriter, r *http.Request) {
 		state := rand.Text()
 		authURL, err := clientApp.AuthURL(callbackURL, url.Values{clientApp.Config().Params.Back: {state}})
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			ctx.String(http.StatusInternalServerError, "%s\n", err.Error())
 			return
 		}
 		sso.SetLoginIDCookie(w, loginStateCookie, state)
-		http.Redirect(w, r, authURL, http.StatusFound)
+		ctx.Redirect(http.StatusFound, authURL)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "Protected resource\n\nloginId: %s\n\nlogout: http://localhost:9001/logout\n", loginID)
 }
 
 // callback exchanges the SSO Ticket and creates a local session. callback 交换 SSO Ticket 并创建本地会话。
-func callback(w http.ResponseWriter, r *http.Request) {
+func callback(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		ctx.String(http.StatusMethodNotAllowed, "method not allowed\n")
 		return
 	}
 	ticket := r.URL.Query().Get("ticket")
 	if ticket == "" {
-		http.Error(w, "missing ticket", http.StatusBadRequest)
+		ctx.String(http.StatusBadRequest, "missing ticket\n")
 		return
 	}
 
@@ -147,28 +151,28 @@ func callback(w http.ResponseWriter, r *http.Request) {
 	state, ok := sso.LoginIDFromCookie(loginStateCookie)(r)
 	returnedState := r.URL.Query().Get(clientApp.Config().Params.Back)
 	if !ok || returnedState == "" || subtle.ConstantTimeCompare([]byte(state), []byte(returnedState)) != 1 {
-		http.Error(w, "invalid login state; restart from /protected", http.StatusBadRequest)
+		ctx.String(http.StatusBadRequest, "invalid login state; restart from /protected\n")
 		return
 	}
 	sso.ClearLoginIDCookie(w, loginStateCookie)
 	exchangeStarted := time.Now()
 	result, err := clientApp.ExchangeTicket(r.Context(), ticket, callbackURL)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		ctx.String(http.StatusBadGateway, "%s\n", err.Error())
 		return
 	}
 	if result == nil || result.LoginID == "" {
-		http.Error(w, "sso response missing loginId", http.StatusBadGateway)
+		ctx.String(http.StatusBadGateway, "sso response missing loginId\n")
 		return
 	}
 	expiresAt, err := localSessionExpiry(result, exchangeStarted)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		ctx.String(http.StatusBadGateway, "%s\n", err.Error())
 		return
 	}
 	sessionID, err := newLocalSessionUntil(result.LoginID, expiresAt)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		ctx.String(http.StatusInternalServerError, "%s\n", err.Error())
 		return
 	}
 
@@ -185,15 +189,16 @@ func callback(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, "/protected", http.StatusFound)
+	ctx.Redirect(http.StatusFound, "/protected")
 }
 
 // logout clears the local session and login cookie. logout 清理本地会话和登录 Cookie。
-func logout(w http.ResponseWriter, r *http.Request) {
+func logout(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		ctx.String(http.StatusMethodNotAllowed, "method not allowed\n")
 		return
 	}
 	if cookie, err := r.Cookie(localCookie); err == nil {
@@ -208,7 +213,7 @@ func logout(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, "/", http.StatusFound)
+	ctx.Redirect(http.StatusFound, "/")
 }
 
 // logoutCallback removes local sessions after single logout. logoutCallback 在单点登出后删除本地会话。

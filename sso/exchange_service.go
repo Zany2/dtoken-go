@@ -45,6 +45,8 @@ func DefaultExchangeOptions() ExchangeOptions {
 
 // ExchangeService validates and consumes one-time credentials without HTTP or resource ownership. ExchangeService 无需 HTTP 即可校验并消费一次性凭证，不拥有外部资源。
 type ExchangeService struct {
+	httpCenters     CenterSessionResolver // Only the signed HTTP endpoint can accept independent grants. 仅签名 HTTP 端点接受独立会话授权。
+	centers         CenterSessionResolver // Bound only to a local exchange instance. 仅绑定到本地兑换实例。
 	server          *Server
 	options         ExchangeOptions
 	clientSessionMu *sync.Mutex
@@ -117,14 +119,14 @@ func (h *ExchangeService) checkClientSessionLimit(ctx context.Context, loginID, 
 		if err != nil {
 			return err
 		}
-		registered := false
-		for i := range sessions {
-			if sessions[i].ClientID == clientID {
-				registered = true
-				break
+		clients := make(map[string]struct{})
+		for _, session := range sessions {
+			if session.ClientID == clientID {
+				return nil
 			}
+			clients[session.ClientID] = struct{}{}
 		}
-		if !registered && len(sessions) >= limit {
+		if len(clients) >= limit {
 			return ErrClientSessionLimit
 		}
 	}
@@ -258,6 +260,9 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		if err != nil {
 			return nil, err
 		}
+		if client.IndependentCallbackURL != "" && h.httpCenters == nil {
+			return nil, ErrModeUnsupported
+		}
 		if !h.server.isValidLogoutCallbackURL(client, callbackURL) {
 			return nil, ErrInvalidCallbackURL
 		}
@@ -274,6 +279,7 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 	}
 
 	var result *TicketExchangeResult
+	var grant *SessionGrant
 	if mode == ModeOAuth2 {
 		code, err := h.server.ConsumeOAuth2CodeWithVerifier(
 			ctx,
@@ -288,17 +294,23 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		}
 		result = OAuth2CodeResult(code)
 	} else {
-		ticket, err := h.server.ConsumeTicketWithVerifier(
+		var remote CenterSessionResolver
+		if registerCallback {
+			remote = h.httpCenters
+		}
+		ticket, err := h.server.consumeTicket(
 			ctx,
 			ticketValue,
 			values.Get(params.Client),
 			values.Get(params.ClientSecret),
 			values.Get(params.Redirect),
 			values.Get(params.CodeVerifier),
+			h.centers, remote,
 		)
 		if err != nil {
 			return nil, err
 		}
+		grant = ticket.Grant
 		result = TicketResult(ticket)
 	}
 
@@ -331,10 +343,23 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		return nil, err
 	}
 
+	// Never accept a replacement center association from an enrichment hook. 禁止补充钩子替换中心会话关联。
+	if grant != nil && grant.Independent {
+		result.TokenValue = ""
+	}
+	result.Grant = grant
+
 	// Bind only the identity returned by successful consumption. 仅登记成功消费凭证后返回的身份。
 	if registerCallback {
-		if _, err := h.server.RegisterClientSession(ctx, result.LoginID, clientID, callbackURL); err != nil {
+		if _, err := h.server.registerClientSession(ctx, result.LoginID, clientID, callbackURL, grant); err != nil {
 			return nil, err
+		}
+
+		// The center may have logged out while the enrichment hook was running. 补充钩子执行期间中心可能已经退出。
+		if grant != nil && grant.Independent {
+			if err := checkCenterGrant(ctx, h.httpCenters, grant, clientID, result.LoginID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -412,6 +437,11 @@ func (h *ExchangeService) exchangeAuthorization(ctx context.Context, values url.
 		}
 		if err := h.server.validateTicketExchange(ticket, request.ClientID, values.Get(params.Redirect), values.Get(params.CodeVerifier), client.RequirePKCE); err != nil {
 			return request, err
+		}
+		if client.SharedStore {
+			request.Deployment = DeploymentSharedStore
+		} else if client.IndependentCallbackURL != "" {
+			request.Deployment = DeploymentHTTP
 		}
 		request.LoginID, request.Scopes = ticket.LoginID, slices.Clone(ticket.Scopes)
 	}

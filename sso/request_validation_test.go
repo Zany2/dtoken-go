@@ -220,7 +220,7 @@ func TestRequestValidationClientAndCallback(t *testing.T) {
 		if _, err := app.AuthURL("https://app.example/callback", url.Values{"scope": {"profile email"}, "tag": {"one", "two"}}); err != nil {
 			t.Fatal(err)
 		}
-		handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { callbacks++; return nil })
+		handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { callbacks++; return nil }))
 		for _, key := range []string{"client", "loginId", "timestamp"} {
 			values := url.Values{"client": {"app"}, "loginId": {"alice"}, "timestamp": {time.Now().Format(time.RFC3339)}}
 			values.Add(key, values.Get(key))
@@ -246,10 +246,10 @@ func TestRequestValidationBrowserPreservesState(t *testing.T) {
 	authorize, cookie := beginBrowserTestLogin(t, browser, "/protected")
 	r := browserTestCallback(browser, authorize, cookie)
 	r.URL.RawQuery += "&scope=profile&scope=email"
-	if _, err := browser.CompleteLogin(httptest.NewRecorder(), r); !errors.Is(err, ErrInvalidRequest) {
+	if _, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), r)); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("ambiguous browser callback: %v", err)
 	}
-	if _, err := browser.CompleteLogin(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie)); err != nil {
+	if _, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie))); err != nil {
 		t.Fatalf("rejected callback consumed state: %v", err)
 	}
 }
@@ -302,7 +302,7 @@ func TestRequestValidationCallbackReplay(t *testing.T) {
 	protection := newReplayTestProtection(t, nil)
 	app := NewClientApp(ClientConfig{ClientID: "app", Params: names, CheckSign: true, SecretKey: "key", ReplayProtection: protection})
 	calls := 0
-	handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil })
+	handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil }))
 	values := protection.stamp(url.Values{names.Client: {"app"}, names.LoginID: {"alice"}}, names, ActionLogoutCallback)
 	bad := cloneValues(values)
 	bad.Add(names.LoginID, "alice")

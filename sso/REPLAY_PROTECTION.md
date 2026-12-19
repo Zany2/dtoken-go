@@ -32,7 +32,7 @@ clientConfig.ReplayProtection = clientReplay
 app := sso.NewClientApp(clientConfig)
 ```
 
-Register `handler.Handler()` on the center and `app.LogoutCallbackHandler(...)` on the client callback route. Gin and other integrations use these settings through the same standard HTTP protocol layer.
+Register the center with `handler.Register(router)` and the callback with `router.POST("/sso/logout-callback", app.LogoutCallbackHandler(fn))` on the respective Gin engines.
 
 - Enable `CheckSign` and configure matching signing keys. The center prefers registered `Client.SecretKey`, falling back to `ServerOptions.SecretKey`. The application's `ClientConfig.SecretKey` must match. Continue configuring `ClientSecret` according to the existing credential exchange rules.
 - Protected requests require an explicit single `client` value, and applications must set `ClientID`. Anonymous compatibility also requires explicitly sending a registered `ClientAnonymous`.

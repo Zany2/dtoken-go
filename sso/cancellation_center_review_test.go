@@ -75,7 +75,7 @@ func TestCancellationReviewAuthorization(t *testing.T) {
 				}
 				values := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "callback": {client.RedirectURIs[0]}, "mode": {string(mode)}}
 				w := httptest.NewRecorder()
-				h.HandleAuthorize(w, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil).WithContext(ctx))
+				h.HandleAuthorize(ginTestContext(w, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil).WithContext(ctx)))
 				if w.Code < 400 || w.Header().Get("Location") != "" {
 					t.Fatalf("canceled authorization redirected: %d", w.Code)
 				}

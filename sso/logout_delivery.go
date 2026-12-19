@@ -17,7 +17,7 @@ var errLogoutClientRemoved = errors.New("logout callback client is no longer reg
 
 // postLogoutCallback preserves direct delivery semantics for existing internal callers. postLogoutCallback 为现有内部调用方保留直接投递语义。
 func (h *HTTPServer) postLogoutCallback(r *http.Request, session ClientSession) error {
-	_, err := h.sendLogoutCallback(r, session)
+	_, err := h.sendLogoutCallback(r, session, LogoutScopeAccount)
 	if errors.Is(err, errLogoutClientRemoved) {
 		return nil
 	}
@@ -25,7 +25,7 @@ func (h *HTTPServer) postLogoutCallback(r *http.Request, session ClientSession) 
 }
 
 // sendLogoutCallback sends one freshly signed attempt, classifying failures for bounded retries. sendLogoutCallback 发送一次新签名通知，并分类错误以支持有限重试。
-func (h *HTTPServer) sendLogoutCallback(r *http.Request, session ClientSession) (int, error) {
+func (h *HTTPServer) sendLogoutCallback(r *http.Request, session ClientSession, scope LogoutScope) (int, error) {
 	ctx := r.Context()
 	if h.options.LogoutCallbackTimeout > 0 {
 		var cancel context.CancelFunc
@@ -47,6 +47,9 @@ func (h *HTTPServer) sendLogoutCallback(r *http.Request, session ClientSession) 
 	if err != nil {
 		return 0, deliveryFailure("storage", true, err)
 	}
+	if scope == LogoutScopeBrowser && (!registered.BrowserLogout || !session.BrowserLogout || session.CenterSessionID == "") {
+		return 0, deliveryFailure("configuration", false, ErrLogoutScopeUnsupported)
+	}
 	if !h.server.isValidLogoutCallbackURL(registered, session.LogoutCallbackURL) {
 		return 0, deliveryFailure("configuration", false, ErrInvalidCallbackURL)
 	}
@@ -54,6 +57,15 @@ func (h *HTTPServer) sendLogoutCallback(r *http.Request, session ClientSession) 
 	values := url.Values{}
 	values.Set(h.options.Params.LoginID, session.LoginID)
 	values.Set(h.options.Params.Client, session.ClientID)
+	if session.CenterSessionID != "" {
+		if !h.options.CheckSign || registered.IndependentCallbackURL == "" {
+			return 0, deliveryFailure("configuration", false, ErrSSOConfig)
+		}
+		values.Set(h.options.Params.LogoutScope, string(scope))
+		values.Set(h.options.Params.Action, ActionLogoutCallback)
+		values.Set(h.options.Params.SessionID, session.CenterSessionID)
+		values.Set(h.options.Params.GrantExpiresAt, session.GrantExpiresAt.UTC().Format(time.RFC3339Nano))
+	}
 	values.Set(h.options.Params.Timestamp, time.Now().Format(time.RFC3339))
 	if err := h.options.ReplayProtection.validateConfig(h.options.CheckSign, h.options.Params); err != nil {
 		return 0, deliveryFailure("configuration", false, err)

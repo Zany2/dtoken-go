@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+
+	"github.com/gin-gonic/gin"
 )
 
 // HTTPErrorFunc observes a center HTTP rejection synchronously; errors and requests may contain secrets, so never log them verbatim or mutate the request. HTTPErrorFunc 同步观察中心 HTTP 拒绝，错误及请求可能含秘密值，不得原样记录或修改请求。
@@ -44,6 +46,8 @@ var protocolErrors = []struct {
 	{ErrInvalidOAuth2Code, http.StatusBadRequest},
 	{ErrOAuth2CodeUsed, http.StatusBadRequest},
 	{ErrOAuth2CodeExpired, http.StatusBadRequest},
+	{ErrLogoutScopeUnsupported, http.StatusConflict},
+	{ErrLogoutTargetsChanged, http.StatusConflict},
 	{ErrModeUnsupported, http.StatusBadRequest},
 	{ErrStorageCapabilityUnsupported, http.StatusBadRequest},
 	{ErrInvalidCallbackURL, http.StatusBadRequest},
@@ -58,12 +62,12 @@ var protocolErrors = []struct {
 }
 
 // writeHTTPResponse observes encoding failures before committing a fixed public fallback. writeHTTPResponse 在提交固定公开回退响应前观察编码失败。
-func (h *HTTPServer) writeHTTPResponse(w http.ResponseWriter, r *http.Request, status int, response Response) {
+func (h *HTTPServer) writeHTTPResponse(c *gin.Context, status int, response Response) {
 	status, payload, err := prepareJSON(status, response)
 	if err != nil {
-		h.observeHTTPError(r, status, err)
+		h.observeHTTPError(c.Request, status, err)
 	}
-	writeJSONBytes(w, status, payload)
+	writeJSONBytes(c, status, payload)
 }
 
 // protocolError returns a known public message without calling Error on the supplied diagnostic. protocolError 返回已知公开消息，不调用传入诊断错误的 Error 方法。
@@ -90,11 +94,11 @@ func (h *HTTPServer) observeHTTPError(r *http.Request, status int, err error) {
 }
 
 // writeHTTPError preserves explicit endpoint status overrides while hiding internal diagnostics. writeHTTPError 保留端点的显式状态覆盖，同时隐藏内部诊断。
-func (h *HTTPServer) writeHTTPError(w http.ResponseWriter, r *http.Request, status int, err error) {
+func (h *HTTPServer) writeHTTPError(c *gin.Context, status int, err error) {
 	classified, message := protocolError(err)
 	if classified != status {
 		message = http.StatusText(status)
 	}
-	h.observeHTTPError(r, status, err)
-	writeJSON(w, status, ErrorResponse(status, message))
+	h.observeHTTPError(c.Request, status, err)
+	writeJSON(c, status, ErrorResponse(status, message))
 }

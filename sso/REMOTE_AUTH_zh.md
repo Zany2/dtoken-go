@@ -24,11 +24,12 @@ if err != nil {
     return err
 }
 
-mux.Handle("/orders", guard.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    identity, _ := sso.RemoteIdentityFromContext(r.Context())
+router := gin.New()
+router.GET("/orders", guard.Middleware(), func(c *gin.Context) {
+    identity, _ := sso.RemoteIdentityFromContext(c.Request.Context())
     // 身份已校验，可用于本请求的业务逻辑；授权范围不替代具体资源的归属检查。
-    _, _ = fmt.Fprintf(w, "Orders for %s", identity.LoginID)
-})))
+    c.String(http.StatusOK, "Orders for %s", identity.LoginID)
+})
 ```
 
 默认从唯一的 `Authorization: Bearer <凭证>` 请求头提取凭证。远程会话模式使用远程会话 ID，共享 Token 模式使用 Token 值；模式由服务端应用配置确定，不能由业务请求切换。默认解析器拒绝多个或合并的 Authorization 值、控制字符、空值和错误认证方案，不从 URL 或 Cookie 中查找替代凭证。不要把中心登录 Cookie、中心 Auth Token 或一次性 Ticket 当作这里的凭证。
@@ -106,7 +107,7 @@ guard, err := sso.NewRemoteAuth(app, sso.RemoteAuthOptions{
 
 ## 其他框架与直接调用
 
-`guard.Authenticate(r)` 返回本次已校验的 `*sso.CredentialInfo` 或错误，不写 HTTP 响应，也不自动注入上下文，适合框架适配器使用。应用负责错误响应、缓存头和将身份传给自己的业务处理链。Gin 可以用 `gin.WrapH(guard.Middleware(handler))` 挂载标准 HTTP 处理器；该模块不向核心认证引擎或通用 HTTP 能力绑定中注入 SSO 状态。
+直接调用 `guard.Authenticate(c.Request)` 可获得验证后的身份或错误，响应和身份注入由应用处理。
 
 示例源码见 [example_remote_auth_test.go](example_remote_auth_test.go)。客户端本身没有本地成功缓存；如果配置的中心存储或应用钩子有缓存，其一致性仍由相应组件决定。每个受保护请求会产生一次中心请求，部署时需要为相应延迟和负载预留容量。
 

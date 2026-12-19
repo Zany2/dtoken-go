@@ -54,7 +54,7 @@ func TestAuthorizationRemoteLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			protected := guard.Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
+			protected := remoteTestHandler(guard, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
 			check := func(status int) {
 				t.Helper()
 				before := calls

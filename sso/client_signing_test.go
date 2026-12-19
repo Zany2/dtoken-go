@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestClientSigningKeySelection verifies explicit keys, legacy fallback, and ambiguous client rejection. TestClientSigningKeySelection 验证独立密钥、旧配置回退和歧义客户端拒绝。
@@ -133,11 +135,11 @@ func TestHTTPRejectsOtherClientSigningKeys(t *testing.T) {
 	for _, wrongKey := range []string{"default-key", other.SecretKey} {
 		signed := NewSigner(wrongKey).AttachSign(values)
 		response := httptest.NewRecorder()
-		h.HandleAuthorize(response, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+signed.Encode(), nil))
+		h.HandleAuthorize(ginTestContext(response, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+signed.Encode(), nil)))
 		if response.Code != http.StatusUnauthorized {
 			t.Fatalf("authorize accepted wrong key: %d", response.Code)
 		}
-		for _, handler := range []http.HandlerFunc{h.HandleToken, h.HandleIntrospect, h.HandleUserInfo, h.HandleRevoke, h.HandleLogout} {
+		for _, handler := range []gin.HandlerFunc{h.HandleToken, h.HandleIntrospect, h.HandleUserInfo, h.HandleRevoke, h.HandleLogout} {
 			if response := protocolReviewPost(handler, signed); response.Code != http.StatusUnauthorized {
 				t.Fatalf("protocol accepted wrong key: %d, %s", response.Code, response.Body.String())
 			}
@@ -186,13 +188,13 @@ func TestLogoutUsesEachClientSigningKey(t *testing.T) {
 					return nil, errors.New("unknown callback client")
 				}
 				w := httptest.NewRecorder()
-				app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
+				ginTestHandler(app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
 					if callback.LoginID != "user" {
 						return errors.New("incorrect logout subject")
 					}
 					callbacks.Add(1)
 					return nil
-				})(w, r)
+				}))(w, r)
 				return w.Result(), nil
 			})},
 		},

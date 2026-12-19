@@ -243,7 +243,7 @@ func TestLogoutNotificationCancellationStopsBestEffort(t *testing.T) {
 		},
 	})
 	w := httptest.NewRecorder()
-	h.HandleLogout(w, httptest.NewRequest("GET", "/sso/logout", nil).WithContext(ctx))
+	h.HandleLogout(ginTestContext(w, httptest.NewRequest("GET", "/sso/logout", nil).WithContext(ctx)))
 	if centerCalls != 0 || observations != 1 || w.Code != 500 || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("canceled logout: %d center=%d observer=%d", w.Code, centerCalls, observations)
 	}

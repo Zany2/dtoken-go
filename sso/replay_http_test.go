@@ -238,13 +238,13 @@ func TestReplayLogoutCallbackRetry(t *testing.T) {
 	app := NewClientApp(ClientConfig{ClientID: client.ClientID, CheckSign: true, SecretKey: client.SecretKey, ReplayProtection: p})
 	var captured url.Values
 	calls := 0
-	callback := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
+	callback := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
 		calls++
 		if calls == 1 {
 			return errors.New("temporary application failure")
 		}
 		return nil
-	})
+	}))
 	h := NewHTTPServer(s, HTTPOptions{
 		ReplayProtection: newReplayTestProtection(t, nil),
 		ServerOptions: ServerOptions{CheckSign: true, SecretKey: "global-key", LogoutHTTPClient: &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {

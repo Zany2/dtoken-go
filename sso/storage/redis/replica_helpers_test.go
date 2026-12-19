@@ -12,6 +12,7 @@ import (
 
 	"github.com/Zany2/dtoken-go/sso"
 	redisstorage "github.com/Zany2/dtoken-go/storage/redis"
+	"github.com/gin-gonic/gin"
 )
 
 // replicaFixture isolates live Redis records and owns independent connections used by simulated replicas. replicaFixture 隔离真实 Redis 记录并持有模拟副本的独立连接。
@@ -132,4 +133,20 @@ func (transport replicaHandlerTransport) RoundTrip(r *http.Request) (*http.Respo
 	w := httptest.NewRecorder()
 	transport.handler.ServeHTTP(w, r)
 	return w.Result(), nil
+}
+
+// ginTestContext binds a request and recorder to a Gin context for direct handler checks. ginTestContext 为直接处理器检查绑定请求与响应记录器。
+func ginTestContext(w http.ResponseWriter, r *http.Request) *gin.Context {
+	c, _ := gin.CreateTestContext(w)
+	c.Request = r
+	return c
+}
+
+// ginTestHandler lets transport fixtures invoke a Gin handler without a network listener. ginTestHandler 让传输测试直接调用 Gin 处理器，无需网络监听。
+func ginTestHandler(handler gin.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := ginTestContext(w, r)
+		handler(c)
+		c.Writer.WriteHeaderNow()
+	}
 }

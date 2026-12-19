@@ -98,6 +98,12 @@ func (e Endpoints) ReplacePrefix(prefix string) Endpoints {
 
 // ParamNames stores conventional SSO parameter names. ParamNames 存储 SSO 约定参数名。
 type ParamNames struct {
+	// LogoutScope identifies the signed logout scope separately from authorization scopes. LogoutScope 指定独立于授权范围的签名注销范围参数。
+	LogoutScope string
+	// GrantExpiresAt names the absolute deadline in independent logout notifications. GrantExpiresAt 指定独立注销通知中的授权截止时间参数。
+	GrantExpiresAt string
+	// Deployment selects a managed authorization flow. Deployment 选择托管授权流程。
+	Deployment string
 	// CodeChallenge names the PKCE challenge parameter. CodeChallenge 指定 PKCE 挑战参数名。
 	CodeChallenge string
 	// CodeChallengeMethod names the PKCE method parameter. CodeChallengeMethod 指定 PKCE 算法参数名。
@@ -157,6 +163,9 @@ type ParamNames struct {
 // DefaultParamNames returns default SSO parameter names. DefaultParamNames 返回默认 SSO 参数名。
 func DefaultParamNames() ParamNames {
 	return ParamNames{
+		LogoutScope:          "logoutScope",
+		GrantExpiresAt:       "grantExpiresAt",
+		Deployment:           "deployment",
 		CodeChallenge:        "code_challenge",
 		CodeChallengeMethod:  "code_challenge_method",
 		CodeVerifier:         "code_verifier",
@@ -189,6 +198,8 @@ func DefaultParamNames() ParamNames {
 
 // TicketExchangeResult stores a client-facing ticket exchange result. TicketExchangeResult 存储面向客户端的 Ticket 交换结果。
 type TicketExchangeResult struct {
+	// Grant holds the verified center link outside ordinary JSON responses. Grant 保存核实后的中心关联，不进入普通 JSON 响应。
+	Grant *SessionGrant `json:"-"`
 	// LoginID stores the subject id. LoginID 存储登录主体 ID。
 	LoginID string `json:"loginId"`
 	// TokenValue stores optional center token. TokenValue 存储可选中心 Token。
@@ -289,6 +300,15 @@ func normalizeEndpoints(value Endpoints) Endpoints {
 // normalizeParamNames fills omitted fields while preserving explicit values. normalizeParamNames 补齐未设置的参数名并保留显式配置。
 func normalizeParamNames(value ParamNames) ParamNames {
 	defaults := DefaultParamNames()
+	if value.LogoutScope == "" {
+		value.LogoutScope = defaults.LogoutScope
+	}
+	if value.GrantExpiresAt == "" {
+		value.GrantExpiresAt = defaults.GrantExpiresAt
+	}
+	if value.Deployment == "" {
+		value.Deployment = defaults.Deployment
+	}
 	if value.CodeChallenge == "" {
 		value.CodeChallenge = defaults.CodeChallenge
 	}
@@ -389,7 +409,7 @@ func distinctParamNames(names ParamNames) bool {
 func protocolParamNames(names ParamNames) []string {
 	return []string{
 		names.CodeChallenge, names.CodeChallengeMethod, names.CodeVerifier,
-		names.Redirect, names.Ticket, names.Code, names.SessionID, names.Back, names.Mode,
+		names.LogoutScope, names.GrantExpiresAt, names.Deployment, names.Redirect, names.Ticket, names.Code, names.SessionID, names.Back, names.Mode,
 		names.Scope, names.LoginID, names.Client, names.TokenName, names.TokenValue,
 		names.DeviceID, names.ClientSecret, names.Callback, names.AutoLogout, names.Name,
 		names.Password, names.Timestamp, names.Nonce, names.Action, names.Sign,

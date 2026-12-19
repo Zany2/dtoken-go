@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // cancelingResponse simulates a transport body that ignores cancellation and still reports success. cancelingResponse 模拟忽略取消并继续返回成功的传输响应体。
@@ -88,13 +90,13 @@ func TestCanceledBrowserExchangeDoesNotEstablishSession(t *testing.T) {
 	}))
 	authorize, cookie := beginBrowserTestLogin(t, browser, "/protected")
 	called := false
-	handler := browser.CallbackHandler(func(http.ResponseWriter, *http.Request, *BrowserLoginResult) error { called = true; return nil })
+	handler := ginTestHandler(browser.CallbackHandler(func(*gin.Context, *BrowserLoginResult) error { called = true; return nil }))
 	w := httptest.NewRecorder()
 	handler(w, browserTestCallback(browser, authorize, cookie).WithContext(ctx))
 	if called || w.Code == http.StatusSeeOther || !body.closed {
 		t.Fatal("canceled exchange established browser session")
 	}
-	if _, err := browser.CompleteLogin(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(browser, authorize, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatalf("consumed state after cancellation = %v", err)
 	}
 }
