@@ -15,8 +15,22 @@ type SessionBackend interface {
 	Revoke(ctx context.Context, request SessionRevoke) error
 }
 
+// CenterSessionResolver looks up a live center login by a non-bearer reference in shared authentication storage. CenterSessionResolver 通过非登录凭据的关联标识在共享认证存储中查询中心会话。
+type CenterSessionResolver interface {
+	// ResolveCenterSession returns a token-free center session or nil for an inactive reference. ResolveCenterSession 返回不含令牌的中心会话，失效时返回 nil。
+	ResolveCenterSession(ctx context.Context, centerSessionID string) (*SessionInfo, error)
+}
+
+// GrantRevoker invalidates an independent login link for both existing and pending sessions. GrantRevoker 使独立登录关联下已有及待建立会话一起失效。
+type GrantRevoker interface {
+	// RevokeGrant must block Create and Resolve for this application and center login through the grant deadline. RevokeGrant 须在授权期限内阻止该应用与中心登录关联的创建及解析。
+	RevokeGrant(ctx context.Context, grant SessionGrant) error
+}
+
 // SessionGrant binds a local session to a trusted center login lifecycle, not a bearer credential. SessionGrant 将本地会话关联到可信中心登录生命周期，自身不是登录凭据。
 type SessionGrant struct {
+	// Independent marks a remote grant whose revocation is tracked locally. Independent 标记由本地跟踪撤销状态的远程授权。
+	Independent bool `json:"independent,omitempty"`
 	// CenterID identifies the subject at the center. CenterID 标识中心主体。
 	CenterID string
 	// CenterSessionID identifies one center login lifecycle and changes after re-login. CenterSessionID 标识一次中心登录生命周期，重新登录后变化。
@@ -29,6 +43,8 @@ type SessionGrant struct {
 
 // SessionInfo describes a resolved local session; private tokens must never enter protocol JSON. SessionInfo 描述已解析的本地会话，私有 Token 不得进入协议 JSON。
 type SessionInfo struct {
+	// CenterSessionID is unique per center login and empty on child sessions. CenterSessionID 每次中心登录独立生成，子会话留空。
+	CenterSessionID string `json:"-"`
 	// LoginID identifies the local authenticated subject. LoginID 标识本地已认证主体。
 	LoginID string
 	// Token is a private backend credential, excluded from JSON. Token 是后端私有凭据，不参与 JSON 序列化。
@@ -45,6 +61,20 @@ type SessionInfo struct {
 	ActiveExpiresAt time.Time
 	// Grant contains the trusted center association when this is a child session. Grant 在子会话中保存可信中心关联。
 	Grant *SessionGrant
+}
+
+// deadline returns the earliest fixed, idle or grant deadline, ignoring unset limits. deadline 取绝对、活跃及授权期限的最早值，忽略未设置的限制。
+func (s *SessionInfo) deadline() time.Time {
+	limit := s.ExpiresAt
+	if idle := s.ActiveExpiresAt; !idle.IsZero() && (limit.IsZero() || idle.Before(limit)) {
+		limit = idle
+	}
+	if s.Grant != nil {
+		if grant := s.Grant.ExpiresAt; !grant.IsZero() && (limit.IsZero() || grant.Before(limit)) {
+			limit = grant
+		}
+	}
+	return limit
 }
 
 // SessionCreate requests a session for an already verified subject; adapters must honor both deadlines. SessionCreate 为已验证主体请求会话，适配器必须同时遵守本地与授权期限。

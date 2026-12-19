@@ -134,19 +134,19 @@ func TestCookieRotationBrowserFlows(t *testing.T) {
 	old, prepared, switched, retired := makeBrowser("old-key", ""), makeBrowser("old-key", "new-key"), makeBrowser("new-key", "old-key"), makeBrowser("new-key", "")
 	for _, pair := range [][2]*BrowserClient{{old, switched}, {switched, prepared}} {
 		auth, cookie := beginBrowserTestLogin(t, pair[0], "/orders")
-		result, err := pair[1].CompleteLogin(httptest.NewRecorder(), browserTestCallback(pair[1], auth, cookie))
+		result, err := pair[1].CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(pair[1], auth, cookie)))
 		if err != nil || result.Identity.LoginID != "alice" || result.ReturnTo != "/orders" {
 			t.Fatalf("cross-generation flow: %v", err)
 		}
-		if _, err := pair[0].CompleteLogin(httptest.NewRecorder(), browserTestCallback(pair[0], auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+		if _, err := pair[0].CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(pair[0], auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 			t.Fatal("rotation restored consumed state")
 		}
 	}
 	auth, cookie := beginBrowserTestLogin(t, old, "/orders")
-	if _, err := retired.CompleteLogin(httptest.NewRecorder(), browserTestCallback(retired, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := retired.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(retired, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatal("retired key accepted a pending login")
 	}
-	if _, err := switched.CompleteLogin(httptest.NewRecorder(), browserTestCallback(switched, auth, cookie)); err != nil {
+	if _, err := switched.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(switched, auth, cookie))); err != nil {
 		t.Fatal("rejected old key consumed pending state")
 	}
 	auth, cookie = beginBrowserTestLogin(t, old, "/orders")
@@ -168,7 +168,7 @@ func TestCookieRotationBrowserFlows(t *testing.T) {
 	if err := old.options.Storage.Set(context.Background(), key, string(encoded), time.Hour); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := switched.CompleteLogin(httptest.NewRecorder(), browserTestCallback(switched, auth, cookie)); !errors.Is(err, ErrInvalidLoginState) {
+	if _, err := switched.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(switched, auth, cookie))); !errors.Is(err, ErrInvalidLoginState) {
 		t.Fatal("rotation revived expired state retained by storage")
 	}
 }

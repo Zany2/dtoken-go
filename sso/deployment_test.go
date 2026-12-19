@@ -31,6 +31,20 @@ func TestDeploymentConfig(t *testing.T) {
 	for _, mode := range []Deployment{DeploymentSharedCookie, DeploymentSharedStore, DeploymentHTTP} {
 		t.Run(string(mode), func(t *testing.T) {
 			cfg := DeploymentConfig{Deployment: mode, Client: app.config, Sessions: deploymentTestBackend{}}
+			if mode == DeploymentSharedStore {
+				cfg.Client.RegisterCallback = false
+				cfg.Sessions = testSessionBackend(t, NewMemoryStorage(), "company")
+				cfg.Cookie = CookieOptions{SecretKey: "local-key"}
+			}
+			if mode == DeploymentHTTP {
+				cfg.Cookie.SecretKey = "local-key"
+				cfg.Sessions = testSessionBackend(t, NewMemoryStorage(), "app")
+			}
+			if mode == DeploymentSharedCookie {
+				cfg.Client.RegisterCallback = false
+				cfg.Client.ServerURL = "https://center.example.com"
+				cfg.Cookie = CookieOptions{Domain: "example.com", SecretKey: "shared-cookie-key"}
+			}
 			if mode != DeploymentSharedStore {
 				cfg.Client.ExchangeService = nil
 			}

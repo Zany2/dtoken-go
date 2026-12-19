@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Check SSO releases independently of Gin and workspace toolchain discovery. 独立于 Gin 及工作区工具链发现检查 SSO 发布模块。
+# Check SSO releases with Gin outside the workspace. 在工作区外通过 Gin 检查 SSO 发布模块。
 if [[ $# != 0 && $# != 4 ]]; then
   echo 'Usage: bash .github/scripts/check-sso-consumer.sh [root-version sso-version redis-version sso-redis-version]' >&2
   exit 1

@@ -105,7 +105,7 @@ func newDemoRouter(server *sso.Server, auth *dtoken.Auth) (*gin.Engine, error) {
 
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
-	registerSSORoutes(r, httpSSO)
+	httpSSO.Register(r)
 	r.GET("/", center.home)
 	r.GET("/login", loginPageHandler)
 	r.POST("/login", center.loginSubmit)
@@ -124,25 +124,6 @@ func observeLogoutResult(_ *http.Request, result sso.LogoutResult) {
 				log.Printf("SSO logout client=%q status=%s attempts=%d reason=%s", target.ClientID, target.Status, target.Attempts, target.Reason)
 			}
 		}
-	}
-}
-
-// registerSSORoutes maps standard SSO endpoints to Gin handlers. registerSSORoutes 将标准 SSO 端点映射为 Gin 处理器。
-func registerSSORoutes(r *gin.Engine, httpSSO *sso.HTTPServer) {
-	endpoints := sso.DefaultEndpoints()
-	r.GET(endpoints.Authorize, ginWrap(httpSSO.HandleAuthorize))
-	r.POST(endpoints.Token, ginWrap(httpSSO.HandleToken))
-	r.POST(endpoints.Introspect, ginWrap(httpSSO.HandleIntrospect))
-	r.POST(endpoints.UserInfo, ginWrap(httpSSO.HandleUserInfo))
-	r.POST(endpoints.Revoke, ginWrap(httpSSO.HandleRevoke))
-	r.GET(endpoints.Logout, ginWrap(httpSSO.HandleLogout))
-	r.POST(endpoints.Logout, ginWrap(httpSSO.HandleLogout))
-}
-
-// ginWrap adapts a net/http handler to Gin. ginWrap 将 net/http 处理器适配为 Gin 处理器。
-func ginWrap(handler http.HandlerFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		handler(c.Writer, c.Request)
 	}
 }
 

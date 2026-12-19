@@ -171,7 +171,7 @@ func TestHTTPAuthorizationBindingAndLogout(t *testing.T) {
 			issue := func() CredentialRequest {
 				values := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "mode": {string(mode)}, "loginId": {"forged"}, "centerSessionID": {"forged"}}
 				w := httptest.NewRecorder()
-				h.HandleAuthorize(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil))
+				h.HandleAuthorize(ginTestContext(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil)))
 				if w.Code != http.StatusFound {
 					t.Fatalf("authorize: %d %s", w.Code, w.Body.String())
 				}
@@ -344,14 +344,14 @@ func TestAuthorizationMetadataRejectsInvalidRequests(t *testing.T) {
 			values[k] = v
 		}
 		w := httptest.NewRecorder()
-		h.HandleAuthorize(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil))
+		h.HandleAuthorize(ginTestContext(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil)))
 		if w.Code != http.StatusBadRequest || calls != 0 {
 			t.Fatalf("invalid request reached metadata hook: %d, %d", w.Code, calls)
 		}
 	}
 	w := httptest.NewRecorder()
 	values := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "callback": {client.RedirectURIs[0]}}
-	h.HandleAuthorize(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil))
+	h.HandleAuthorize(ginTestContext(w, httptest.NewRequest(http.MethodGet, "/sso/authorize?"+values.Encode(), nil)))
 	sessions, err := s.GetClientSessions(context.Background(), "user")
 	if w.Code != http.StatusInternalServerError || calls != 1 || w.Header().Get("Location") != "" || err != nil || len(sessions) != 0 {
 		t.Fatalf("metadata failure: status=%d calls=%d sessions=%v error=%v", w.Code, calls, sessions, err)

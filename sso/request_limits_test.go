@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/gin-gonic/gin"
 )
 
 // requestLimitBody records actual read volume for unknown-length streams. requestLimitBody 记录未知长度流的实际读取量。
@@ -141,9 +143,9 @@ func TestRequestLimitsCenterEntrypoints(t *testing.T) {
 		method string
 		handle http.HandlerFunc
 	}{
-		{http.MethodGet, h.HandleAuthorize}, {http.MethodGet, h.HandleLogout},
-		{http.MethodPost, h.HandleToken}, {http.MethodPost, h.HandleIntrospect},
-		{http.MethodPost, h.HandleUserInfo}, {http.MethodPost, h.HandleRevoke}, {http.MethodPost, h.HandleLogout},
+		{http.MethodGet, ginTestHandler(h.HandleAuthorize)}, {http.MethodGet, ginTestHandler(h.HandleLogout)},
+		{http.MethodPost, ginTestHandler(h.HandleToken)}, {http.MethodPost, ginTestHandler(h.HandleIntrospect)},
+		{http.MethodPost, ginTestHandler(h.HandleUserInfo)}, {http.MethodPost, ginTestHandler(h.HandleRevoke)}, {http.MethodPost, ginTestHandler(h.HandleLogout)},
 	} {
 		for _, input := range []struct {
 			query, body string
@@ -240,7 +242,7 @@ func TestRequestLimitsLogoutCallback(t *testing.T) {
 		RequestLimits: RequestLimits{MaxBodyBytes: 512, MaxQueryBytes: 512},
 	})
 	calls := 0
-	h := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil })
+	h := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error { calls++; return nil }))
 	values := protection.stamp(url.Values{p.Client: {"app"}, p.LoginID: {"alice"}}, p, ActionLogoutCallback)
 	bad := cloneValues(values)
 	bad.Set("extension", strings.Repeat("a", 512))
@@ -282,9 +284,9 @@ func TestRequestLimitsBrowserPreservesState(t *testing.T) {
 				requests++
 				w := httptest.NewRecorder()
 				if mode == ModeTicket || mode == ModeOAuth2 {
-					writeJSON(w, http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice", RemainTokenTimeout: 60}))
+					writeJSON(ginTestContext(w, nil), http.StatusOK, OKResponse(TicketExchangeResult{LoginID: "alice", RemainTokenTimeout: 60}))
 				} else {
-					writeJSON(w, http.StatusOK, OKResponse(CredentialInfo{Active: true, LoginID: "alice", ClientID: "app", Mode: mode, ExpiresIn: 60}))
+					writeJSON(ginTestContext(w, nil), http.StatusOK, OKResponse(CredentialInfo{Active: true, LoginID: "alice", ClientID: "app", Mode: mode, ExpiresIn: 60}))
 				}
 				return w.Result(), nil
 			}))
@@ -297,7 +299,7 @@ func TestRequestLimitsBrowserPreservesState(t *testing.T) {
 				t.Fatal(err)
 			}
 			authorize, cookie := beginBrowserTestLogin(t, b, "/protected")
-			h := b.CallbackHandler(func(http.ResponseWriter, *http.Request, *BrowserLoginResult) error { sessions++; return nil })
+			h := ginTestHandler(b.CallbackHandler(func(*gin.Context, *BrowserLoginResult) error { sessions++; return nil }))
 			for _, tc := range []struct {
 				suffix string
 				status int

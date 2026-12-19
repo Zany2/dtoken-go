@@ -186,7 +186,7 @@ func TestRedisReplicasBrowserCallback(t *testing.T) {
 			firstStore := f.store(t)
 			first := newBrowser(firstStore)
 			begin := httptest.NewRecorder()
-			if err := first.BeginLogin(begin, httptest.NewRequest("GET", "https://alpha.example/protected", nil), "/protected", nil); err != nil {
+			if err := first.BeginLogin(ginTestContext(begin, httptest.NewRequest("GET", "https://alpha.example/protected", nil)), "/protected", nil); err != nil {
 				t.Fatal(err)
 			}
 			cookies := begin.Result().Cookies()
@@ -203,7 +203,7 @@ func TestRedisReplicasBrowserCallback(t *testing.T) {
 			}
 			failedRequest := httptest.NewRequest("GET", authorize.Header().Get("Location"), nil)
 			failedRequest.AddCookie(cookies[0])
-			if result, err := first.CompleteLogin(httptest.NewRecorder(), failedRequest); result != nil || !errors.Is(err, sso.ErrStorageUnavailable) {
+			if result, err := first.CompleteLogin(ginTestContext(httptest.NewRecorder(), failedRequest)); result != nil || !errors.Is(err, sso.ErrStorageUnavailable) {
 				t.Fatalf("closed storage did not fail closed: %v", err)
 			}
 			second := newBrowser(f.store(t))
@@ -220,7 +220,7 @@ func TestRedisReplicasBrowserCallback(t *testing.T) {
 					<-start
 					r := httptest.NewRequest("GET", authorize.Header().Get("Location"), nil)
 					r.AddCookie(cookies[0])
-					result, err := browser.CompleteLogin(httptest.NewRecorder(), r)
+					result, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), r))
 					results <- outcome{result, err}
 				}()
 			}

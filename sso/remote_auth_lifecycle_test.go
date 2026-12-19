@@ -73,7 +73,7 @@ func TestRemoteAuthCenterLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := 0
-			protected := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			protected := remoteTestHandler(a, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				info, ok := RemoteIdentityFromContext(r.Context())
 				if !ok || info.Mode != mode || info.Extra["team"] != "orders" {
@@ -117,7 +117,7 @@ func TestRemoteAuthCenterLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			out := httptest.NewRecorder()
-			h.HandleLogout(out, httptest.NewRequest("GET", logoutURL, nil))
+			h.HandleLogout(ginTestContext(out, httptest.NewRequest("GET", logoutURL, nil)))
 			if out.Code != http.StatusOK {
 				t.Fatalf("center logout: %d %s", out.Code, out.Body.String())
 			}
@@ -142,7 +142,7 @@ func TestRemoteAuthCancellation(t *testing.T) {
 				if stage == "late success" {
 					cancel()
 					out := httptest.NewRecorder()
-					writeJSON(out, 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
+					writeJSON(ginTestContext(out, nil), 200, OKResponse(CredentialInfo{Active: true, ClientID: "app", Mode: ModeRemoteSession, LoginID: "alice", ExpiresIn: 60}))
 					return out.Result(), nil
 				}
 				<-r.Context().Done()

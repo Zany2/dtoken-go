@@ -62,7 +62,7 @@ func TestExchangeRegistersLogoutCallback(t *testing.T) {
 					RegisterCallback: scenario != "opt out", LogoutCallbackURL: "https://app.example.com/logout",
 					HTTPClient: &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {
 						w := httptest.NewRecorder()
-						h.HandleToken(w, r)
+						h.HandleToken(ginTestContext(w, r))
 						return w.Result(), nil
 					})},
 				}

@@ -76,17 +76,10 @@ func newDemoRouter() *gin.Engine {
 	r.GET("/", home)
 	r.GET("/protected", protected)
 	r.GET("/sso/callback", callback)
-	r.POST("/sso/logout-callback", ginWrap(clientApp.LogoutCallbackHandler(logoutCallback)))
+	r.POST("/sso/logout-callback", clientApp.LogoutCallbackHandler(logoutCallback))
 	r.GET("/logout", logout)
 
 	return r
-}
-
-// ginWrap adapts a net/http handler to Gin. ginWrap 将 net/http 处理器适配为 Gin 处理器。
-func ginWrap(handler http.HandlerFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		handler(c.Writer, c.Request)
-	}
 }
 
 // home renders the Gin SSO client landing page. home 渲染 Gin SSO 客户端首页。

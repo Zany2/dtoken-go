@@ -13,6 +13,7 @@ import (
 	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/contract"
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // application composes shared storage with independently namespaced Auth and SSO services. application 将共享存储与独立命名空间的 Auth 和 SSO 服务组装。
@@ -23,7 +24,8 @@ type application struct {
 	centerHTTP *sso.HTTPServer
 	client     *sso.ClientApp
 	cookie     sso.CookieOptions
-	handler    http.Handler
+	handler    *gin.Engine
+	drain      requestDrain
 }
 
 // newApplication borrows storage and transport; the process closes them after draining HTTP requests. newApplication 借用存储和传输，进程在 HTTP 请求结束后负责关闭。
@@ -49,7 +51,19 @@ func newApplication(cfg deploymentConfig, storage contract.Storage, transport ht
 		a.close()
 		return nil, err
 	}
-	mux := http.NewServeMux()
+	mux := gin.New()
+	mux.RedirectTrailingSlash = false
+	mux.Use(a.drain.track, func(c *gin.Context) {
+		w, r := c.Writer, c.Request
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		// SSO form redirects cross origins; validate POST Origin in handlers instead of blocking that redirect chain. SSO 表单重定向跨来源，由处理器校验 POST Origin，避免阻断合法跳转链。
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		c.Next()
+	})
+
 	if cfg.role == "center" {
 		err = a.mountCenter(mux, storage, replay, transport)
 	} else {
@@ -59,25 +73,17 @@ func newApplication(cfg deploymentConfig, storage contract.Storage, transport ht
 		a.close()
 		return nil, err
 	}
-	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) { _, _ = fmt.Fprintln(w, "live") })
-	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+	mux.GET("/health/live", func(c *gin.Context) { c.String(http.StatusOK, "live\n") })
+	mux.GET("/health/ready", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
 		defer cancel()
 		if err := storage.Ping(ctx); err != nil {
-			http.Error(w, "storage unavailable", http.StatusServiceUnavailable)
+			c.String(http.StatusServiceUnavailable, "storage unavailable\n")
 			return
 		}
-		_, _ = fmt.Fprintln(w, "ready")
+		c.String(http.StatusOK, "ready\n")
 	})
-	a.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		// SSO form redirects cross origins; validate POST Origin in handlers instead of blocking that redirect chain. SSO 表单重定向跨来源，由处理器校验 POST Origin，避免阻断合法跳转链。
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-		mux.ServeHTTP(w, r)
-	})
+	a.handler = mux
 	return a, nil
 }
 
@@ -145,7 +151,8 @@ func (a *application) startSession(w http.ResponseWriter, r *http.Request, login
 }
 
 // clearSession revokes the current local token before clearing its cookie. clearSession 撤销当前本地 Token 后再清理 Cookie。
-func (a *application) clearSession(w http.ResponseWriter, r *http.Request) error {
+func (a *application) clearSession(c *gin.Context) error {
+	w, r := c.Writer, c.Request
 	if token, ok := sso.LoginIDFromCookie(a.cookie)(r); ok {
 		if err := a.auth.LogoutByToken(r.Context(), token); err != nil {
 			return err
@@ -156,7 +163,7 @@ func (a *application) clearSession(w http.ResponseWriter, r *http.Request) error
 }
 
 // mountClient wires PKCE, replay protection, local Auth sessions, and authenticated logout callbacks. mountClient 接入 PKCE、防重放、本地 Auth 会话及已认证注销回调。
-func (a *application) mountClient(mux *http.ServeMux, storage contract.Storage, replay *sso.ReplayProtection, transport http.RoundTripper) error {
+func (a *application) mountClient(mux *gin.Engine, storage contract.Storage, replay *sso.ReplayProtection, transport http.RoundTripper) error {
 	config := sso.DefaultClientConfig()
 	config.ClientID, config.ClientSecret, config.SecretKey = a.cfg.clientID, a.cfg.clientSecret, a.cfg.signingKey
 	config.VerificationKey = a.cfg.verificationKey
@@ -175,31 +182,33 @@ func (a *application) mountClient(mux *http.ServeMux, storage contract.Storage, 
 	if err != nil {
 		return err
 	}
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux.GET("/", func(ctx *gin.Context) {
+		w := ctx.Writer
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<a href="/protected">Open protected page</a>`)
 	})
-	mux.HandleFunc("GET /protected", func(w http.ResponseWriter, r *http.Request) {
+	mux.GET("/protected", func(ctx *gin.Context) {
+		w, r := ctx.Writer, ctx.Request
 		info, err := a.session(r)
 		if err != nil {
-			http.Error(w, "session storage unavailable", http.StatusServiceUnavailable)
+			ctx.String(http.StatusServiceUnavailable, "session storage unavailable\n")
 			return
 		}
 		if info == nil {
-			if err := browser.BeginLogin(w, r, "/protected", nil); err != nil {
-				http.Error(w, "cannot start login", http.StatusServiceUnavailable)
+			if err := browser.BeginLogin(ctx, "/protected", nil); err != nil {
+				ctx.String(http.StatusServiceUnavailable, "cannot start login\n")
 			}
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = protectedPage.Execute(w, map[string]string{"Client": a.cfg.clientID, "LoginID": info.LoginID})
 	})
-	mux.HandleFunc("GET /sso/callback", browser.CallbackHandler(func(w http.ResponseWriter, r *http.Request, result *sso.BrowserLoginResult) error {
-		return a.startSession(w, r, result.Identity.LoginID, result.ExpiresAt)
+	mux.GET("/sso/callback", browser.CallbackHandler(func(c *gin.Context, result *sso.BrowserLoginResult) error {
+		return a.startSession(c.Writer, c.Request, result.Identity.LoginID, result.ExpiresAt)
 	}))
-	mux.HandleFunc("/logout", browser.LogoutHandler(a.clearSession, false, "/"))
-	mux.HandleFunc("/logout-all", browser.LogoutHandler(a.clearSession, true, "/"))
-	mux.HandleFunc("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
+	mux.Any("/logout", browser.LogoutHandler(a.clearSession, false, "/"))
+	mux.Any("/logout-all", browser.LogoutHandler(a.clearSession, true, "/"))
+	mux.Any("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
 		return a.auth.LogoutByLoginID(r.Context(), callback.LoginID)
 	}))
 	return nil

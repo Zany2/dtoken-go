@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // LoginIDResolver resolves the current SSO-center login id from an HTTP request. LoginIDResolver 从 HTTP 请求解析当前 SSO 中心登录 ID。
@@ -31,6 +33,10 @@ type CredentialActiveFunc func(r *http.Request, credential CredentialInfo) (bool
 
 // HTTPOptions defines standalone HTTP protocol behavior for SSO. HTTPOptions 定义独立 HTTP 协议层行为。
 type HTTPOptions struct {
+	// LogoutOrigin enables scoped confirmation at the configured public center origin. LogoutOrigin 在配置的中心公开来源启用分范围注销确认。
+	LogoutOrigin string
+	// Sessions resolves signed session tokens and revokes center accounts. Sessions 解析签名 Cookie 内的会话令牌并撤销中心账号会话。
+	Sessions SessionBackend
 	// ServerOptions carries protocol-level server behavior. ServerOptions 包含协议层服务端行为配置。
 	ServerOptions
 	// RequestLimits bounds inbound protocol queries and form bodies. RequestLimits 限制入站协议查询串与表单体。
@@ -70,7 +76,7 @@ func DefaultHTTPOptions() HTTPOptions {
 	}
 }
 
-// HTTPServer exposes SSO routes by using net/http only. HTTPServer 使用标准库 net/http 暴露 SSO 路由。
+// HTTPServer exposes SSO routes through Gin. HTTPServer 通过 Gin 暴露 SSO 路由。
 type HTTPServer struct {
 	server          *Server
 	options         HTTPOptions
@@ -104,13 +110,23 @@ func NewHTTPServer(server *Server, options HTTPOptions) *HTTPServer {
 		options.ServerOptions.MaxRegisteredClient = defaults.ServerOptions.MaxRegisteredClient
 	}
 	options.Cookie = normalizeCookieOptions(options.Cookie)
-	if options.Cookie.SecretKey == "" {
-		options.Cookie.SecretKey = options.ServerOptions.SecretKey
-	}
-	if options.LoginIDResolver == nil {
-		options.LoginIDResolver = LoginIDFromCookie(options.Cookie)
-	}
 	handler := &HTTPServer{server: server, options: options}
+	if err := options.validateSessions(); err != nil {
+		handler.initErr = err
+		return handler
+	}
+	if sessions := options.Sessions; sessions != nil {
+		handler.options.CenterLogout = func(r *http.Request, loginID string) error {
+			return sessions.Revoke(r.Context(), SessionRevoke{Scope: RevokeSessionAccount, LoginID: loginID})
+		}
+	} else {
+		if handler.options.Cookie.SecretKey == "" {
+			handler.options.Cookie.SecretKey = options.ServerOptions.SecretKey
+		}
+		if options.LoginIDResolver == nil {
+			handler.options.LoginIDResolver = LoginIDFromCookie(handler.options.Cookie)
+		}
+	}
 	if options.ExchangeEnricher != nil && options.EnrichExchangeResult != nil {
 		handler.initErr = configError("ExchangeEnricher", "cannot combine with EnrichExchangeResult", nil)
 		return handler
@@ -160,77 +176,88 @@ func (h *HTTPServer) initializationError() error {
 	return h.initErr
 }
 
-// Register registers SSO routes into a ServeMux. Register 将 SSO 路由注册到 ServeMux。
-func (h *HTTPServer) Register(mux *http.ServeMux) {
-	if h == nil || mux == nil || h.server == nil || h.server.storage == nil || h.server.serializer == nil {
+// Register mounts the center endpoints on a Gin engine or route group. Register 将中心端点挂载到 Gin 引擎或路由组。
+func (h *HTTPServer) Register(routes gin.IRoutes) {
+	if h == nil || routes == nil || h.server == nil || h.server.storage == nil || h.server.serializer == nil {
 		return
 	}
-	if err := h.options.Endpoints.Validate(); err != nil {
+	endpoints := h.options.Endpoints
+	if err := endpoints.Validate(); err != nil {
 		return
 	}
-	endpoints := h.options.ServerOptions.Endpoints
-	mux.HandleFunc(endpoints.Authorize, h.HandleAuthorize)
-	mux.HandleFunc(endpoints.Token, h.HandleToken)
-	mux.HandleFunc(endpoints.Introspect, h.HandleIntrospect)
-	mux.HandleFunc(endpoints.UserInfo, h.HandleUserInfo)
-	mux.HandleFunc(endpoints.Revoke, h.HandleRevoke)
-	mux.HandleFunc(endpoints.Logout, h.HandleLogout)
+
+	// Gin matches decoded paths. Keep method checks in each handler for protocol-specific 405 responses. Gin 匹配解码路径，各处理器保留方法检查以返回协议规定的 405 响应。
+	register := func(endpoint string, handler gin.HandlerFunc) {
+		path, _ := url.PathUnescape(endpoint)
+		routes.Any(path, handler)
+	}
+	register(endpoints.Authorize, h.HandleAuthorize)
+	register(endpoints.Token, h.HandleToken)
+	register(endpoints.Introspect, h.HandleIntrospect)
+	register(endpoints.UserInfo, h.HandleUserInfo)
+	register(endpoints.Revoke, h.HandleRevoke)
+	register(endpoints.Logout, h.HandleLogout)
 }
 
-// Handler returns a ServeMux with SSO routes registered. Handler 返回已注册 SSO 路由的 ServeMux。
-func (h *HTTPServer) Handler() http.Handler {
+// Handler returns a standalone Gin engine with the center routes. Handler 返回挂载中心路由的独立 Gin 引擎。
+func (h *HTTPServer) Handler() *gin.Engine {
+	router := gin.New()
+	router.RedirectTrailingSlash = false
 	if err := h.initializationError(); err != nil {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		router.NoRoute(func(c *gin.Context) {
+			h.writeHTTPError(c, http.StatusInternalServerError, err)
 		})
+		return router
 	}
-	mux := http.NewServeMux()
-	h.Register(mux)
-	return mux
+	h.Register(router)
+	return router
 }
 
 // HandleAuthorize handles redirect-based SSO credential issuing. HandleAuthorize 处理基于重定向的 SSO 凭证签发。
-func (h *HTTPServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
+	r := c.Request
+
 	// Apply browser protections before every redirect or error response. 所有重定向及错误响应都应先应用浏览器保护。
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
+	c.Header("Referrer-Policy", "no-referrer")
 
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method != http.MethodGet {
-		h.writeHTTPError(w, r, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
+		h.writeHTTPError(c, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
 		return
 	}
 	values, parseErr := parseRequestQuery(r, h.options.RequestLimits)
 	if parseErr != nil {
 		status := statusFromError(parseErr)
-		h.writeHTTPError(w, r, status, parseErr)
+		h.writeHTTPError(c, status, parseErr)
 		return
 	}
 	if err := h.verifyRequest(r.Context(), values, ActionAuthorize, false); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
-	loginID, ok := h.options.LoginIDResolver(r)
-	if err := r.Context().Err(); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+	session, err := h.centerSession(r)
+	if err != nil {
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	if !ok || loginID == "" {
-		h.redirectToLogin(w, r)
+	if session == nil {
+		h.redirectToLogin(c)
 		return
 	}
+	loginID := session.LoginID
 
 	params := h.options.ServerOptions.Params
 	redirectURI := values.Get(params.Redirect)
 	clientID := values.Get(params.Client)
 	if clientID == "" {
 		if !h.options.ServerOptions.AllowAnonymousClient {
-			h.writeHTTPError(w, r, http.StatusBadRequest, ErrClientOrClientIDEmpty)
+			h.writeHTTPError(c, http.StatusBadRequest, ErrClientOrClientIDEmpty)
 			return
 		}
 		clientID = ClientAnonymous
@@ -244,66 +271,88 @@ func (h *HTTPServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	// Validate the redirect for every credential mode before issuing a browser-delivered value. 为所有凭证模式校验回调地址，避免浏览器投递凭证到未登记地址。
 	client, err := h.server.getClient(r.Context(), clientID)
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	if !h.server.isValidRedirectURI(client, redirectURI) {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidRedirectURI)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidRedirectURI)
 		return
 	}
+	var grant *SessionGrant
+	if client.SharedStore || client.IndependentCallbackURL != "" {
+		if err := h.validateTerminalAuthorization(client, values); err != nil {
+			h.writeHTTPError(c, statusFromError(err), err)
+			return
+		}
+		if session.CenterSessionID == "" || session.CenterSessionID == session.Token {
+			h.writeHTTPError(c, http.StatusInternalServerError, ErrSSOConfig)
+			return
+		}
+		grant = &SessionGrant{Independent: client.IndependentCallbackURL != "", CenterID: loginID, CenterSessionID: session.CenterSessionID, ClientID: clientID, ExpiresAt: session.deadline()}
+	} else if values.Has(params.Deployment) {
+		target, err := h.sharedCallback(r, client, values, session)
+		if err != nil {
+			h.writeHTTPError(c, statusFromError(err), err)
+			return
+		}
+		c.Redirect(http.StatusFound, target)
+		return
+	}
+
 	callbackURL := values.Get(params.Callback)
 	if h.options.ServerOptions.EnableSLO && callbackURL != "" && !h.server.isValidLogoutCallbackURL(client, callbackURL) {
 		// Reject an untrusted logout callback before issuing any browser-delivered credential. 在签发浏览器凭证前拒绝不可信的注销回调地址。
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidCallbackURL)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidCallbackURL)
 		return
 	}
 
 	if (mode != ModeTicket && mode != ModeSharedToken && mode != ModeRemoteSession && mode != ModeOAuth2) || !h.server.isModeAllowed(client, mode) {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrModeUnsupported)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrModeUnsupported)
 		return
 	}
 	if !h.server.isValidScopes(client, scopes) {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidScope)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidScope)
 		return
 	}
 	issueOptions := OneTimeCredentialOptions{CodeChallenge: values.Get(params.CodeChallenge), CodeChallengeMethod: values.Get(params.CodeChallengeMethod)}
 	if mode != ModeTicket && mode != ModeOAuth2 {
 		if issueOptions.CodeChallenge != "" || issueOptions.CodeChallengeMethod != "" {
-			h.writeHTTPError(w, r, http.StatusBadRequest, ErrModeUnsupported)
+			h.writeHTTPError(c, http.StatusBadRequest, ErrModeUnsupported)
 			return
 		}
 	} else if err := validatePKCEChallenge(issueOptions.CodeChallenge, issueOptions.CodeChallengeMethod, client.RequirePKCE); err != nil {
-		h.writeHTTPError(w, r, http.StatusBadRequest, err)
+		h.writeHTTPError(c, http.StatusBadRequest, err)
 		return
 	}
 
 	// Consume only after login and request validation, before application hooks and credential issuance. 仅在登录及请求校验后占用随机值，且早于应用钩子和凭证签发。
 	if err := h.options.ReplayProtection.claim(r.Context(), values, params, ActionAuthorize); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	scopes, err = h.evaluateAuthorization(r.Context(), AuthorizationRequest{
 		Phase: AuthorizationIssue, ClientID: clientID, LoginID: loginID, Mode: mode, Scopes: scopes,
+		Deployment: Deployment(values.Get(params.Deployment)),
 	})
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	if err := r.Context().Err(); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	var extra map[string]any
 	if h.options.AuthorizationExtra != nil {
 		extra, err = h.options.AuthorizationExtra(r, clientID, loginID)
 		if err != nil {
-			h.writeHTTPError(w, r, statusFromError(err), err)
+			h.writeHTTPError(c, statusFromError(err), err)
 			return
 		}
 	}
 	if err := r.Context().Err(); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 
@@ -311,7 +360,7 @@ func (h *HTTPServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	credentialValue := ""
 	switch mode {
 	case ModeTicket:
-		ticket, issueErr := h.server.GenerateTicketWithOptions(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions)
+		ticket, issueErr := h.server.generateTicket(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions, grant)
 		if issueErr != nil {
 			err = issueErr
 			break
@@ -346,27 +395,27 @@ func (h *HTTPServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		err = ErrModeUnsupported
 	}
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	if err := r.Context().Err(); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	if h.options.ServerOptions.EnableSLO && callbackURL != "" {
+	if client.IndependentCallbackURL == "" && h.options.ServerOptions.EnableSLO && callbackURL != "" {
 		if _, err = h.registerClientSession(r.Context(), loginID, clientID, callbackURL); err != nil {
-			h.writeHTTPError(w, r, statusFromError(err), err)
+			h.writeHTTPError(c, statusFromError(err), err)
 			return
 		}
 	}
 	if err := r.Context().Err(); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 
 	target, err := url.Parse(redirectURI)
 	if err != nil {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidRedirectURI)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidRedirectURI)
 		return
 	}
 	query := target.Query()
@@ -375,7 +424,7 @@ func (h *HTTPServer) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		query.Set(params.Back, state)
 	}
 	target.RawQuery = query.Encode()
-	http.Redirect(w, r, target.String(), http.StatusFound)
+	c.Redirect(http.StatusFound, target.String())
 }
 
 // registerClientSession enforces the HTTP server's per-account client-session limit. registerClientSession 执行 HTTP 服务端的账号客户端会话上限。
@@ -395,97 +444,106 @@ func (h *HTTPServer) checkClientSessionLimit(ctx context.Context, loginID, clien
 }
 
 // HandleToken handles ticket or code exchange and returns user identity JSON. HandleToken 处理 Ticket 或授权码交换并返回用户身份 JSON。
-func (h *HTTPServer) HandleToken(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleToken(c *gin.Context) {
+	r := c.Request
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	result, err := h.exchangeRequest(r)
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	h.writeHTTPResponse(w, r, http.StatusOK, OKResponse(result))
+	if g := result.Grant; g != nil && g.Independent {
+		h.writeHTTPResponse(c, http.StatusOK, OKResponse(httpExchangeResult{
+			TicketExchangeResult: *result, ClientID: g.ClientID, CenterSessionID: g.CenterSessionID, GrantExpiresAt: &g.ExpiresAt,
+		}))
+		return
+	}
+	h.writeHTTPResponse(c, http.StatusOK, OKResponse(result))
 }
 
 // HandleIntrospect checks a credential without consuming it when possible. HandleIntrospect 尽量在不消费凭证的情况下检查凭证。
-func (h *HTTPServer) HandleIntrospect(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleIntrospect(c *gin.Context) {
+	r := c.Request
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method != http.MethodPost {
-		h.writeHTTPError(w, r, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
+		h.writeHTTPError(c, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
 		return
 	}
 	if err := parseRequestForm(r, h.options.RequestLimits); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	// Keep exchange proofs out of URLs, including POST query strings. 兑换证明不得出现在 URL 中，包括 POST 查询串。
 	if _, exists := r.URL.Query()[h.options.Params.CodeVerifier]; exists {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidPKCE)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidPKCE)
 		return
 	}
 	values := r.Form
 	if err := h.verifyRequest(r.Context(), values, ActionIntrospect, true); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	if err := h.authenticateClient(r.Context(), values); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	info, err := h.introspectCredential(r, values)
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	h.writeHTTPResponse(w, r, http.StatusOK, OKResponse(info))
+	h.writeHTTPResponse(c, http.StatusOK, OKResponse(info))
 }
 
 // HandleUserInfo returns user info for a valid credential. HandleUserInfo 返回有效凭证对应的用户信息。
-func (h *HTTPServer) HandleUserInfo(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleUserInfo(c *gin.Context) {
+	r := c.Request
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method != http.MethodPost {
-		h.writeHTTPError(w, r, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
+		h.writeHTTPError(c, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
 		return
 	}
 	if err := parseRequestForm(r, h.options.RequestLimits); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	// Keep exchange proofs out of URLs, including POST query strings. 兑换证明不得出现在 URL 中，包括 POST 查询串。
 	if _, exists := r.URL.Query()[h.options.Params.CodeVerifier]; exists {
-		h.writeHTTPError(w, r, http.StatusBadRequest, ErrInvalidPKCE)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidPKCE)
 		return
 	}
 	values := r.Form
 	if err := h.verifyRequest(r.Context(), values, ActionUserInfo, true); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	if err := h.authenticateClient(r.Context(), values); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	info, err := h.introspectCredential(r, values)
 	if err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	if !info.Active {
-		h.writeHTTPError(w, r, http.StatusUnauthorized, errors.New("inactive credential"))
+		h.writeHTTPError(c, http.StatusUnauthorized, errors.New("inactive credential"))
 		return
 	}
-	h.writeHTTPResponse(w, r, http.StatusOK, OKResponse(map[string]any{
+	h.writeHTTPResponse(c, http.StatusOK, OKResponse(map[string]any{
 		"active":    info.Active,
 		"mode":      info.Mode,
 		"loginId":   info.LoginID,
@@ -497,35 +555,36 @@ func (h *HTTPServer) HandleUserInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleRevoke revokes a supported SSO credential. HandleRevoke 撤销支持的 SSO 凭证。
-func (h *HTTPServer) HandleRevoke(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleRevoke(c *gin.Context) {
+	r := c.Request
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method != http.MethodPost {
-		h.writeHTTPError(w, r, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
+		h.writeHTTPError(c, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
 		return
 	}
 	if err := parseRequestForm(r, h.options.RequestLimits); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	values := r.Form
 	if err := h.verifyRequest(r.Context(), values, ActionRevoke, true); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
 		return
 	}
 	if err := h.authenticateClient(r.Context(), values); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
 	if err := h.revokeCredential(r, values); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	h.writeHTTPResponse(w, r, http.StatusOK, OKResponse(map[string]string{"result": ResultOK}))
+	h.writeHTTPResponse(c, http.StatusOK, OKResponse(map[string]string{"result": ResultOK}))
 }
 
 // authenticateClient validates the registered client and its optional secret. authenticateClient 校验已注册客户端及其可选密钥。
@@ -739,91 +798,45 @@ func (h *HTTPServer) revokeCredential(r *http.Request, values url.Values) error 
 }
 
 // HandleLogout notifies clients, revokes the center session, and clears logout state. HandleLogout 通知客户端、撤销中心会话并清理注销状态。
-func (h *HTTPServer) HandleLogout(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) HandleLogout(c *gin.Context) {
+	r := c.Request
 	if err := h.initializationError(); err != nil {
-		h.writeHTTPError(w, r, http.StatusInternalServerError, err)
+		h.writeHTTPError(c, http.StatusInternalServerError, err)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		h.writeHTTPError(w, r, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
+		h.writeHTTPError(c, http.StatusMethodNotAllowed, ErrMethodNotAllowed)
 		return
 	}
 	if err := parseRequestForm(r, h.options.RequestLimits); err != nil {
 		status := statusFromError(err)
-		h.writeHTTPError(w, r, status, err)
+		h.writeHTTPError(c, status, err)
+		return
+	}
+	if h.options.LogoutOrigin != "" || r.Form.Has(h.options.Params.LogoutScope) {
+		h.handleScopedLogout(c)
 		return
 	}
 	if err := h.verifyRequest(r.Context(), r.Form, ActionLogout, true); err != nil {
-		h.writeHTTPError(w, r, statusFromError(err), err)
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
-	loginID, ok := h.options.LoginIDResolver(r)
-	if !ok || loginID == "" {
-		h.writeHTTPError(w, r, http.StatusUnauthorized, errors.New("not logged in"))
+	session, err := h.centerSession(r)
+	if err != nil {
+		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
+	if session == nil {
+		h.writeHTTPError(c, http.StatusUnauthorized, errors.New("not logged in"))
+		return
+	}
+	loginID := session.LoginID
 	requestedLoginID := r.FormValue(h.options.ServerOptions.Params.LoginID)
 	if requestedLoginID != "" && requestedLoginID != loginID {
-		h.writeHTTPError(w, r, http.StatusUnauthorized, ErrClientMismatch)
+		h.writeHTTPError(c, http.StatusUnauthorized, ErrClientMismatch)
 		return
 	}
-	result := LogoutResult{LoginID: loginID, Stage: "notifications"}
-	if h.options.ServerOptions.EnableSLO {
-		report, err := h.NotifyLogoutClients(r, loginID)
-		result.Notifications = report
-		if err != nil && (report == nil || !h.options.LogoutCallbackBestEffort || r.Context().Err() != nil) {
-			result.Cause = err
-			h.writeLogoutResult(w, r, result)
-			return
-		}
-	}
-	if err := r.Context().Err(); err != nil {
-		result.Cause = err
-		h.writeLogoutResult(w, r, result)
-		return
-	}
-
-	// Retain callback records and the cookie until center logout succeeds so failures can be retried. 中心注销成功前保留回调记录和 Cookie，以便失败后重试。
-	result.Stage = "center_logout"
-	if h.options.CenterLogout != nil {
-		if err := h.options.CenterLogout(r, loginID); err != nil {
-			result.Cause = err
-			h.writeLogoutResult(w, r, result)
-			return
-		}
-	}
-	if err := r.Context().Err(); err != nil {
-		result.Cause = err
-		h.writeLogoutResult(w, r, result)
-		return
-	}
-	result.Stage = "credentials"
-	if err := h.server.RevokeLoginCredentials(r.Context(), loginID); err != nil {
-		result.Cause = err
-		h.writeLogoutResult(w, r, result)
-		return
-	}
-	if err := r.Context().Err(); err != nil {
-		result.Cause = err
-		h.writeLogoutResult(w, r, result)
-		return
-	}
-	result.Stage = "cleanup"
-	if h.options.ServerOptions.EnableSLO {
-		if err := h.server.ClearClientSessions(r.Context(), loginID); err != nil {
-			result.Cause = err
-			h.writeLogoutResult(w, r, result)
-			return
-		}
-	}
-	if err := r.Context().Err(); err != nil {
-		result.Cause = err
-		h.writeLogoutResult(w, r, result)
-		return
-	}
-	ClearLoginIDCookie(w, h.options.Cookie)
-	result.Result, result.Stage = ResultOK, "complete"
-	h.writeLogoutResult(w, r, result)
+	h.finishLogout(c, session, "", "")
 }
 
 // verifyRequest authenticates before checking freshness or recording a nonce. verifyRequest 在检查时效或记录随机值前完成认证。
@@ -843,32 +856,33 @@ func (h *HTTPServer) signingSecret(client *Client) (string, error) {
 }
 
 // redirectToLogin redirects authorization requests to the login page. redirectToLogin 将授权请求重定向到登录页。
-func (h *HTTPServer) redirectToLogin(w http.ResponseWriter, r *http.Request) {
+func (h *HTTPServer) redirectToLogin(c *gin.Context) {
+	r := c.Request
 	if h.options.LoginPageURL == "" {
-		h.writeHTTPError(w, r, http.StatusUnauthorized, errors.New("not logged in"))
+		h.writeHTTPError(c, http.StatusUnauthorized, errors.New("not logged in"))
 		return
 	}
 	target, err := url.Parse(h.options.LoginPageURL)
 	if err != nil {
-		h.writeHTTPError(w, r, http.StatusUnauthorized, errors.New("not logged in"))
+		h.writeHTTPError(c, http.StatusUnauthorized, errors.New("not logged in"))
 		return
 	}
 	query := target.Query()
 
 	// Pass only a relative path to prevent open redirects. 仅传递相对路径，防止开放重定向。
-	backPath := r.URL.Path
+	backPath := r.URL.EscapedPath()
 	if r.URL.RawQuery != "" {
 		backPath += "?" + r.URL.RawQuery
 	}
 	query.Set(h.options.ServerOptions.Params.Back, backPath)
 	target.RawQuery = query.Encode()
-	http.Redirect(w, r, target.String(), http.StatusFound)
+	c.Redirect(http.StatusFound, target.String())
 }
 
 // writeJSON encodes the entire response before committing HTTP headers. writeJSON 在提交 HTTP 响应头前编码完整响应。
-func writeJSON(w http.ResponseWriter, status int, response Response) {
+func writeJSON(c *gin.Context, status int, response Response) {
 	status, payload, _ := prepareJSON(status, response)
-	writeJSONBytes(w, status, payload)
+	writeJSONBytes(c, status, payload)
 }
 
 // prepareJSON replaces an unencodable response with a fixed error without exposing partial data. prepareJSON 用固定错误替换无法编码的响应，不暴露部分数据。
@@ -881,15 +895,16 @@ func prepareJSON(status int, response Response) (int, []byte, error) {
 }
 
 // writeJSONBytes writes one prepared response; transport failure cannot change a committed status or undo business effects. writeJSONBytes 写入已准备的响应，传输故障不能改变已提交状态或撤销业务副作用。
-func writeJSONBytes(w http.ResponseWriter, status int, payload []byte) {
+func writeJSONBytes(c *gin.Context, status int, payload []byte) {
 	// Keep identity, credential status, and logout responses out of caches. 避免缓存身份、凭证状态及注销响应。
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Pragma", "no-cache")
+	c.Header("Cache-Control", "no-store")
+	c.Header("Pragma", "no-cache")
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_, _ = w.Write(payload)
+	c.Header("X-Content-Type-Options", "nosniff")
+	// Gin keeps an existing content type unless the handler overrides it. Gin 默认保留上游已设置的响应类型，这里按协议覆盖。
+	const contentType = "application/json; charset=utf-8"
+	c.Header("Content-Type", contentType)
+	c.Data(status, contentType, payload)
 }
 
 // parseScopes parses a space-delimited scope string. parseScopes 解析空格分隔的 Scope 字符串。
@@ -958,10 +973,14 @@ func LoginIDFromCookie(options CookieOptions) LoginIDResolver {
 	}
 }
 
-// SetLoginIDCookie writes shared login cookie. SetLoginIDCookie 写入共享登录 Cookie。
+// SetLoginIDCookie signs the session token when using Sessions, or the login ID for a stateless cookie. SetLoginIDCookie 使用 Sessions 时签入会话令牌，无状态 Cookie 则签入登录 ID。
 func SetLoginIDCookie(w http.ResponseWriter, options CookieOptions, loginID string) {
 	options = normalizeCookieOptions(options)
-	expiresAt := time.Now().Add(options.MaxAge)
+	setLoginCookieUntil(w, options, loginID, time.Now().Add(options.MaxAge))
+}
+
+// setLoginCookieUntil signs the exact session deadline even when the browser rounds MaxAge. setLoginCookieUntil 在浏览器取整 MaxAge 时仍签入准确的会话截止时间。
+func setLoginCookieUntil(w http.ResponseWriter, options CookieOptions, loginID string, expiresAt time.Time) {
 	value := encodeLoginIDCookie(loginID, options.SecretKey, expiresAt)
 	if value == "" {
 		ClearLoginIDCookie(w, options)

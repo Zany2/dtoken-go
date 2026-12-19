@@ -92,7 +92,7 @@ func TestExchangeResultEnrichment(t *testing.T) {
 					HTTPClient: &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {
 						r.URL.RawQuery = "loginId=forged-user&deviceId=forged-device&remainTokenTimeout=999999"
 						lastResponse = httptest.NewRecorder()
-						h.HandleToken(lastResponse, r)
+						h.HandleToken(ginTestContext(lastResponse, r))
 						return lastResponse.Result(), nil
 					})},
 				}

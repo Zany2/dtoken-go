@@ -37,13 +37,12 @@ HTTP(S) URL validation rejects empty, zero, or out-of-range explicit ports. Orig
 package main
 
 import (
-	"net/http"
-
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // assembleSSO checks configuration and transfers the server lifetime to the caller on success. assembleSSO 检查配置，成功后由调用方管理 Server 生命周期。
-func assembleSSO(resolve sso.LoginIDResolver, exchangeKey, signingKey string) (*sso.Server, http.Handler, *sso.ClientApp, error) {
+func assembleSSO(resolve sso.LoginIDResolver, exchangeKey, signingKey string) (*sso.Server, *gin.Engine, *sso.ClientApp, error) {
 	server := sso.NewServer()
 	options := sso.DefaultHTTPOptions()
 	options.RequestLimits = sso.RequestLimits{MaxQueryBytes: 8 << 10, MaxBodyBytes: 64 << 10}
@@ -104,6 +103,6 @@ Existing defaults remain in effect. Omitted route/parameter fields are filled in
 
 All inline settings are checked before initial registrations are written, and validation does not fill IDs into the caller's map. Actual registration remains sequential and nontransactional. A storage failure may leave some registrations persisted, including overwritten existing entries; there is no rollback. Constructors do not close the supplied server, HTTP client, or borrowed storage. Keep ownership and cleanup in the application.
 
-Legacy `NewClientApp`, `NewHTTPServer`, and `RegisterClient` signatures remain available. The legacy HTTP constructor retains route, parameter, replay, and registration errors; invalid endpoint configurations do not panic during its own mux assembly. `Handler()` returns a bounded HTTP 500 handler on initialization failure; `Register(mux)` adds no routes for invalid endpoint configurations or absent cores. Use checked construction or `InitializationError()` before mounting individual handlers. Conflicts with routes already present in an application-owned mux still follow normal `http.ServeMux` panic behavior and remain the application's responsibility. Legacy constructors do not perform all the stricter checks described above.
+`Handler()` returns a Gin engine responding with 500 on initialization failure. `Register(router)` skips registration for missing core objects or invalid endpoints. Use distinct static paths without Gin parameters (`:` and `*`), including after decoding. Check existing application routes for conflicts before registering to avoid a Gin panic.
 
-The four HTTP/Gin examples check their configuration before listening. Regression sources in `config_validation_test.go` cover rejection before writes, ownership, legacy routing, registration checks, diagnostics, constructor integration, and a signed authorize/exchange flow. See [testing instructions](TESTING.md) for commands to run locally.
+The Gin examples check their configuration before listening. Regression sources in `config_validation_test.go` cover rejection before writes, ownership, legacy routing, registration checks, diagnostics, constructor integration, and a signed authorize/exchange flow. See [testing instructions](TESTING.md) for commands to run locally.

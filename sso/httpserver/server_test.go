@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // TestWrapperDefaultsAndNew verifies httpserver package delegates to SSO HTTP helpers. TestWrapperDefaultsAndNew 验证 httpserver 包转发 SSO HTTP 辅助能力。
@@ -22,7 +23,7 @@ func TestWrapperDefaultsAndNew(t *testing.T) {
 		t.Fatal("New() = nil, want HTTP server")
 	}
 
-	mux := http.NewServeMux()
+	mux := gin.New()
 	httpServer.Register(mux)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, opts.ServerOptions.Endpoints.Authorize, nil)

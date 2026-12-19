@@ -1,25 +1,33 @@
 # SSO 单点登录
 
-架构第一阶段已加入独立的 `ExchangeService`、部署装配校验及会话后端契约。新本地兑换无需 HTTP 适配，旧入口保持兼容；使用方式及尚待实现的统一登录边界见[公共兑换核心与会话契约](EXCHANGE_CORE_zh.md)。
+三种托管模式均可通过 `ScopedLogoutHandler` 选择当前浏览器或账号全端退出。模式二、三还支持单应用退出。中心配置 `LogoutOrigin` 后启用同源确认，并拒绝无范围的旧请求。见[分范围注销和混合部署](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
 
-SSO 部署方式分为共享 Cookie／认证存储、跨域共享认证存储、跨域独立存储三类；它们与 Ticket 等凭证类型不同。跨域共享存储可通过 `ClientConfig.SharedStoreServer` 直接兑换，并复用现有浏览器登录与退出接入；默认仍走 HTTP。配置、模式一的当前边界及模式二完整流程见[三种部署方式](DEPLOYMENT_MODES_zh.md)。
+SSO 是独立的 Go 模块，中心和子应用可接入自己的认证与会话系统。模块复用公共存储契约和错误类型，不要求初始化 DToken Auth、根注册表或其他能力模块。Java Sa-Token 仅供设计参考。
+
+| [三种部署模式](DEPLOYMENT_MODES_zh.md) | 登录方式 |
+| --- | --- |
+| 一、同主域名、同存储 | 通过 `DeploymentSharedCookie` 复用同一会话，无需 Ticket |
+| 二、不同主域名、同存储 | [本地兑换 Ticket 并自动建立本域终端](examples/sharedstore/README_zh.md) |
+| 三、不同主域名、不同存储 | [HTTP 兑换 Ticket、映射本地账号并接收注销通知](examples/independent/README_zh.md) |
+
+同存储指共享逻辑认证数据。模式二还需共享协议数据。三种模式的自动装配进度见[公共兑换核心与会话契约](EXCHANGE_CORE_zh.md)。
 
 入站查询串与表单默认受大小限制，覆盖中心六个接口、注销回调和浏览器回调。配置、413 响应及中间件兼容说明见[HTTP 请求大小限制](REQUEST_LIMITS_zh.md)。
 
-[完整接入示例](../examples/sso_deployment/README_zh.md) 将中心与多子应用的签名、防重放、PKCE、共享 Auth 会话和注销串联起来；Redis、HTTPS 代理、副本和故障处理见[部署与运维](DEPLOYMENT_zh.md)。
+[完整接入示例](../examples/sso_deployment/README_zh.md) 将中心与多子应用的签名、防重放、PKCE、各应用独立的 Auth 会话和注销串联起来；Redis、HTTPS 代理、副本和故障处理见[部署与运维](DEPLOYMENT_zh.md)。
 
 应用启动推荐使用 `NewHTTPServerChecked`、`NewClientAppChecked` 和 `RegisterClientChecked`。默认值、兼容边界和错误处理见[配置与启动校验](CONFIGURATION_zh.md)。
 
 SSO 用于把多个业务系统接入同一个统一登录中心。SSO 能力位于独立模块 `github.com/Zany2/dtoken-go/sso`，不会默认绑定到基础认证鉴权架构中；默认构造器已经内置 JSON 编解码和内存存储，适合本地验证和单元测试，生产环境推荐使用 `github.com/Zany2/dtoken-go/sso/storage/redis` 或自定义持久化存储。当前已经提供 Ticket、共享 Token、远程会话和 OAuth2 授权码四类模式原语：用户在统一登录中心完成登录后，服务端可以按目标应用配置生成对应凭证，子应用再通过校验、消费或远程会话检查创建自己的本地登录态。
 
-模块内已提供协议端点、参数名、签名工具、Server 选项、Client URL 构建辅助和基于 `net/http` 的基础服务端路由。Gin、Fiber、Echo 等框架可以直接挂载标准库 Handler，后续也可以继续补充更贴近各框架的集成封装。
+中心 HTTP 路由、浏览器回调和远程鉴权中间件使用 Gin。本地兑换可直接调用 `ExchangeService`，无需启动 HTTP 服务。
 
 ## 模块边界
 
 - `Server`：统一登录中心核心，负责注册子系统、生成/校验/消费 Ticket、共享 Token、远程会话和授权码。
 - `Client`：接入统一登录中心的业务系统配置，例如后台系统、开放平台、订单系统。
 - `ClientApp`：子系统侧辅助对象，用于构建授权地址、Ticket 校验地址和单点注销地址。
-- `HTTPServer`：基于标准库 `net/http` 的 SSO 服务端路由，支持授权重定向、Ticket 换取和注销。
+- `HTTPServer`：基于 Gin 的 SSO 服务端路由，支持授权重定向、Ticket 换取和注销。
 - `CookieOptions`：同域共享 Cookie 辅助配置，适合统一主域下的轻量 SSO。
 - `Endpoints` / `ParamNames`：统一维护 SSO HTTP 端点和参数名。
 - `Signer`：基于 HMAC-SHA256 的请求参数签名工具。
@@ -28,13 +36,13 @@ SSO 用于把多个业务系统接入同一个统一登录中心。SSO 能力位
 
 | 子包 | 说明 |
 | --- | --- |
-| `sso` | 核心协议、凭证模型、服务端 API 和向后兼容入口 |
-| `sso/httpserver` | 标准库 `net/http` 接入外观，适合新项目按模块引入 |
+| `sso` | 核心协议、凭证模型、服务端 API 和 Gin 处理器 |
+| `sso/httpserver` | Gin 接入外观，适合新项目按模块引入 |
 | `sso/codec/json` | 内置 JSON 编解码器 |
 | `sso/storage/memory` | 内置内存存储，仅建议本地验证和单元测试使用 |
 | `sso/storage/redis` | Redis 生产存储组件 |
 
-根包会继续保留 `sso.NewServer()`、`sso.NewHTTPServer()`、`sso.JSONCodec`、`sso.MemoryStorage` 等旧入口，已有代码无需修改。
+根包保留 `sso.NewServer()`、`sso.NewHTTPServer()`、`sso.JSONCodec`、`sso.MemoryStorage` 等入口。旧版 HTTP 接入需要按 [Gin 迁移说明](MIGRATION_zh.md#gin-http-接入)更新路由注册、浏览器回调和中间件。
 
 ## 适用场景
 
@@ -180,14 +188,14 @@ app := sso.NewClientApp(sso.ClientConfig{
 })
 ```
 
-`ClientApp` 在构建授权地址以及调用 `ExchangeTicket` / `ExchangeOAuth2Code` 时都会携带 `callback` 参数。开启 `EnableSLO` 后，SSO Server 在授权成功或凭证消费成功后记录登录主体与子系统回调地址，因此直接通过 Server API 签发的凭证也能接入单点注销。重复登记会更新同一主体、同一客户端的绑定。后续中心执行 `/sso/logout` 时会向已登记的子系统推送注销回调。
+`ClientApp` 在构建授权地址以及调用 `ExchangeTicket` / `ExchangeOAuth2Code` 时都会携带 `callback` 参数。开启 `EnableSLO` 后，SSO Server 在授权成功或凭证消费成功后记录登录主体与子系统回调地址，因此直接通过 Server API 签发的凭证也能接入单点注销。普通客户端重复登记会更新同一主体、同一客户端的绑定。模式三托管应用只在成功兑换时登记，按客户端和中心登录分别保存关联。后续中心执行 `/sso/logout` 时会向已登记的子系统推送注销回调。
 
 兑换接口在消费凭证前检查回调归属和 `MaxRegisteredClient`。回调地址无效、客户端凭证错误、登录回调地址不匹配或登记数量达到上限时，不会消费凭证。登记身份取自成功消费的凭证，不使用请求传入的 `loginId`。消费后发生存储故障仍可能导致登记失败，此时应重新获取凭证，不应重试已消费的凭证。直接调用 `Server.ConsumeTicket` / `Server.ConsumeOAuth2Code` 仍仅执行凭证操作，不自动登记回调。
 
 子系统可以直接使用内置 Handler 处理回调，框架会完成 POST、表单和签名校验：
 
 ```go
-mux.HandleFunc("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
+router.POST("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
 	// 在这里删除子系统本地 Session、Cookie 或 Token。
 	deleteLocalSessionsByLoginID(callback.LoginID)
 	return nil
@@ -257,13 +265,13 @@ options.EnrichExchangeResult = func(r *http.Request, clientID string, result *ss
 
 有效期字段描述中心会话，不是短期 Ticket 或授权码的有效期：正数为剩余秒数，零为未指定，`-1` 为永不过期，小于 `-1` 的值会被拒绝。中心会话已过期或撤销时，应返回错误，不应使用零表示过期。客户端应结合适用的正数有效期和自身策略限制本地会话期限；SSO 辅助对象不会自动创建或续期本地会话。
 
-标准库和 Gin 客户端示例会取中心正数有效期的最小值，并受本地两小时上限限制；截止时间从换票前计算，保守计入网络耗时。非法或已耗尽的有效期不能替换已有本地会话。两个配套示例中心使用应用持有的 Auth 实例：授权绑定其 Token 的哈希引用，换票检查原会话并返回 Token 剩余期限及设备 ID，中心注销撤销账号的 Auth 会话。中心 Token 不会返回给子应用。这是登录时的快照，不能替代注销回调。
+两个 Gin 客户端示例会取中心正数有效期的最小值，并受本地两小时上限限制；截止时间从换票前计算，保守计入网络耗时。非法或已耗尽的有效期不能替换已有本地会话。两个配套示例中心使用应用持有的 Auth 实例：授权绑定其 Token 的哈希引用，换票检查原会话并返回 Token 剩余期限及设备 ID，中心注销撤销账号的 Auth 会话。中心 Token 不会返回给子应用。这是登录时的快照，不能替代注销回调。
 
 钩子报错或返回无效结果时，兑换失败，不返回部分数据，也不新增兑换阶段的回调绑定。凭证保持已消费状态，不能重放；重试需要获取新凭证。如果此前浏览器授权已登记回调，该绑定会保留。不配置钩子时保留原有结果。直接调用 `Server.ConsumeTicket`、`Server.ConsumeOAuth2Code`、`TicketResult` 和 `OAuth2CodeResult` 不会执行此 HTTP 钩子。
 
 ## HTTP 重定向接入
 
-`HTTPServer` 提供标准库 Handler，可以直接挂载到 `http.ServeMux`，也可以被 Gin、Echo、Fiber 等框架转接。
+导入 `github.com/gin-gonic/gin`。使用 `Register` 将路由挂到 Gin 引擎或路由组，也可调用 `Handler()` 获得独立的 `*gin.Engine`。
 
 ```go
 server := sso.NewServer()
@@ -291,8 +299,8 @@ httpSSO := sso.NewHTTPServer(server, sso.HTTPOptions{
 	},
 })
 
-mux := http.NewServeMux()
-httpSSO.Register(mux)
+router := gin.New()
+httpSSO.Register(router)
 ```
 
 默认会注册：
@@ -410,33 +418,46 @@ $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
 go test ./sso/storage/redis/... -v
 ```
 
-## 共享 Cookie
+## 内置会话后端
 
-同主域部署时，可以使用共享 Cookie 作为登录中心会话来源。它适合 `sso.example.com`、`app-a.example.com`、`app-b.example.com` 这类场景。必须配置强随机 `SecretKey`；未配置时 Cookie 不会被解析为可信登录身份。
-
-签名 Cookie 包含精确过期时间，服务端会独立于浏览器的 `Max-Age` 检查有效期。升级后，缺少签名截止时间的旧 Cookie 会被拒绝，用户需要重新登录。清除 Cookie 只删除浏览器副本，不能提前撤销这种无状态凭证的其他副本。如需立即撤销，请通过 `LoginIDResolver` 查询服务端会话，并在应用注销流程中使该会话失效。
+应用可以实现 `SessionBackend`，也可以直接使用 `NewSessionBackend`。以下示例在启动时借用应用提供的 `contract.Storage`。单进程可用 `sso.NewMemoryStorage()`。多个进程共享登录态时，需要连接同一逻辑存储并使用相同的 `Namespace`。
 
 ```go
-cookie := sso.CookieOptions{
-	Name:     "dtoken_sso",
-	Domain:   ".example.com",
-	Path:     "/",
-	MaxAge:   2 * time.Hour,
-	HTTPOnly: true,
-	Secure:   true,
-	SameSite: http.SameSiteLaxMode,
-	SecretKey: "replace-with-a-strong-cookie-signing-secret",
-}
-
-// 登录中心登录成功后写入共享 Cookie。
-sso.SetLoginIDCookie(w, cookie, "user-1001")
-
-// HTTPServer 可以直接从共享 Cookie 解析当前登录用户。
-httpSSO := sso.NewHTTPServer(server, sso.HTTPOptions{
-	Cookie:          cookie,
-	LoginIDResolver: sso.LoginIDFromCookie(cookie),
+sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{
+    Storage: store, Namespace: "company", MaxAge: 2 * time.Hour,
 })
+if err != nil {
+    return err
+}
+opts := sso.DefaultHTTPOptions()
+opts.Sessions = sessions
+opts.Cookie.SecretKey = cookieKey
+opts.Cookie.Secure = true
 ```
+
+将 `opts` 用于中心配置，保留业务登录页和身份验证。身份验证成功后，在 Gin 处理器里使用已经核实的 `loginID` 建立中心会话。
+
+```go
+session, err := sessions.Create(c.Request.Context(), sso.SessionCreate{LoginID: loginID})
+if err != nil {
+    c.AbortWithStatus(http.StatusInternalServerError)
+    return
+}
+sso.SetLoginIDCookie(c.Writer, opts.Cookie, session.Token)
+```
+
+- 每次登录创建独立令牌和终端标识。默认命名空间为 `default`，默认有效期两小时。创建时取后端上限、请求截止时间和授权截止时间中最早的有效值，读取不续期。
+- `Resolve` 对缺失、过期或撤销的令牌返回 `nil, nil`。存储故障和损坏记录返回错误。子会话需提供可信 `SessionGrant`，其 `ClientID` 必须与请求一致。业务读取子会话时需核对所属应用。
+- `Revoke` 使用 `RevokeSessionToken` 和 `Token` 撤销一个终端，使用 `RevokeSessionAccount` 和 `LoginID` 撤销当前命名空间中该账号的全部会话。跨应用通知由中心协调。
+- 账号版本标记持续保存到账号注销，旧会话记录按自身期限清理。支持 `AtomicStorage` 时原子初始化账号版本，普通存储的初始化锁仅在同一后端实例内有效。应用负责关闭存储。
+
+## 共享 Cookie
+
+[双子域 Gin 示例](examples/sharedcookie/README_zh.md)使用 `HTTPServer.LoginHandler` 提交登录，使用 `BrowserClient.SharedSessionHandler` 保护业务页面。下方说明手动接入方式。
+
+模式一在中心和子域应用之间共享签名 Cookie 和认证存储。业务登录成功后，中心用 `sso.SetLoginIDCookie(c.Writer, cookie, session.Token)` 写入后端令牌。应用在受保护请求中调用 `sso.ResolveSessionCookie(c.Request, cookie, sessions)` 读取有效会话。Cookie 签名不提供加密，只在可信子域之间共享，生产环境使用 HTTPS 和 HttpOnly。
+
+配置 `HTTPOptions.Sessions` 后，令牌由后端解析和撤销。仅用 `LoginIDFromCookie` 读取无状态登录 ID 的接法不能感知后端撤销。详见[模式一的中心与 Gin 应用配置](DEPLOYMENT_MODES_zh.md)。
 
 ## 签名约定
 
@@ -499,7 +520,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 
 ## 浏览器客户端接入
 
-`BrowserClient` 组合登录发起、独立浏览器状态、四种模式回调校验、本地会话期限和本地／全局退出处理器。本地会话通过应用钩子接入；详见 [浏览器完整接入指南](./BROWSER_CLIENT_zh.md)。标准库客户端可通过 `-browser-flow` 选择完整示例，默认入口保持原行为。
+`BrowserClient` 组合登录发起、独立浏览器状态、四种模式回调校验、本地会话期限和本地／全局退出处理器。本地会话通过应用钩子接入；详见 [浏览器完整接入指南](./BROWSER_CLIENT_zh.md)。`sso_client`可通过 `-browser-flow` 选择完整示例，默认入口保持原行为。
 
 ## 核心 API
 
@@ -545,8 +566,8 @@ app := sso.NewClientApp(sso.ClientConfig{
 - [SSO 测试说明](./TESTING_zh.md)
 - [Gin SSO Server 示例](../examples/sso_gin_server/README_zh.md)
 - [Gin SSO Client 示例](../examples/sso_gin_client/README_zh.md)
-- [标准库 SSO Server 示例](../examples/sso_server/README_zh.md)
-- [标准库 SSO Client 示例](../examples/sso_client/README_zh.md)
+- [基础 Gin SSO Server 示例](../examples/sso_server/README_zh.md)
+- [基础 Gin SSO Client 示例](../examples/sso_client/README_zh.md)
 
 ## 授权凭证绑定（PKCE）
 
@@ -554,7 +575,7 @@ Ticket 和 OAuth2 授权码支持 PKCE S256：中心通过 `Client.RequirePKCE` 
 
 ## 逐请求远程会话鉴权
 
-`NewRemoteAuth` 为远程会话和共享 Token 提供统一鉴权入口，`Middleware` 可直接保护标准 HTTP 业务处理器，`Authenticate` 可用于框架适配。每次请求重新查询中心，检查客户端归属、模式、有效期及全部所需 Scopes；失败不放行，成功后可从请求上下文读取身份。支持默认 Bearer 输入、自定义会话解析、整体超时和错误回调，不创建本地会话、不缓存成功结果。完整接入和状态边界见 [远程鉴权指南](REMOTE_AUTH_zh.md)。
+`NewRemoteAuth` 为远程会话和共享 Token 提供统一鉴权入口，`Middleware` 可直接保护 Gin 业务处理器，`Authenticate` 可用于框架适配。每次请求重新查询中心，检查客户端归属、模式、有效期及全部所需 Scopes；失败不放行，成功后可从请求上下文读取身份。支持默认 Bearer 输入、自定义会话解析、整体超时和错误回调，不创建本地会话、不缓存成功结果。完整接入和状态边界见 [远程鉴权指南](REMOTE_AUTH_zh.md)。
 
 ## 管理员账号下线
 

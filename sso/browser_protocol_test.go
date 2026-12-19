@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/contract"
+	"github.com/gin-gonic/gin"
 )
 
 // TestBrowserProtocolModes exercises center issuance through local session establishment in every mode. TestBrowserProtocolModes 验证所有模式从中心签发到本地会话建立的流程。
@@ -56,7 +57,7 @@ func TestBrowserProtocolModes(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := httptest.NewRecorder()
-			if err := b.BeginLogin(start, httptest.NewRequest("GET", "https://app.example.com/login", nil), "/orders/42", url.Values{params.Scope: {"profile"}}); err != nil {
+			if err := b.BeginLogin(ginTestContext(start, httptest.NewRequest("GET", "https://app.example.com/login", nil)), "/orders/42", url.Values{params.Scope: {"profile"}}); err != nil {
 				t.Fatal(err)
 			}
 			centerResponse := httptest.NewRecorder()
@@ -65,7 +66,7 @@ func TestBrowserProtocolModes(t *testing.T) {
 				t.Fatalf("center: %d %s", centerResponse.Code, centerResponse.Body.String())
 			}
 			calls := 0
-			callback := b.CallbackHandler(func(w http.ResponseWriter, r *http.Request, result *BrowserLoginResult) error {
+			callback := ginTestHandler(b.CallbackHandler(func(c *gin.Context, result *BrowserLoginResult) error {
 				calls++
 				if result.Identity.LoginID != "alice" || result.ReturnTo != "/orders/42" || len(result.Identity.Scopes) != 1 || result.Identity.Scopes[0] != "profile" || time.Until(result.ExpiresAt) > time.Minute {
 					t.Fatalf("login result: %+v", result)
@@ -73,9 +74,9 @@ func TestBrowserProtocolModes(t *testing.T) {
 				if (mode == ModeTicket || mode == ModeOAuth2) && time.Until(result.ExpiresAt) > 45*time.Second {
 					t.Fatal("center deadline not applied")
 				}
-				http.SetCookie(w, &http.Cookie{Name: "application-session", Value: "new-session", Path: "/", Expires: result.ExpiresAt, HttpOnly: true, Secure: true})
+				http.SetCookie(c.Writer, &http.Cookie{Name: "application-session", Value: "new-session", Path: "/", Expires: result.ExpiresAt, HttpOnly: true, Secure: true})
 				return nil
-			})
+			}))
 			request := httptest.NewRequest("GET", centerResponse.Header().Get("Location"), nil)
 			request.AddCookie(start.Result().Cookies()[0])
 			response := httptest.NewRecorder()
@@ -141,19 +142,19 @@ func TestBrowserStorageFailures(t *testing.T) {
 	}))
 	storage.fail = "set"
 	w := httptest.NewRecorder()
-	if err := b.BeginLogin(w, httptest.NewRequest("GET", "/login", nil), "/", nil); !errors.Is(err, ErrStorageUnavailable) || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
+	if err := b.BeginLogin(ginTestContext(w, httptest.NewRequest("GET", "/login", nil)), "/", nil); !errors.Is(err, ErrStorageUnavailable) || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
 		t.Fatalf("begin write failure: %v", err)
 	}
 	storage.fail = ""
 	auth, cookie := beginBrowserTestLogin(t, b, "/")
 	for _, fault := range []string{"get", "delete"} {
 		storage.fail = fault
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrStorageUnavailable) {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrStorageUnavailable) {
 			t.Fatalf("%s: %v", fault, err)
 		}
 	}
 	atomicClient := newBrowserTestClient(t, &browserAtomicFaultStorage{MemoryStorage: memory}, b.app.config.HTTPClient.Transport)
-	if _, err := atomicClient.CompleteLogin(httptest.NewRecorder(), browserTestCallback(atomicClient, auth, cookie)); !errors.Is(err, ErrStorageUnavailable) {
+	if _, err := atomicClient.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(atomicClient, auth, cookie))); !errors.Is(err, ErrStorageUnavailable) {
 		t.Fatalf("atomic failure: %v", err)
 	}
 	if exchanges != 0 {
@@ -171,7 +172,7 @@ func TestBrowserReusableIdentityRejectsInvalidResponses(t *testing.T) {
 	} {
 		b := newBrowserTestClient(t, nil, logoutReviewTransport(func(*http.Request) (*http.Response, error) {
 			w := httptest.NewRecorder()
-			writeJSON(w, 200, OKResponse(info))
+			writeJSON(ginTestContext(w, nil), 200, OKResponse(info))
 			return w.Result(), nil
 		}))
 		cfg := b.app.Config()
@@ -182,7 +183,7 @@ func TestBrowserReusableIdentityRejectsInvalidResponses(t *testing.T) {
 			t.Fatal(err)
 		}
 		auth, cookie := beginBrowserTestLogin(t, b, "/")
-		if _, err := b.CompleteLogin(httptest.NewRecorder(), browserTestCallback(b, auth, cookie)); !errors.Is(err, ErrBrowserExchange) {
+		if _, err := b.CompleteLogin(ginTestContext(httptest.NewRecorder(), browserTestCallback(b, auth, cookie))); !errors.Is(err, ErrBrowserExchange) {
 			t.Fatalf("accepted invalid response %+v: %v", info, err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Zany2/dtoken-go/sso"
 	"github.com/Zany2/dtoken-go/sso/httpserver"
+	"github.com/gin-gonic/gin"
 )
 
 // TestSSOConsumerBrowserAndAccountLogout verifies browser, rotation, limits and account logout through public APIs only. TestSSOConsumerBrowserAndAccountLogout 仅通过公开 API 验证浏览器、密钥轮换、大小限制及账号下线。
@@ -23,7 +24,7 @@ func TestSSOConsumerBrowserAndAccountLogout(t *testing.T) {
 	}
 	const clientID = "browser-consumer"
 	const callbackURL = "https://app.example/sso/callback"
-	var callback http.Handler
+	routes := gin.New()
 	centerLogouts, applicationLogouts := 0, 0
 	localActive := false
 	options := httpserver.DefaultOptions()
@@ -46,13 +47,7 @@ func TestSSOConsumerBrowserAndAccountLogout(t *testing.T) {
 		centerLogouts++
 		return nil
 	}
-	options.LogoutHTTPClient = &http.Client{Transport: ssoConsumerTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if callback == nil {
-			http.Error(w, "logout callback is not wired", http.StatusInternalServerError)
-			return
-		}
-		callback.ServeHTTP(w, r)
-	})}}
+	options.LogoutHTTPClient = &http.Client{Transport: ssoConsumerTransport{handler: routes}}
 	center, err := httpserver.NewChecked(server, options)
 	if err != nil {
 		t.Fatal(err)
@@ -69,14 +64,14 @@ func TestSSOConsumerBrowserAndAccountLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	callback = app.LogoutCallbackHandler(func(_ *http.Request, result sso.LogoutCallback) error {
+	routes.POST("/sso/logout", app.LogoutCallbackHandler(func(_ *http.Request, result sso.LogoutCallback) error {
 		if result.LoginID != "alice" || result.ClientID != clientID {
 			return errors.New("invalid logout identity")
 		}
 		applicationLogouts++
 		localActive = false
 		return nil
-	})
+	}))
 	browser, err := sso.NewBrowserClient(app, sso.BrowserClientOptions{
 		PKCE: true, Storage: sso.NewMemoryStorage(), CallbackURL: callbackURL,
 		StateCookie: sso.CookieOptions{SecretKey: "browser-cookie-key"}, SessionMaxAge: time.Minute,
@@ -84,8 +79,13 @@ func TestSSOConsumerBrowserAndAccountLogout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	browserContext := func(w *httptest.ResponseRecorder, r *http.Request) *gin.Context {
+		c, _ := gin.CreateTestContext(w)
+		c.Request = r
+		return c
+	}
 	start := httptest.NewRecorder()
-	if err := browser.BeginLogin(start, httptest.NewRequest(http.MethodGet, "https://app.example/login", nil), "/orders", nil); err != nil {
+	if err := browser.BeginLogin(browserContext(start, httptest.NewRequest(http.MethodGet, "https://app.example/login", nil)), "/orders", nil); err != nil {
 		t.Fatal(err)
 	}
 	issued := httptest.NewRecorder()
@@ -97,22 +97,22 @@ func TestSSOConsumerBrowserAndAccountLogout(t *testing.T) {
 	request.AddCookie(start.Result().Cookies()[0])
 	oversized := request.Clone(request.Context())
 	oversized.URL.RawQuery += "&extension=" + strings.Repeat("a", 256)
-	if result, err := browser.CompleteLogin(httptest.NewRecorder(), oversized); result != nil || !errors.Is(err, sso.ErrRequestTooLarge) {
+	if result, err := browser.CompleteLogin(browserContext(httptest.NewRecorder(), oversized)); result != nil || !errors.Is(err, sso.ErrRequestTooLarge) {
 		t.Fatalf("oversized callback: result=%v err=%v", result, err)
 	}
-	login := browser.CallbackHandler(func(_ http.ResponseWriter, _ *http.Request, result *sso.BrowserLoginResult) error {
+	routes.GET("/sso/callback", browser.CallbackHandler(func(_ *gin.Context, result *sso.BrowserLoginResult) error {
 		if result.Identity.LoginID != "alice" || result.ReturnTo != "/orders" || !result.ExpiresAt.After(time.Now()) || time.Until(result.ExpiresAt) > time.Minute {
 			t.Fatal("invalid browser login result")
 		}
 		localActive = true
 		return nil
-	})
+	}))
 	response := httptest.NewRecorder()
-	login(response, request)
+	routes.ServeHTTP(response, request)
 	if response.Code != http.StatusSeeOther || response.Header().Get("Location") != "/orders" || !localActive {
 		t.Fatalf("login failed: %d", response.Code)
 	}
-	if _, err := browser.CompleteLogin(httptest.NewRecorder(), request); !errors.Is(err, sso.ErrInvalidLoginState) {
+	if _, err := browser.CompleteLogin(browserContext(httptest.NewRecorder(), request)); !errors.Is(err, sso.ErrInvalidLoginState) {
 		t.Fatalf("consumed state accepted: %v", err)
 	}
 	credential, err := server.GenerateSharedToken(context.Background(), clientID, "alice", nil, nil)

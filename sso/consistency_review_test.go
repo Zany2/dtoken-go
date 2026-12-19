@@ -62,13 +62,13 @@ func TestSSOSignedProtocolLifecycle(t *testing.T) {
 					})},
 				})
 				var callbacks atomic.Int32
-				callback := app.LogoutCallbackHandler(func(_ *http.Request, received LogoutCallback) error {
+				callback := ginTestHandler(app.LogoutCallbackHandler(func(_ *http.Request, received LogoutCallback) error {
 					callbacks.Add(1)
 					if received.LoginID != "alice" || received.ClientID != registered.ClientID {
 						t.Errorf("wrong callback identity: %+v", received)
 					}
 					return nil
-				})
+				}))
 				center = NewHTTPServer(server, HTTPOptions{
 					ServerOptions: ServerOptions{
 						EnableSLO: true, CheckSign: true, SecretKey: "protocol-secret", Params: params, Endpoints: endpoints,
@@ -182,12 +182,12 @@ func TestHTTPResponseProtectionCoversEarlyReturns(t *testing.T) {
 	defer server.Close()
 	center := NewHTTPServer(server, HTTPOptions{LoginPageURL: "https://center.example.com/login"})
 	response := httptest.NewRecorder()
-	center.HandleAuthorize(response, httptest.NewRequest(http.MethodGet, "/sso/authorize?back=browser-state", nil))
+	center.HandleAuthorize(ginTestContext(response, httptest.NewRequest(http.MethodGet, "/sso/authorize?back=browser-state", nil)))
 	assertSSONoStore(t, response)
 	if response.Code != http.StatusFound || response.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("login redirect: status=%d headers=%v", response.Code, response.Header())
 	}
-	for _, handler := range []http.HandlerFunc{center.HandleAuthorize, center.HandleToken, center.HandleIntrospect, center.HandleUserInfo, center.HandleRevoke, center.HandleLogout} {
+	for _, handler := range []http.HandlerFunc{ginTestHandler(center.HandleAuthorize), ginTestHandler(center.HandleToken), ginTestHandler(center.HandleIntrospect), ginTestHandler(center.HandleUserInfo), ginTestHandler(center.HandleRevoke), ginTestHandler(center.HandleLogout)} {
 		response = httptest.NewRecorder()
 		response.Header().Set("Cache-Control", "public, max-age=3600")
 		handler(response, httptest.NewRequest(http.MethodPut, "/", nil))
@@ -197,7 +197,7 @@ func TestHTTPResponseProtectionCoversEarlyReturns(t *testing.T) {
 		}
 	}
 	response = httptest.NewRecorder()
-	NewHTTPServer(nil, HTTPOptions{}).HandleAuthorize(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	NewHTTPServer(nil, HTTPOptions{}).HandleAuthorize(ginTestContext(response, httptest.NewRequest(http.MethodGet, "/", nil)))
 	assertSSONoStore(t, response)
 	if response.Code != http.StatusInternalServerError || response.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("startup error: status=%d headers=%v", response.Code, response.Header())
@@ -208,10 +208,10 @@ func TestHTTPResponseProtectionCoversEarlyReturns(t *testing.T) {
 func TestMalformedLogoutCallbackIsClientError(t *testing.T) {
 	app := NewClientApp(ClientConfig{ClientID: "app-a"})
 	called := false
-	handler := app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
+	handler := ginTestHandler(app.LogoutCallbackHandler(func(*http.Request, LogoutCallback) error {
 		called = true
 		return nil
-	})
+	}))
 	form := url.Values{"client": {"app-a"}, "loginId": {"alice"}, "timestamp": {time.Now().Format(time.RFC3339)}}
 	for _, suffix := range []string{"&broken=%ZZ", "&broken=one;two"} {
 		newRequest := func() *http.Request {

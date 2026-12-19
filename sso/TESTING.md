@@ -4,6 +4,29 @@ Shared-store regression sources cover separate issuer/consumer instances, ordina
 
 This document describes recommended verification flows for the standalone SSO module, including in-memory mode, Redis mode, Server/Client integration, and single logout.
 
+## Acceptance checks for the three deployments
+
+Deployment patterns describe domains and authentication storage. Ticket, OAuth2 Code, shared token and remote session describe protocol credentials. See the [deployment guide](DEPLOYMENT_MODES.md).
+
+| Scenario | Expected behavior | Regression sources |
+| --- | --- | --- |
+| Center login and sessions | Verified login creates a session. Reads preserve its deadline. A mismatched backend token stops login redirects. | [Login](center_login_test.go), [sessions](session_backend_test.go), [cookie resolution](shared_cookie_test.go) |
+| Same parent domain, shared storage | Two subdomains reuse the center cookie without a Ticket. Single-subdomain logout is rejected. | [Shared cookie](shared_cookie_test.go), [Gin flow](examples/sharedcookie/main_test.go) |
+| Different parent domains, shared storage | Local redemption consumes a Ticket once. Each domain has its own cookie and checks the center session on access. | [Shared storage](shared_store_session_test.go), [Gin flow](examples/sharedstore/main_test.go) |
+| Different parent domains, independent storage | HTTP exchange maps a local account. Signed logout blocks late callbacks. Out-of-order notifications preserve the longest revocation deadline. | [Independent storage](independent_test.go), [Gin flow](examples/independent/main_test.go) |
+| Mixed deployment | Two browsers on one account exercise application, browser and account logout. Missing acknowledgements or extended grants keep the center session active. | [Scoped logout](scoped_logout_test.go) |
+| Browser and external module | State cookies use the escaped callback path for both issue and deletion. The external consumer logs in and out through Gin. | [Browser](browser_test.go), [external consumer](../.github/scripts/testdata/sso-browser-consumer_test.go) |
+
+Run from the repository root. The first two commands include the three Gin examples inside the module. The last uses a temporary module and requires Bash and a race-enabled Go environment.
+
+```bash
+go test ./sso/... -count=1
+go test -race ./sso/... -count=1
+bash .github/scripts/check-sso-consumer.sh
+```
+
+This review was static. The commands above are pending execution. Check cross-domain redirects, cookie scope and two-browser isolation in real browsers. Multi-process Redis checks run separately.
+
 ## Release integration checks
 
 The existing CI now includes an explicit race step for SSO, its Redis adapter and all five SSO examples. The external-consumer fixture in [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) checks four modes, checked constructors, the HTTP facade, signing, custom parameter names, replay configuration, PKCE and consumed/revoked credentials using only public APIs. It is copied into a temporary external module by [check-consumer.sh](../.github/scripts/check-consumer.sh); ordinary module test commands do not discover this `testdata` fixture.
@@ -185,7 +208,7 @@ When the client callback succeeds:
 - Client deletes local sessions for the received `loginId`.
 - Opening `http://localhost:9101/protected` again redirects to the login center.
 
-The standard-library server uses strict single logout: a callback failure retains the center Cookie and client-session index for retry, although callbacks that already succeeded are not rolled back. The Gin server uses best-effort single logout: it clears the center Cookie and index even if a callback fails. An unreachable client can therefore retain its local sessions until local logout or their deadline. A successful center response alone does not prove that every client logged out.
+The `sso_server` example uses strict single logout: a callback failure retains the center Cookie and client-session index for retry, although callbacks that already succeeded are not rolled back. The `sso_gin_server` example uses best-effort single logout: it clears the center Cookie and index even if a callback fails. An unreachable client can therefore retain its local sessions until local logout or their deadline. A successful center response alone does not prove that every client logged out.
 
 Client `/logout` only removes the current browser's local session. If the center remains logged in, visiting `/protected` can immediately sign in again.
 

@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestHTTPServerAuthorizeRedirectsWithTicket verifies the HTTP Server Authorize Redirects With Ticket scenario. TestHTTPServerAuthorizeRedirectsWithTicket 验证对应的 HTTP SSO 场景。
@@ -31,7 +33,7 @@ func TestHTTPServerAuthorizeRedirectsWithTicket(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/sso/authorize?client=app-a&redirect="+url.QueryEscape("https://app.example.com/sso/callback"), nil)
 	rec := httptest.NewRecorder()
-	handler.HandleAuthorize(rec, req)
+	handler.HandleAuthorize(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("HandleAuthorize() status = %d, want 302", rec.Code)
@@ -63,7 +65,7 @@ func TestHTTPServerAuthorizeIssuesRequestedOAuth2Code(t *testing.T) {
 
 	authorizeURL := "/sso/authorize?mode=oauth2&client=app-a&redirect=" + url.QueryEscape(client.RedirectURIs[0])
 	recorder := httptest.NewRecorder()
-	handler.HandleAuthorize(recorder, httptest.NewRequest(http.MethodGet, authorizeURL, nil))
+	handler.HandleAuthorize(ginTestContext(recorder, httptest.NewRequest(http.MethodGet, authorizeURL, nil)))
 	if recorder.Code != http.StatusFound {
 		t.Fatalf("HandleAuthorize(oauth2) status = %d, want 302, body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -107,7 +109,7 @@ func TestHTTPServerAuthorizeIssuesSharedAndRemoteCredentials(t *testing.T) {
 				"&client=" + url.QueryEscape(client.ClientID) +
 				"&redirect=" + url.QueryEscape(client.RedirectURIs[0])
 			recorder := httptest.NewRecorder()
-			handler.HandleAuthorize(recorder, httptest.NewRequest(http.MethodGet, authorizeURL, nil))
+			handler.HandleAuthorize(ginTestContext(recorder, httptest.NewRequest(http.MethodGet, authorizeURL, nil)))
 			if recorder.Code != http.StatusFound {
 				t.Fatalf("HandleAuthorize(%s) status = %d, want 302, body=%s", test.mode, recorder.Code, recorder.Body.String())
 			}
@@ -174,7 +176,7 @@ func TestHTTPServerAuthorizeRejectsMissingClientByDefault(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/sso/authorize?redirect="+url.QueryEscape("https://public.example.com/sso/callback"), nil)
 	rec := httptest.NewRecorder()
-	handler.HandleAuthorize(rec, req)
+	handler.HandleAuthorize(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("HandleAuthorize() status = %d, want 400", rec.Code)
@@ -199,7 +201,7 @@ func TestHTTPServerAuthorizeAllowsAnonymousClient(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/sso/authorize?redirect="+url.QueryEscape("https://public.example.com/sso/callback"), nil)
 	rec := httptest.NewRecorder()
-	handler.HandleAuthorize(rec, req)
+	handler.HandleAuthorize(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("HandleAuthorize() status = %d, want 302, body=%s", rec.Code, rec.Body.String())
@@ -239,7 +241,7 @@ func TestHTTPServerAuthorizeKeepsRegisteredAnonymousClient(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/sso/authorize?redirect="+url.QueryEscape("https://custom.example.com/sso/callback"), nil)
 	rec := httptest.NewRecorder()
-	handler.HandleAuthorize(rec, req)
+	handler.HandleAuthorize(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusFound {
 		t.Fatalf("HandleAuthorize() status = %d, want 302, body=%s", rec.Code, rec.Body.String())
@@ -271,7 +273,7 @@ func TestHTTPServerTokenConsumesTicket(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleToken(rec, req)
+	handler.HandleToken(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HandleToken() status = %d, want 200, body=%s", rec.Code, rec.Body.String())
@@ -315,7 +317,7 @@ func TestHTTPServerTokenConsumesOAuth2Code(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleToken(rec, req)
+	handler.HandleToken(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HandleToken() status = %d, want 200, body=%s", rec.Code, rec.Body.String())
@@ -358,7 +360,7 @@ func TestHTTPServerIntrospectSharedToken(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/introspect", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleIntrospect(rec, req)
+	handler.HandleIntrospect(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HandleIntrospect() status = %d, want 200, body=%s", rec.Code, rec.Body.String())
@@ -401,7 +403,7 @@ func TestHTTPServerRevokeRemoteSession(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/revoke", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleRevoke(rec, req)
+	handler.HandleRevoke(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HandleRevoke() status = %d, want 200, body=%s", rec.Code, rec.Body.String())
@@ -438,7 +440,7 @@ func TestHTTPServerRevokeIsIdempotentAndClientScoped(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/sso/revoke", strings.NewReader(form.Encode()))
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		recorder := httptest.NewRecorder()
-		handler.HandleRevoke(recorder, request)
+		handler.HandleRevoke(ginTestContext(recorder, request))
 		return recorder
 	}
 
@@ -469,7 +471,7 @@ func TestHTTPServerLogoutRejectsNilServer(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/logout", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleLogout(rec, req)
+	handler.HandleLogout(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("HandleLogout() status = %d, want 500", rec.Code)
@@ -490,7 +492,7 @@ func TestHTTPServerLogoutRequiresResolvedIdentity(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/sso/logout", strings.NewReader(form.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder := httptest.NewRecorder()
-	handler.HandleLogout(recorder, request)
+	handler.HandleLogout(ginTestContext(recorder, request))
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("HandleLogout(mismatch) status = %d, want 401", recorder.Code)
 	}
@@ -502,7 +504,7 @@ func TestHTTPServerLogoutRequiresResolvedIdentity(t *testing.T) {
 		},
 	})
 	recorder = httptest.NewRecorder()
-	unauthenticated.HandleLogout(recorder, httptest.NewRequest(http.MethodPost, "/sso/logout", nil))
+	unauthenticated.HandleLogout(ginTestContext(recorder, httptest.NewRequest(http.MethodPost, "/sso/logout", nil)))
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("HandleLogout(anonymous) status = %d, want 401", recorder.Code)
 	}
@@ -557,7 +559,7 @@ func TestHTTPServerSingleLogoutCallback(t *testing.T) {
 		"&callback=" + url.QueryEscape(callbackServer.URL)
 	authorizeReq := httptest.NewRequest(http.MethodGet, authorizeURL, nil)
 	authorizeRec := httptest.NewRecorder()
-	handler.HandleAuthorize(authorizeRec, authorizeReq)
+	handler.HandleAuthorize(ginTestContext(authorizeRec, authorizeReq))
 	if authorizeRec.Code != http.StatusFound {
 		t.Fatalf("HandleAuthorize() status = %d, want 302, body=%s", authorizeRec.Code, authorizeRec.Body.String())
 	}
@@ -574,7 +576,7 @@ func TestHTTPServerSingleLogoutCallback(t *testing.T) {
 	logoutReq := httptest.NewRequest(http.MethodPost, "/sso/logout", strings.NewReader(form.Encode()))
 	logoutReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	logoutRec := httptest.NewRecorder()
-	handler.HandleLogout(logoutRec, logoutReq)
+	handler.HandleLogout(ginTestContext(logoutRec, logoutReq))
 	if logoutRec.Code != http.StatusOK {
 		t.Fatalf("HandleLogout() status = %d, want 200, body=%s", logoutRec.Code, logoutRec.Body.String())
 	}
@@ -621,7 +623,7 @@ func TestHTTPServerSingleLogoutBestEffortClearsSessions(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/sso/logout", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
-	handler.HandleLogout(rec, req)
+	handler.HandleLogout(ginTestContext(rec, req))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HandleLogout() best-effort status = %d, want 200, body=%s", rec.Code, rec.Body.String())
@@ -669,7 +671,7 @@ func TestHTTPServerLogoutDoesNotFollowCallbackRedirects(t *testing.T) {
 	})
 	request := httptest.NewRequest(http.MethodPost, "/sso/logout", nil)
 	recorder := httptest.NewRecorder()
-	handler.HandleLogout(recorder, request)
+	handler.HandleLogout(ginTestContext(recorder, request))
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("HandleLogout() status = %d, want 500 for rejected callback redirect", recorder.Code)
 	}
@@ -709,5 +711,21 @@ func TestSharedCookieHelpers(t *testing.T) {
 	missingSecretCookies := missingSecretRecorder.Result().Cookies()
 	if len(missingSecretCookies) != 1 || missingSecretCookies[0].MaxAge != -1 {
 		t.Fatalf("SetLoginIDCookie(missing secret) cookies = %+v, want cleared cookie", missingSecretCookies)
+	}
+}
+
+// ginTestContext binds a request and recorder to a Gin context for direct handler checks. ginTestContext 为直接处理器检查绑定请求与响应记录器。
+func ginTestContext(w http.ResponseWriter, r *http.Request) *gin.Context {
+	c, _ := gin.CreateTestContext(w)
+	c.Request = r
+	return c
+}
+
+// ginTestHandler lets transport fixtures invoke a Gin handler without a network listener. ginTestHandler 让传输测试直接调用 Gin 处理器，无需网络监听。
+func ginTestHandler(handler gin.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c := ginTestContext(w, r)
+		handler(c)
+		c.Writer.WriteHeaderNow()
 	}
 }

@@ -20,11 +20,12 @@ guard, err := sso.NewRemoteAuth(app, sso.RemoteAuthOptions{
 if err != nil {
     return err
 }
-mux.Handle("/orders", guard.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-    identity, _ := sso.RemoteIdentityFromContext(r.Context())
+router := gin.New()
+router.GET("/orders", guard.Middleware(), func(c *gin.Context) {
+    identity, _ := sso.RemoteIdentityFromContext(c.Request.Context())
     // Resource ownership checks still belong to the application.
-    _, _ = fmt.Fprintf(w, "Orders for %s", identity.LoginID)
-})))
+    c.String(http.StatusOK, "Orders for %s", identity.LoginID)
+})
 ```
 
 The default resolver accepts exactly one `Authorization: Bearer <credential>` header. Use a remote session ID or shared token according to the configured mode. Incoming application requests cannot switch modes. Duplicate or combined Authorization headers, controls, empty values, and wrong schemes are rejected. URL parameters and cookies are never fallback sources. A center login cookie, center Auth token, or one-time ticket is not a reusable SSO credential.
@@ -102,7 +103,7 @@ A center protocol 401 can mean the application's client secret or signature is m
 
 ## Framework adapters and direct calls
 
-`guard.Authenticate(r)` returns a validated `*sso.CredentialInfo` or error without writing a response or injecting context. Framework adapters can use it directly and own error handling, cache headers, and identity propagation. Gin can mount a standard handler using `gin.WrapH(guard.Middleware(handler))`. No SSO state is injected into the core authentication engine or shared HTTP capability bindings.
+Use `guard.Authenticate(c.Request)` for direct validation when the application owns the response and identity propagation.
 
 See [example_remote_auth_test.go](example_remote_auth_test.go). The client has no success cache; consistency of any center storage or application-hook caches remains their responsibility. Each protected request adds one center request, so account for its latency and load.
 

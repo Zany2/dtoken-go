@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // LogoutCallbackStatus identifies the final delivery state of one client. LogoutCallbackStatus 标识单个客户端的最终通知状态。
@@ -52,9 +54,13 @@ type LogoutNotificationReport struct {
 
 // LogoutResult describes the final stage reached by an authenticated HTTP logout. LogoutResult 描述已认证 HTTP 注销最终到达的阶段。
 type LogoutResult struct {
+	// Scope identifies an explicitly requested logout. Scope 标识显式请求的退出范围。
+	Scope LogoutScope `json:"scope,omitempty"`
+	// CenterRevoked records successful center revocation even if a later step fails. CenterRevoked 记录已完成的中心撤销，即使后续步骤失败。
+	CenterRevoked bool `json:"centerRevoked,omitempty"`
 	// Result retains the legacy "ok" success marker and is empty on failure. Result 保留旧版成功标记 "ok"，失败时为空。
 	Result string `json:"result,omitempty"`
-	// Stage is notifications, center_logout, credentials, cleanup, or complete. Stage 为通知、中心会话注销、凭证撤销、清理或完成阶段。
+	// Stage is validation, notifications, center_logout, credentials, cleanup, or complete. Stage 为校验、通知、中心会话注销、凭证撤销、清理或完成阶段。
 	Stage string `json:"stage"`
 	// Notifications contains callback outcomes when SLO is enabled. Notifications 在启用单点注销时包含通知结果。
 	Notifications *LogoutNotificationReport `json:"notifications,omitempty"`
@@ -85,6 +91,11 @@ func (h *HTTPServer) NotifyLogoutClients(r *http.Request, loginID string) (*Logo
 	if err != nil {
 		return nil, err
 	}
+	return h.notifyBindings(r, sessions, "")
+}
+
+// notifyBindings delivers a verified target snapshot with bounded retries. notifyBindings 对已核实的目标快照执行有界重试投递。
+func (h *HTTPServer) notifyBindings(r *http.Request, sessions []ClientSession, scope LogoutScope) (*LogoutNotificationReport, error) {
 	slices.SortFunc(sessions, func(a, b ClientSession) int { return strings.Compare(a.ClientID, b.ClientID) })
 	report := &LogoutNotificationReport{Complete: true, Clients: make([]LogoutCallbackResult, len(sessions))}
 	jobs := make(chan int)
@@ -94,7 +105,7 @@ func (h *HTTPServer) NotifyLogoutClients(r *http.Request, loginID string) (*Logo
 		go func() {
 			defer workers.Done()
 			for index := range jobs {
-				report.Clients[index] = h.notifyLogoutTarget(r, sessions[index])
+				report.Clients[index] = h.notifyLogoutTarget(r, sessions[index], scope)
 			}
 		}()
 	}
@@ -119,10 +130,18 @@ func (h *HTTPServer) NotifyLogoutClients(r *http.Request, loginID string) (*Logo
 }
 
 // notifyLogoutTarget retries only temporary failures, releasing the shared slot before waiting. notifyLogoutTarget 仅重试暂时性失败，并在等待前释放共享并发槽。
-func (h *HTTPServer) notifyLogoutTarget(r *http.Request, session ClientSession) LogoutCallbackResult {
+func (h *HTTPServer) notifyLogoutTarget(r *http.Request, session ClientSession, scope LogoutScope) LogoutCallbackResult {
 	result := LogoutCallbackResult{ClientID: session.ClientID}
+	// Only unscoped notifications may skip a target without acknowledgement. 仅未指定范围的通知允许跳过未确认的目标。
+	strict := scope != ""
+	if !strict {
+		scope = LogoutScopeAccount
+	}
 	if session.LogoutCallbackURL == "" {
 		result.Status, result.Reason = LogoutCallbackSkipped, "no_callback"
+		if strict {
+			result.Status, result.Cause = LogoutCallbackFailed, ErrInvalidCallbackURL
+		}
 		return result
 	}
 	ctx := r.Context()
@@ -144,7 +163,7 @@ func (h *HTTPServer) notifyLogoutTarget(r *http.Request, session ClientSession) 
 			return result
 		}
 		result.Attempts++
-		status, err := h.sendLogoutCallback(r, session)
+		status, err := h.sendLogoutCallback(r, session, scope)
 		<-h.logoutSlots
 		result.HTTPStatus, result.Cause = status, err
 		if ctx.Err() != nil {
@@ -152,7 +171,10 @@ func (h *HTTPServer) notifyLogoutTarget(r *http.Request, session ClientSession) 
 			return result
 		}
 		if errors.Is(err, errLogoutClientRemoved) {
-			result.Status, result.Reason, result.Cause = LogoutCallbackSkipped, "unregistered", nil
+			result.Status, result.Reason = LogoutCallbackFailed, "unregistered"
+			if !strict {
+				result.Status, result.Cause = LogoutCallbackSkipped, nil
+			}
 			return result
 		}
 		if err == nil {
@@ -191,25 +213,17 @@ func (h *HTTPServer) pushLogoutCallbacks(r *http.Request, loginID string) error 
 }
 
 // writeLogoutResult exposes safe diagnostics and invokes the application's synchronous observer. writeLogoutResult 输出安全诊断并调用应用的同步观察钩子。
-func (h *HTTPServer) writeLogoutResult(w http.ResponseWriter, r *http.Request, result LogoutResult) {
-	if h.options.OnLogoutResult != nil {
-		observed := result
-		if result.Notifications != nil {
-			report := *result.Notifications
-			report.Clients = slices.Clone(report.Clients)
-			observed.Notifications = &report
-		}
-		h.options.OnLogoutResult(r, observed)
-	}
+func (h *HTTPServer) writeLogoutResult(c *gin.Context, result LogoutResult) {
+	h.observeLogoutResult(c.Request, result)
 	if result.Cause != nil {
 		status := statusFromError(result.Cause)
-		h.observeHTTPError(r, status, result.Cause)
+		h.observeHTTPError(c.Request, status, result.Cause)
 		response := ErrorResponse(status, "logout failed during "+result.Stage)
 		response.Data = result
-		writeJSON(w, status, response)
+		writeJSON(c, status, response)
 		return
 	}
-	h.writeHTTPResponse(w, r, http.StatusOK, OKResponse(result))
+	h.writeHTTPResponse(c, http.StatusOK, OKResponse(result))
 }
 
 // logoutDeliveryError records retry policy separately from the retained cause. logoutDeliveryError 独立于原始原因记录重试策略。
@@ -232,4 +246,17 @@ func deliveryFailure(reason string, retryable bool, err error) error {
 		reason = "timeout"
 	}
 	return &logoutDeliveryError{reason: reason, retryable: retryable, cause: err}
+}
+
+// observeLogoutResult copies delivery details before invoking the observer. observeLogoutResult 在调用观察钩子前复制投递详情。
+func (h *HTTPServer) observeLogoutResult(r *http.Request, result LogoutResult) {
+	if h.options.OnLogoutResult != nil {
+		observed := result
+		if result.Notifications != nil {
+			report := *result.Notifications
+			report.Clients = slices.Clone(report.Clients)
+			observed.Notifications = &report
+		}
+		h.options.OnLogoutResult(r, observed)
+	}
 }

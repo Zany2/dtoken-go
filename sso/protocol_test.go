@@ -280,10 +280,10 @@ func TestClientAppLogoutCallbackHandler(t *testing.T) {
 		Params:    DefaultParamNames(),
 	})
 	calledLoginID := ""
-	handler := app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
+	handler := ginTestHandler(app.LogoutCallbackHandler(func(_ *http.Request, callback LogoutCallback) error {
 		calledLoginID = callback.LoginID
 		return nil
-	})
+	}))
 
 	form := url.Values{}
 	form.Set("loginId", "user-1001")

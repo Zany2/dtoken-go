@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestSignerPreservesRepeatedValueOrder verifies signing matches first-value parameter semantics. TestSignerPreservesRepeatedValueOrder 验证签名与参数取首值的语义一致。
@@ -38,11 +40,11 @@ func TestSignerPreservesRepeatedValueOrder(t *testing.T) {
 }
 
 // protocolReviewPost sends a form through a handler without starting a server. protocolReviewPost 通过处理器提交表单，无需启动服务。
-func protocolReviewPost(handler http.HandlerFunc, values url.Values) *httptest.ResponseRecorder {
+func protocolReviewPost(handler gin.HandlerFunc, values url.Values) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(values.Encode()))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recorder := httptest.NewRecorder()
-	handler(recorder, request)
+	handler(ginTestContext(recorder, request))
 	return recorder
 }
 
@@ -125,7 +127,7 @@ func TestHTTPInspectionHonorsDisabledOneTimeModes(t *testing.T) {
 		{ModeOAuth2, "code", code.Code},
 	} {
 		values := url.Values{"client": {client.ClientID}, "clientSecret": {client.ClientSecret}, "mode": {string(tc.mode)}, tc.key: {tc.value}}
-		for _, handler := range []http.HandlerFunc{h.HandleIntrospect, h.HandleUserInfo} {
+		for _, handler := range []gin.HandlerFunc{h.HandleIntrospect, h.HandleUserInfo} {
 			if response := protocolReviewPost(handler, values); response.Code != http.StatusBadRequest {
 				t.Fatalf("%s disabled mode status = %d, body = %s", tc.mode, response.Code, response.Body.String())
 			}
@@ -179,7 +181,7 @@ func TestHTTPStartupRegistrationErrorsBlockHandlers(t *testing.T) {
 				t.Fatalf("startup error = %v", err)
 			}
 			storage.failRead, storage.failWrite = false, false
-			for _, handler := range []http.HandlerFunc{h.HandleAuthorize, h.HandleToken, h.HandleIntrospect, h.HandleUserInfo, h.HandleRevoke, h.HandleLogout} {
+			for _, handler := range []gin.HandlerFunc{h.HandleAuthorize, h.HandleToken, h.HandleIntrospect, h.HandleUserInfo, h.HandleRevoke, h.HandleLogout} {
 				if response := protocolReviewPost(handler, nil); response.Code != http.StatusInternalServerError {
 					t.Fatalf("incomplete initialization status = %d, body = %s", response.Code, response.Body.String())
 				}

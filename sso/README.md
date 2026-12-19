@@ -1,23 +1,33 @@
 # SSO
 
-Deployment patterns distinguish shared cookies/authentication storage, cross-domain shared authentication storage, and cross-domain independent storage; they are separate from credential types such as Ticket. `ClientConfig.SharedStoreServer` enables direct exchange using shared storage with the existing browser login/logout integration. HTTP remains the default. See [three deployment patterns](DEPLOYMENT_MODES.md) for configuration, the current pattern-one boundary, and the complete pattern-two flow.
+All managed deployments support browser and account logout via `ScopedLogoutHandler`. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+
+SSO is an independent Go module. Centers and applications choose their own authentication and session providers. Shared storage contracts and error types are reused without requiring DToken Auth, the root registry or other capability services. Java Sa-Token is a design reference only.
+
+| [Deployment pattern](DEPLOYMENT_MODES.md) | Login flow |
+| --- | --- |
+| 1. Same parent domain, shared storage | Reuse the center session with `DeploymentSharedCookie` without issuing a Ticket. |
+| 2. Different parent domains, shared storage | [Local Ticket exchange with managed application sessions](examples/sharedstore/README.md) |
+| 3. Different parent domains, independent storage | [HTTP Ticket exchange, local account mapping and logout notifications](examples/independent/README.md) |
+
+Shared storage means shared logical authentication data. Pattern two also needs shared protocol data.
 
 Inbound query and form limits cover all six center endpoints, logout callbacks and browser callbacks. See [HTTP request limits](REQUEST_LIMITS.md) for configuration, 413 responses and middleware compatibility.
 
-The [complete integration example](../examples/sso_deployment/README.md) combines a center and multiple applications with signing, replay protection, PKCE, shared Auth sessions, and logout. See [deployment and operations](DEPLOYMENT.md) for Redis, HTTPS proxies, replicas, and failure handling.
+The [complete integration example](../examples/sso_deployment/README.md) combines a center and multiple applications with signing, replay protection, PKCE, application-specific Auth sessions, and logout. See [deployment and operations](DEPLOYMENT.md) for Redis, HTTPS proxies, replicas, and failure handling.
 
 For application startup, use `NewHTTPServerChecked`, `NewClientAppChecked`, and `RegisterClientChecked`. See [configuration and startup validation](CONFIGURATION.md) for defaults, compatibility, and error handling.
 
 SSO lets multiple business applications connect to one centralized login center. SSO lives in the optional module `github.com/Zany2/dtoken-go/sso` and is not coupled to the base authentication and authorization architecture by default; the default constructor includes JSON codec and in-memory storage for local verification and unit tests, while production deployments should use `github.com/Zany2/dtoken-go/sso/storage/redis` or custom persistent storage. It provides primitives for Ticket, shared token, remote session, and OAuth2 authorization-code style modes. After the user signs in at the SSO center, the server can issue the credential configured for the target application, and the application can validate, consume, or remotely check it before creating its own local login state.
 
-The module provides protocol endpoints, parameter names, signing helpers, server options, client URL builders, and basic `net/http` server routes. Gin, Fiber, Echo, and other frameworks can mount the standard Handler directly, while more framework-specific wrappers can be added later.
+Center routes, browser callbacks and remote authentication middleware use Gin. Local exchange uses `ExchangeService` without starting a listener.
 
 ## Module Boundary
 
 - `Server`: the login-center core for registering apps and issuing, validating, or consuming Ticket, shared token, remote session, and authorization-code credentials.
 - `Client`: a business application registered with the login center, such as an admin system, open platform, or order service.
 - `ClientApp`: a client-side helper for building authorization, ticket-check, and signout URLs.
-- `HTTPServer`: standard-library `net/http` routes for authorization redirect, Ticket exchange, and logout.
+- `HTTPServer`: Gin routes for authorization redirect, Ticket exchange, and logout.
 - `CookieOptions`: same-site shared-cookie helper configuration for lightweight SSO under one parent domain.
 - `Endpoints` / `ParamNames`: centralized SSO HTTP endpoint and parameter names.
 - `Signer`: HMAC-SHA256 request parameter signing helper.
@@ -26,13 +36,13 @@ The module provides protocol endpoints, parameter names, signing helpers, server
 
 | Subpackage | Description |
 | --- | --- |
-| `sso` | Core protocol, credential models, server APIs, and backward-compatible entry points |
-| `sso/httpserver` | `net/http` integration facade for modular imports |
+| `sso` | Core protocol, credential models, server APIs, and Gin handlers |
+| `sso/httpserver` | Gin integration facade for modular imports |
 | `sso/codec/json` | Built-in JSON codec |
 | `sso/storage/memory` | Built-in in-memory storage for local verification and tests only |
 | `sso/storage/redis` | Production-oriented Redis storage |
 
-The root package keeps `sso.NewServer()`, `sso.NewHTTPServer()`, `sso.JSONCodec`, `sso.MemoryStorage`, and other existing entry points, so current code does not need to change.
+The root package keeps `sso.NewServer()`, `sso.NewHTTPServer()`, `sso.JSONCodec`, `sso.MemoryStorage`, and other existing entry points. Update earlier HTTP integrations using the [Gin migration guide](MIGRATION.md#gin-http-integration) for route registration, browser callbacks, and middleware.
 
 ## Use Cases
 
@@ -178,14 +188,14 @@ app := sso.NewClientApp(sso.ClientConfig{
 })
 ```
 
-`ClientApp` includes the `callback` parameter in the authorization URL and in `ExchangeTicket` / `ExchangeOAuth2Code` requests. With `EnableSLO` enabled, the SSO Server records the login subject and client callback URL after successful authorization or credential consumption. This also supports credentials issued directly through the Server API. Repeated registration updates the existing subject/client binding. When the center handles `/sso/logout`, it pushes logout callbacks to the registered client applications.
+`ClientApp` includes the `callback` parameter in the authorization URL and in `ExchangeTicket` / `ExchangeOAuth2Code` requests. With `EnableSLO` enabled, the SSO Server records the login subject and client callback URL after successful authorization or credential consumption. This also supports credentials issued directly through the Server API. Ordinary registrations update the existing subject/client binding. Managed HTTP applications register only at exchange, separately for each client and center login. When the center handles `/sso/logout`, it pushes logout callbacks to the registered client applications.
 
 Exchange checks callback ownership and `MaxRegisteredClient` before consuming the credential. Invalid callbacks, invalid client credentials, mismatched redirects, and a full registration limit leave the credential available. Registration uses the identity from the consumed credential, never a caller-supplied `loginId`. A storage failure after consumption can still fail registration; obtain a new credential instead of retrying the consumed one. Direct calls to `Server.ConsumeTicket` / `Server.ConsumeOAuth2Code` remain credential primitives and do not register callbacks.
 
 Client applications can use the built-in Handler to process callbacks. It verifies POST, form values, and signatures:
 
 ```go
-mux.HandleFunc("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
+router.POST("/sso/logout-callback", app.LogoutCallbackHandler(func(r *http.Request, callback sso.LogoutCallback) error {
 	// Delete local Session, Cookie, or Token here.
 	deleteLocalSessionsByLoginID(callback.LoginID)
 	return nil
@@ -255,13 +265,13 @@ options.EnrichExchangeResult = func(r *http.Request, clientID string, result *ss
 
 Timeout fields describe the center session, not the short-lived Ticket or authorization code: positive values are remaining seconds, zero is unspecified, and `-1` means no expiration. Values below `-1` are rejected. Return an error for an expired or revoked session; zero must not be used to signal expiry. Client applications should bound their local session lifetime by applicable positive center timeouts and their own policy; the SSO helper does not create or renew local sessions automatically.
 
-The standard-library and Gin client examples apply the smallest positive center timeout with a local two-hour cap, starting the deadline before exchange to include network time conservatively. Invalid or exhausted lifetimes cannot replace an existing local session. Both demo centers use an application-owned Auth instance: authorization binds a hash reference of its token, exchange validates the original session and returns its token TTL and device ID, and center logout revokes the account's Auth sessions. The center token is never returned to clients. This login-time snapshot does not replace logout callbacks.
+Both Gin client examples apply the smallest positive center timeout with a local two-hour cap, starting the deadline before exchange to include network time conservatively. Invalid or exhausted lifetimes cannot replace an existing local session. Both demo centers use an application-owned Auth instance: authorization binds a hash reference of its token, exchange validates the original session and returns its token TTL and device ID, and center logout revokes the account's Auth sessions. The center token is never returned to clients. This login-time snapshot does not replace logout callbacks.
 
 A hook error or invalid result fails the exchange without returning partial data or adding an exchange-time callback binding. The credential remains consumed and cannot be replayed; obtain a new credential to retry. Any binding created earlier by browser authorization is retained. With no hook, the existing result is unchanged. Direct `Server.ConsumeTicket`, `Server.ConsumeOAuth2Code`, `TicketResult`, and `OAuth2CodeResult` calls do not execute this HTTP hook.
 
 ## HTTP Redirect Integration
 
-`HTTPServer` exposes standard-library Handlers. You can mount them on `http.ServeMux` directly or bridge them into Gin, Echo, Fiber, and similar frameworks.
+Import `github.com/gin-gonic/gin`. Use `Register` with a Gin engine or router group, or use `Handler()` to obtain a standalone `*gin.Engine`.
 
 ```go
 server := sso.NewServer()
@@ -289,8 +299,8 @@ httpSSO := sso.NewHTTPServer(server, sso.HTTPOptions{
 	},
 })
 
-mux := http.NewServeMux()
-httpSSO.Register(mux)
+router := gin.New()
+httpSSO.Register(router)
 ```
 
 Default routes:
@@ -408,33 +418,46 @@ $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
 go test ./sso/storage/redis/... -v
 ```
 
-## Shared Cookie
+## Built-in session backend
 
-For applications under the same parent domain, shared cookies can be used as the SSO-center session source. This fits deployments such as `sso.example.com`, `app-a.example.com`, and `app-b.example.com`. A strong random `SecretKey` is required; without one, the cookie is not accepted as a trusted login identity.
-
-The signed cookie includes a precise expiration time that the server checks independently of browser `Max-Age`. Older cookies without a signed deadline are rejected after upgrading, so users must sign in again. Clearing a cookie removes the browser copy; it does not revoke other copies of this stateless credential before expiry. For immediate revocation, use a `LoginIDResolver` backed by server-side sessions and invalidate those sessions in the application's logout flow.
+Implement `SessionBackend` in the application or use `NewSessionBackend`. The example borrows a `contract.Storage` supplied at startup. Use `sso.NewMemoryStorage()` within one process. To share sessions across processes, use the same logical storage and `Namespace`.
 
 ```go
-cookie := sso.CookieOptions{
-	Name:     "dtoken_sso",
-	Domain:   ".example.com",
-	Path:     "/",
-	MaxAge:   2 * time.Hour,
-	HTTPOnly: true,
-	Secure:   true,
-	SameSite: http.SameSiteLaxMode,
-	SecretKey: "replace-with-a-strong-cookie-signing-secret",
-}
-
-// Write the shared cookie after the user signs in at the login center.
-sso.SetLoginIDCookie(w, cookie, "user-1001")
-
-// HTTPServer can resolve the current user from the shared cookie.
-httpSSO := sso.NewHTTPServer(server, sso.HTTPOptions{
-	Cookie:          cookie,
-	LoginIDResolver: sso.LoginIDFromCookie(cookie),
+sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{
+    Storage: store, Namespace: "company", MaxAge: 2 * time.Hour,
 })
+if err != nil {
+    return err
+}
+opts := sso.DefaultHTTPOptions()
+opts.Sessions = sessions
+opts.Cookie.SecretKey = cookieKey
+opts.Cookie.Secure = true
 ```
+
+Use `opts` to configure the center. The application provides the login page and verifies the user. In the Gin handler, create a center session with the verified `loginID`.
+
+```go
+session, err := sessions.Create(c.Request.Context(), sso.SessionCreate{LoginID: loginID})
+if err != nil {
+    c.AbortWithStatus(http.StatusInternalServerError)
+    return
+}
+sso.SetLoginIDCookie(c.Writer, opts.Cookie, session.Token)
+```
+
+- Each login gets its own token and terminal ID. The default namespace is `default` and the default maximum age is two hours. The earliest backend, request or grant deadline applies. Reads never renew it.
+- `Resolve` returns `nil, nil` for missing, expired or revoked tokens, and an error for storage failures or corrupt records. Child sessions require a trusted `SessionGrant` with a matching `ClientID`. Check the application identity when using a child session.
+- Use `RevokeSessionToken` with `Token` for a single terminal or `RevokeSessionAccount` with `LoginID` for all sessions of the account in this namespace. The center coordinates cross-application notifications.
+- Account generation markers persist until account logout. Old session records expire independently. Initialization uses `AtomicStorage` when available. The fallback lock covers a single backend instance. The application owns storage shutdown.
+
+## Shared Cookie
+
+The [two-subdomain Gin demo](examples/sharedcookie/README.md) uses `HTTPServer.LoginHandler` for login and `BrowserClient.SharedSessionHandler` for protected pages. The following describes manual integration.
+
+Pattern one shares a signed cookie and authentication storage across trusted subdomains. After authentication, the center writes the backend token with `sso.SetLoginIDCookie(c.Writer, cookie, session.Token)`. Applications call `sso.ResolveSessionCookie(c.Request, cookie, sessions)` on protected requests. Signing does not encrypt the cookie. Use HTTPS and HttpOnly in production.
+
+With `HTTPOptions.Sessions`, the backend resolves and revokes tokens. Reading a stateless login ID with `LoginIDFromCookie` alone cannot detect backend revocation. See the [center and Gin application setup](DEPLOYMENT_MODES.md).
 
 ## Signing
 
@@ -497,7 +520,7 @@ For opt-in timestamp checks, nonce deduplication, and operation-bound signatures
 
 ## Browser Client Integration
 
-`BrowserClient` composes login initiation, independent browser state, callback validation for all modes, local-session deadlines, and local/global logout handlers. Application hooks retain ownership of sessions. See the [browser integration guide](./BROWSER_CLIENT.md). The standard-library client selects the complete example with `-browser-flow`, preserving the original default entry point.
+`BrowserClient` composes login initiation, independent browser state, callback validation for all modes, local-session deadlines, and local/global logout handlers. Application hooks retain ownership of sessions. See the [browser integration guide](./BROWSER_CLIENT.md). The `sso_client` example selects the complete example with `-browser-flow`, preserving the original default entry point.
 
 ## Core API
 
@@ -543,8 +566,8 @@ For opt-in timestamp checks, nonce deduplication, and operation-bound signatures
 - [SSO testing guide](./TESTING.md)
 - [Gin SSO Server example](../examples/sso_gin_server/README.md)
 - [Gin SSO Client example](../examples/sso_gin_client/README.md)
-- [net/http SSO Server example](../examples/sso_server/README.md)
-- [net/http SSO Client example](../examples/sso_client/README.md)
+- [Basic Gin SSO Server example](../examples/sso_server/README.md)
+- [Basic Gin SSO Client example](../examples/sso_client/README.md)
 
 ## Credential binding with PKCE
 
@@ -552,7 +575,7 @@ Ticket and OAuth2 code modes support PKCE S256. Set `Client.RequirePKCE` at the 
 
 ## Per-request remote authentication
 
-`NewRemoteAuth` authenticates reusable remote sessions and shared tokens. Use `Middleware` for standard HTTP handlers or `Authenticate` for framework adapters. Each request checks the center, client binding, mode, lifetime, and all required scopes; failure blocks access, and successful middleware exposes identity through request context. Bearer input, custom session resolution, an overall validation timeout, and error callbacks are supported without creating local sessions or caching success. See [remote authentication](REMOTE_AUTH.md) for integration and state boundaries.
+`NewRemoteAuth` authenticates reusable remote sessions and shared tokens. Use `Middleware` for Gin handlers or `Authenticate` for framework adapters. Each request checks the center, client binding, mode, lifetime, and all required scopes; failure blocks access, and successful middleware exposes identity through request context. Bearer input, custom session resolution, an overall validation timeout, and error callbacks are supported without creating local sessions or caching success. See [remote authentication](REMOTE_AUTH.md) for integration and state boundaries.
 
 ## Administrative account logout
 

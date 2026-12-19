@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/gin-gonic/gin"
 )
 
 var (
@@ -26,7 +28,7 @@ var (
 type RemoteCredentialResolver func(r *http.Request) (string, error)
 
 // RemoteAuthErrorFunc handles a rejected request without calling the protected handler; errors may contain private upstream details. RemoteAuthErrorFunc 处理拒绝的请求且不得调用受保护处理器，错误可能包含上游私有详情。
-type RemoteAuthErrorFunc func(w http.ResponseWriter, r *http.Request, err error)
+type RemoteAuthErrorFunc func(c *gin.Context, err error)
 
 // RemoteAuthOptions configures per-request center validation without caching or local session creation. RemoteAuthOptions 配置每次请求的中心校验，不缓存或创建本地会话。
 type RemoteAuthOptions struct {
@@ -174,26 +176,24 @@ func RemoteIdentityFromContext(ctx context.Context) (*CredentialInfo, bool) {
 }
 
 // Middleware validates each request before injecting identity; the validation timeout does not shorten the business request context. Middleware 每次校验成功后才注入身份，鉴权超时不缩短业务请求上下文。
-func (a *RemoteAuth) Middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		browserHeaders(w)
-		if next == nil {
-			a.writeError(w, r, ErrRemoteAuthConfig)
-			return
-		}
-		info, err := a.Authenticate(r)
+func (a *RemoteAuth) Middleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		browserHeaders(c.Writer)
+		info, err := a.Authenticate(c.Request)
 		if err != nil {
-			a.writeError(w, r, err)
+			c.Abort()
+			a.writeError(c, err)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), remoteIdentityKey{}, info)))
-	})
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), remoteIdentityKey{}, info))
+		c.Next()
+	}
 }
 
 // writeError keeps raw transport bodies and credentials out of the default public response. writeError 避免默认公开响应泄露传输响应体与凭证。
-func (a *RemoteAuth) writeError(w http.ResponseWriter, r *http.Request, err error) {
+func (a *RemoteAuth) writeError(c *gin.Context, err error) {
 	if a != nil && a.options.OnError != nil {
-		a.options.OnError(w, r, err)
+		a.options.OnError(c, err)
 		return
 	}
 	status, message := http.StatusServiceUnavailable, "SSO validation unavailable"
@@ -207,5 +207,5 @@ func (a *RemoteAuth) writeError(w http.ResponseWriter, r *http.Request, err erro
 	case errors.Is(err, ErrRemoteScope):
 		status, message = http.StatusForbidden, "insufficient SSO scopes"
 	}
-	writeJSON(w, status, ErrorResponse(status, message))
+	writeJSON(c, status, ErrorResponse(status, message))
 }

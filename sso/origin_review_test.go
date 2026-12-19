@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestOriginComparisonPreservesRedirectBinding permits equivalent origins without relaxing exact authorization callbacks. TestOriginComparisonPreservesRedirectBinding 允许等价来源，不放宽精确授权回调绑定。
@@ -68,7 +70,7 @@ func TestBrowserLogoutOriginSerialization(t *testing.T) {
 		{"https://app.example https://other.example", false}, {"http://app.example", false},
 	} {
 		calls := 0
-		handler := browser.LogoutHandler(func(http.ResponseWriter, *http.Request) error { calls++; return nil }, false, "/")
+		handler := ginTestHandler(browser.LogoutHandler(func(*gin.Context) error { calls++; return nil }, false, "/"))
 		r := httptest.NewRequest(http.MethodPost, "https://app.example/logout", nil)
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()

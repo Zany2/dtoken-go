@@ -57,7 +57,7 @@ func (p ParamNames) Validate() error {
 	return nil
 }
 
-// Validate checks the six active center endpoints as distinct literal paths, not ServeMux patterns. Validate 将六个已启用中心端点检查为互异字面路径，不接受 ServeMux 模式。
+// Validate checks the six active center endpoints as distinct literal paths, not Gin patterns. Validate 将六个已启用中心端点检查为互异字面路径，不接受 Gin 模式。
 func (e Endpoints) Validate() error {
 	e = normalizeEndpoints(e)
 	seen := make(map[string]bool)
@@ -67,7 +67,7 @@ func (e Endpoints) Validate() error {
 	} {
 		decoded, err := url.PathUnescape(endpoint.value)
 		lower := strings.ToLower(endpoint.value)
-		if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasSuffix(decoded, "/") || path.Clean(decoded) != decoded || strings.ContainsAny(decoded, "{}\\?#") || hasConfigWhitespace(decoded) || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasSuffix(decoded, "/") || path.Clean(decoded) != decoded || strings.ContainsAny(decoded, ":*{}\\?#") || hasConfigWhitespace(decoded) || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
 			return configError("Endpoints."+endpoint.name, "must be a clean absolute literal path without a trailing slash, query, fragment, or pattern", nil)
 		}
 		if seen[decoded] {
@@ -91,6 +91,27 @@ func (c *Client) Validate() error {
 	}
 	if err := validateVerificationKey(c.SecretKey, c.VerificationKey, "Client.VerificationKey"); err != nil {
 		return err
+	}
+	if c.BrowserLogout && c.IndependentCallbackURL == "" {
+		return configError("Client.BrowserLogout", "requires an independent callback", ErrLogoutScopeUnsupported)
+	}
+	if c.LogoutRedirectURI != "" && !trustedLogoutTarget(c, c.LogoutRedirectURI) {
+		return configError("Client.LogoutRedirectURI", "requires a registered application origin", ErrInvalidRedirectURI)
+	}
+	ticketOnly := len(c.Modes) == 0 || len(c.Modes) == 1 && c.Modes[0] == ModeTicket
+	if c.IndependentCallbackURL != "" {
+		if c.SharedCookie || c.SharedStore || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0 || !ticketOnly {
+			return configError("Client.IndependentCallbackURL", "requires a named HTTP Ticket client with registered redirects", ErrModeUnsupported)
+		}
+		if !trustedLogoutTarget(c, c.IndependentCallbackURL) {
+			return configError("Client.IndependentCallbackURL", "requires a trusted application callback", ErrInvalidCallbackURL)
+		}
+	}
+	if c.SharedStore && (c.SharedCookie || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0 || !ticketOnly) {
+		return configError("Client.SharedStore", "requires a named Ticket client with a registered callback", ErrModeUnsupported)
+	}
+	if c.SharedCookie && (c.RequirePKCE || len(c.Modes) != 0 || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0) {
+		return configError("Client.SharedCookie", "requires a named client with registered redirects and no credential modes or PKCE", ErrModeUnsupported)
 	}
 	for _, mode := range c.Modes {
 		if !validSSOMode(mode) {
@@ -119,8 +140,21 @@ func (c *Client) Validate() error {
 	return nil
 }
 
+// validateCookieAttributes checks normalized settings shared by the center and browser. validateCookieAttributes 检查中心与浏览器共用的规范化 Cookie 配置。
+func validateCookieAttributes(cookie CookieOptions) error {
+	probe := &http.Cookie{Name: cookie.Name, Path: cookie.Path, Domain: cookie.Domain}
+	if probe.Valid() != nil || !strings.HasPrefix(cookie.Path, "/") || cookie.SameSite < 0 || cookie.SameSite > http.SameSiteNoneMode || (cookie.SameSite == http.SameSiteNoneMode && !cookie.Secure) ||
+		(strings.HasPrefix(cookie.Name, "__Host-") && (!cookie.Secure || cookie.Domain != "" || cookie.Path != "/")) || (strings.HasPrefix(cookie.Name, "__Secure-") && !cookie.Secure) {
+		return configError("Cookie", "invalid cookie attributes or secure prefix combination", nil)
+	}
+	return nil
+}
+
 // Validate checks HTTP configuration before registration, preserving existing nonpositive default rules. Validate 在注册前检查 HTTP 配置，保留已有非正值默认规则。
 func (o HTTPOptions) Validate() error {
+	if err := o.validateSessions(); err != nil {
+		return err
+	}
 	if o.ExchangeEnricher != nil && o.EnrichExchangeResult != nil {
 		return configError("ExchangeEnricher", "cannot combine with EnrichExchangeResult", nil)
 	}
@@ -155,10 +189,8 @@ func (o HTTPOptions) Validate() error {
 	if o.LoginIDResolver == nil && cookie.SecretKey == "" {
 		return configError("LoginIDResolver", "provide a resolver or a signed center cookie key", ErrSignSecretRequired)
 	}
-	probe := &http.Cookie{Name: cookie.Name, Path: cookie.Path, Domain: cookie.Domain}
-	if probe.Valid() != nil || !strings.HasPrefix(cookie.Path, "/") || cookie.SameSite < 0 || cookie.SameSite > http.SameSiteNoneMode || (cookie.SameSite == http.SameSiteNoneMode && !cookie.Secure) ||
-		(strings.HasPrefix(cookie.Name, "__Host-") && (!cookie.Secure || cookie.Domain != "" || cookie.Path != "/")) || (strings.HasPrefix(cookie.Name, "__Secure-") && !cookie.Secure) {
-		return configError("Cookie", "invalid cookie attributes or secure prefix combination", nil)
+	if err := validateCookieAttributes(cookie); err != nil {
+		return err
 	}
 
 	// Sort keys for stable first-error reporting without depending on map iteration order. 对键排序，避免首个错误受映射遍历顺序影响。

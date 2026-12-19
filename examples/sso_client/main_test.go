@@ -17,7 +17,7 @@ func TestProtectedRedirectAndLocalSession(t *testing.T) {
 	resetClientSessions(t)
 
 	recorder := httptest.NewRecorder()
-	protected(recorder, httptest.NewRequest(http.MethodGet, "/protected", nil))
+	newDemoHandler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/protected", nil))
 	if recorder.Code != http.StatusFound {
 		t.Fatalf("protected redirect status = %d, want %d", recorder.Code, http.StatusFound)
 	}
@@ -36,7 +36,7 @@ func TestProtectedRedirectAndLocalSession(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/protected", nil)
 	request.AddCookie(&http.Cookie{Name: localCookie, Value: sessionID})
 	recorder = httptest.NewRecorder()
-	protected(recorder, request)
+	newDemoHandler().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "loginId: user-1001") {
 		t.Fatalf("authenticated protected response status=%d body=%q", recorder.Code, recorder.Body.String())
 	}
@@ -48,7 +48,7 @@ func TestProtectedRedirectAndLocalSession(t *testing.T) {
 // TestHome verifies the client landing page. TestHome 验证客户端首页响应。
 func TestHome(t *testing.T) {
 	recorder := httptest.NewRecorder()
-	home(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	newDemoHandler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "SSO Client") {
 		t.Fatalf("home status=%d body=%q, want client landing page", recorder.Code, recorder.Body.String())
 	}
@@ -84,13 +84,13 @@ func TestCallbackAndLogout(t *testing.T) {
 	t.Cleanup(func() { clientApp = previous })
 
 	missing := httptest.NewRecorder()
-	callback(missing, httptest.NewRequest(http.MethodGet, "/sso/callback", nil))
+	newDemoHandler().ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/sso/callback", nil))
 	if missing.Code != http.StatusBadRequest {
 		t.Fatalf("missing ticket status = %d, want %d", missing.Code, http.StatusBadRequest)
 	}
 
 	recorder := httptest.NewRecorder()
-	callback(recorder, newCallbackRequest(t, "ticket-value"))
+	newDemoHandler().ServeHTTP(recorder, newCallbackRequest(t, "ticket-value"))
 	if recorder.Code != http.StatusFound {
 		t.Fatalf("callback status = %d, want %d", recorder.Code, http.StatusFound)
 	}
@@ -108,7 +108,7 @@ func TestCallbackAndLogout(t *testing.T) {
 	logoutRequest := httptest.NewRequest(http.MethodGet, "/logout", nil)
 	logoutRequest.AddCookie(sessionCookie)
 	logoutRecorder := httptest.NewRecorder()
-	logout(logoutRecorder, logoutRequest)
+	newDemoHandler().ServeHTTP(logoutRecorder, logoutRequest)
 	if logoutRecorder.Code != http.StatusFound {
 		t.Fatalf("logout status = %d, want %d", logoutRecorder.Code, http.StatusFound)
 	}
@@ -139,7 +139,7 @@ func TestCallbackRejectsIncompleteSSOResponse(t *testing.T) {
 	t.Cleanup(func() { clientApp = previous })
 
 	recorder := httptest.NewRecorder()
-	callback(recorder, newCallbackRequest(t, "ticket-value"))
+	newDemoHandler().ServeHTTP(recorder, newCallbackRequest(t, "ticket-value"))
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("empty login ID status = %d, want %d", recorder.Code, http.StatusBadGateway)
 	}
@@ -164,7 +164,7 @@ func TestCallbackHandlesExchangeFailure(t *testing.T) {
 	t.Cleanup(func() { clientApp = previous })
 
 	recorder := httptest.NewRecorder()
-	callback(recorder, newCallbackRequest(t, "ticket-value"))
+	newDemoHandler().ServeHTTP(recorder, newCallbackRequest(t, "ticket-value"))
 	if recorder.Code != http.StatusBadGateway {
 		t.Fatalf("exchange failure status = %d, want %d", recorder.Code, http.StatusBadGateway)
 	}

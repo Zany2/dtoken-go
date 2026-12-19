@@ -52,7 +52,7 @@ func TestAuthorizationPolicyBrowserFlow(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := httptest.NewRecorder()
-			if err := browser.BeginLogin(start, httptest.NewRequest("GET", "/login", nil), "/profile", url.Values{params.Scope: {"profile email"}, params.LoginID: {"forged"}}); err != nil {
+			if err := browser.BeginLogin(ginTestContext(start, httptest.NewRequest("GET", "/login", nil)), "/profile", url.Values{params.Scope: {"profile email"}, params.LoginID: {"forged"}}); err != nil {
 				t.Fatal(err)
 			}
 			authURL := start.Header().Get("Location")
@@ -64,23 +64,23 @@ func TestAuthorizationPolicyBrowserFlow(t *testing.T) {
 			badQuery.Set(params.Scope, "admin")
 			tampered.RawQuery = badQuery.Encode()
 			bad := httptest.NewRecorder()
-			h.HandleAuthorize(bad, httptest.NewRequest("GET", tampered.String(), nil))
+			h.HandleAuthorize(ginTestContext(bad, httptest.NewRequest("GET", tampered.String(), nil)))
 			if bad.Code != 401 || len(phases) != 0 {
 				t.Fatal("bad signature reached policy")
 			}
 			center := httptest.NewRecorder()
-			h.HandleAuthorize(center, httptest.NewRequest("GET", authURL, nil))
+			h.HandleAuthorize(ginTestContext(center, httptest.NewRequest("GET", authURL, nil)))
 			if center.Code != 302 {
 				t.Fatalf("center: %d %s", center.Code, center.Body.String())
 			}
 			repeated := httptest.NewRecorder()
-			h.HandleAuthorize(repeated, httptest.NewRequest("GET", authURL, nil))
+			h.HandleAuthorize(ginTestContext(repeated, httptest.NewRequest("GET", authURL, nil)))
 			if repeated.Code != 401 || len(phases) != 1 {
 				t.Fatal("replayed authorization reached policy")
 			}
 			callback := httptest.NewRequest("GET", center.Header().Get("Location"), nil)
 			callback.AddCookie(start.Result().Cookies()[0])
-			result, err := browser.CompleteLogin(httptest.NewRecorder(), callback)
+			result, err := browser.CompleteLogin(ginTestContext(httptest.NewRecorder(), callback))
 			if err != nil {
 				t.Fatal(err)
 			}

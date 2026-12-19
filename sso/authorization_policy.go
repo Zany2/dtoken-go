@@ -28,6 +28,8 @@ const (
 
 // AuthorizationRequest contains validated identity and the maximum grant for this evaluation, without credential secrets. AuthorizationRequest 包含已校验身份及本次求值的最大授权范围，不包含凭证秘密。
 type AuthorizationRequest struct {
+	// Deployment identifies the managed deployment at issue and exchange. Deployment 标记签发和兑换时的托管部署方式。
+	Deployment Deployment
 	// Phase identifies issuance, exchange, or inspection. Phase 标识签发、兑换或检查阶段。
 	Phase AuthorizationPhase
 	// ClientID identifies the validated target application. ClientID 标识已校验的目标应用。

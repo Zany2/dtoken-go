@@ -1,6 +1,8 @@
 # Single logout results, concurrency, and retries
 
-SSO logout follows: notify clients, revoke application-owned center sessions, invalidate account SSO credentials, clear client bindings, and clear the center cookie. Notifications provide per-client results, bounded retries, an instance-wide concurrency limit, and an outcome observer. They do not implement background delivery or a persistent retry queue.
+All managed deployments support browser and account logout via `ScopedLogoutHandler`. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+
+The original account logout first notifies clients, then revokes center sessions and credentials, clears bindings and removes the center cookie. Notifications provide per-client results, bounded retries, an instance-wide concurrency limit, and an outcome observer. They do not implement background delivery or a persistent retry queue.
 
 ## Configuration
 
@@ -61,7 +63,9 @@ Every attempt re-reads registration, rechecks callback permissions, selects the 
 
 `ClientApp.LogoutCallbackHandler` returns fixed public error text: verification failures use the HTTP status phrase while preserving the existing status classification; application hook failures return HTTP 500 with `logout callback failed`. Storage diagnostics and hook errors are not echoed in the response. `VerifyLogoutCallback` still returns diagnostic errors for local handling, including `errors.Is` matching of storage causes; calling it consumes the nonce on success, so do not call it before invoking the built-in handler on the same callback. Record application hook diagnostics inside the hook before returning its error. A failed hook keeps the accepted nonce consumed and requires a freshly signed notification to retry. Success is acknowledged only after the hook succeeds and the request remains active.
 
-Removed registrations become `skipped / unregistered`; legacy bindings without a callback become `skipped / no_callback`. Skipping is not confirmation of local session revocation.
+Ordinary notifications skip removed clients (`skipped / unregistered`) and legacy bindings without a callback (`skipped / no_callback`). A skip leaves local revocation unconfirmed.
+
+Explicit browser and account logout require every selected target to acknowledge delivery. A removed client or missing callback during delivery results in `failed` with reason `unregistered` or `no_callback`, respectively. The center keeps the login and bindings. For out-of-order notifications on the same link, the built-in application backend preserves the longest revocation deadline, including permanent markers. Concurrent writes across replicas depend on storage consistency.
 
 ## HTTP results and observation
 
@@ -103,7 +107,7 @@ Best-effort mode continues despite individual delivery failures and retains thos
 
 A new logout request reads current bindings and starts a new notification round, including targets successful in earlier rounds. There is no cross-request progress cache. A storage failure after center-session revocation can leave the original browser unable to authenticate another attempt. Use the observer to diagnose the stage and perform authorized application recovery; refreshing the URL cannot recover every possible failure. Completed logout effects are not rolled back.
 
-Callbacks remain account-scoped rather than versioned to a specific login. Applications coordinate concurrent fresh logins and logout as needed. Do not persist old reports as long-lived retry jobs: old notifications could affect newer sessions.
+Legacy callbacks are account-scoped. Managed independent callbacks target a center login, and browser logout verifies `BrowserLogout` support before delivery. Applications coordinate concurrent fresh logins and logout as needed. Do not persist old reports as long-lived retry jobs: old notifications could affect newer sessions.
 
 ## Trusted direct composition
 
@@ -113,4 +117,4 @@ It does not authenticate an HTTP subject. Callers must authorize `loginID` and m
 
 For administrative forced logout, [LogoutAccount](ACCOUNT_LOGOUT.md) composes center-session and credential revocation before notifications and binding cleanup. Delivery failure returns partial progress and retains bindings for authorized retry; it writes no browser response and invokes no `OnLogoutResult`. `HandleLogout` retains its notification-first strict/best-effort behavior.
 
-The standard-library and Gin center examples explicitly select concurrency 4, one attempt, and a safe summary observer. Increase the attempt limit to enable in-request retries. See the [testing guide](./TESTING.md) for verification scope and commands.
+Both Gin center examples explicitly select concurrency 4, one attempt, and a safe summary observer. Increase the attempt limit to enable in-request retries. See the [testing guide](./TESTING.md) for verification scope and commands.

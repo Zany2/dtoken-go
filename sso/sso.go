@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -139,6 +140,16 @@ func (c *Config) Clone() *Config {
 
 // Client defines an SSO client application registered by the login center. Client 定义统一登录中心注册的 SSO 子应用客户端。
 type Client struct {
+	// BrowserLogout declares support for signed, login-specific notifications at IndependentCallbackURL. BrowserLogout 声明独立应用支持按中心登录关联处理签名注销通知。
+	BrowserLogout bool `json:"browserLogout,omitempty"`
+	// LogoutRedirectURI pins the optional application landing page after confirmed logout. LogoutRedirectURI 固定确认退出后可选的应用落地页。
+	LogoutRedirectURI string `json:"logoutRedirectUri,omitempty"`
+	// IndependentCallbackURL selects HTTP session exchange and pins the signed logout endpoint. IndependentCallbackURL 启用独立会话 HTTP 兑换并固定签名注销回调地址。
+	IndependentCallbackURL string `json:"independentCallbackUrl,omitempty"`
+	// SharedStore requires a session-bound Ticket and local exchange. SharedStore 要求关联中心会话的 Ticket 和本地兑换。
+	SharedStore bool `json:"sharedStore,omitempty"`
+	// SharedCookie selects shared-session authorization without issuing credentials. SharedCookie 选择共享会话授权流程，不签发凭证。
+	SharedCookie bool `json:"sharedCookie,omitempty"`
 	// RequirePKCE requires S256 for issuing and using tickets/codes, including legacy records. RequirePKCE 要求签发和使用 Ticket/授权码时具备 S256 证明，包括旧记录。
 	RequirePKCE bool `json:"requirePkce,omitempty"`
 	// ClientID stores the unique application id. ClientID 存储唯一应用 ID。
@@ -165,6 +176,8 @@ type Client struct {
 
 // Ticket defines an SSO one-time ticket exchanged between the login center and a client app. Ticket 定义统一登录中心和子应用之间交换的一次性 SSO 票据。
 type Ticket struct {
+	// Grant binds a shared-store Ticket to one center login. Grant 将模式二 Ticket 绑定到一次中心登录。
+	Grant *SessionGrant `json:"grant,omitempty"`
 	// CodeChallenge binds redemption to the initiating flow. CodeChallenge 将兑换绑定到发起流程。
 	CodeChallenge string `json:"codeChallenge,omitempty"`
 	// CodeChallengeMethod records the S256 method for proof validation. CodeChallengeMethod 记录用于证明校验的 S256 算法。
@@ -281,6 +294,12 @@ type OAuth2Code struct {
 
 // ClientSession stores one client login binding for single logout. ClientSession 存储用于单点注销的客户端登录绑定。
 type ClientSession struct {
+	// BrowserLogout snapshots the capability at registration to protect older bindings. BrowserLogout 保存登记时的能力，防止将旧绑定当作支持按浏览器注销。
+	BrowserLogout bool `json:"browserLogout,omitempty"`
+	// CenterSessionID scopes independent logout to one center login. CenterSessionID 将独立应用注销限定在一次中心登录。
+	CenterSessionID string `json:"centerSessionId,omitempty"`
+	// GrantExpiresAt covers all grants issued to this application for the same login. GrantExpiresAt 覆盖本应用同次登录的全部授权。
+	GrantExpiresAt time.Time `json:"grantExpiresAt,omitzero"`
 	// LoginID stores subject id at the login center. LoginID 存储认证中心登录主体 ID。
 	LoginID string `json:"loginId"`
 	// ClientID stores client application id. ClientID 存储客户端应用 ID。
@@ -416,6 +435,11 @@ func (s *Server) GenerateTicketWithTimeout(ctx context.Context, clientID, loginI
 
 // GenerateTicketWithOptions issues a one-time credential with lifetime and PKCE policy. GenerateTicketWithOptions 按有效期与 PKCE 策略签发一次性凭证。
 func (s *Server) GenerateTicketWithOptions(ctx context.Context, clientID, loginID, redirectURI string, scopes []string, extra map[string]any, options OneTimeCredentialOptions) (*Ticket, error) {
+	return s.generateTicket(ctx, clientID, loginID, redirectURI, scopes, extra, options, nil)
+}
+
+// generateTicket accepts a session grant only from the authenticated center. generateTicket 仅从已认证中心接受会话授权。
+func (s *Server) generateTicket(ctx context.Context, clientID, loginID, redirectURI string, scopes []string, extra map[string]any, options OneTimeCredentialOptions, grant *SessionGrant) (*Ticket, error) {
 	timeout := options.Timeout
 	if loginID == "" {
 		return nil, ErrUserIDEmpty
@@ -431,7 +455,9 @@ func (s *Server) GenerateTicketWithOptions(ctx context.Context, clientID, loginI
 	}
 
 	// Enforce the per-client mode allow-list before issuing a ticket. 签发 Ticket 前先校验客户端允许的模式。
-	if !s.isModeAllowed(client, ModeTicket) {
+	independent := client.IndependentCallbackURL != ""
+	if !s.isModeAllowed(client, ModeTicket) || (client.SharedStore || independent) != (grant != nil) ||
+		grant != nil && grant.Independent != independent {
 		return nil, ErrModeUnsupported
 	}
 
@@ -462,6 +488,7 @@ func (s *Server) GenerateTicketWithOptions(ctx context.Context, clientID, loginI
 	}
 	now := time.Now()
 	ticket := &Ticket{
+		Grant:               grant,
 		CodeChallenge:       options.CodeChallenge,
 		CodeChallengeMethod: options.CodeChallengeMethod,
 		LogoutVersion:       logoutVersion,
@@ -505,6 +532,11 @@ func (s *Server) ConsumeTicket(ctx context.Context, ticketValue, clientID, clien
 
 // ConsumeTicketWithVerifier verifies PKCE before one-time consumption; invalid proof leaves the credential intact. ConsumeTicketWithVerifier 在一次性消费前验证 PKCE，证明无效时保留凭证。
 func (s *Server) ConsumeTicketWithVerifier(ctx context.Context, ticketValue, clientID, clientSecret, redirectURI, verifier string) (*Ticket, error) {
+	return s.consumeTicket(ctx, ticketValue, clientID, clientSecret, redirectURI, verifier, nil, nil)
+}
+
+// consumeTicket selects the resolver allowed by the client's registered exchange channel. consumeTicket 按客户端登记的兑换通道选择中心会话查询。
+func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clientSecret, redirectURI, verifier string, centers, httpCenters CenterSessionResolver) (*Ticket, error) {
 	// Authenticate the target client before touching ticket state. 先认证目标客户端，避免无效客户端影响 Ticket 状态。
 	client, err := s.getClient(ctx, clientID)
 	if err != nil {
@@ -513,8 +545,15 @@ func (s *Server) ConsumeTicketWithVerifier(ctx context.Context, ticketValue, cli
 	if !clientSecretMatches(client.ClientSecret, clientSecret) {
 		return nil, ErrInvalidClientCredentials
 	}
-	if !s.isModeAllowed(client, ModeTicket) {
+	if !s.isModeAllowed(client, ModeTicket) || client.SharedStore != (centers != nil) {
 		return nil, ErrModeUnsupported
+	}
+	independent := client.IndependentCallbackURL != ""
+	if independent {
+		if httpCenters == nil || client.SharedStore {
+			return nil, ErrModeUnsupported
+		}
+		centers = httpCenters
 	}
 
 	// Validate the binding before deleting anything so a bad request cannot destroy a valid ticket. 删除前先校验绑定关系，避免错误请求销毁有效 Ticket。
@@ -540,7 +579,7 @@ func (s *Server) ConsumeTicketWithVerifier(ctx context.Context, ticketValue, cli
 		if err != nil {
 			return nil, err
 		}
-		if err = s.checkLogoutVersion(ctx, ticket.LoginID, ticket.LogoutVersion, ErrInvalidTicket); err != nil {
+		if err = s.checkTicketLogout(ctx, ticket); err != nil {
 			return nil, err
 		}
 		if err = s.validateTicketExchange(ticket, clientID, redirectURI, verifier, client.RequirePKCE); err != nil {
@@ -559,6 +598,15 @@ func (s *Server) ConsumeTicketWithVerifier(ctx context.Context, ticketValue, cli
 		}
 		if err = s.storage.Delete(ctx, key); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
+		}
+	}
+
+	if (centers != nil) != (ticket.Grant != nil) || ticket.Grant != nil && ticket.Grant.Independent != independent {
+		return nil, ErrInvalidTicket
+	}
+	if centers != nil {
+		if err := checkCenterGrant(ctx, centers, ticket.Grant, clientID, ticket.LoginID); err != nil {
+			return nil, err
 		}
 	}
 
@@ -988,6 +1036,11 @@ func (s *Server) GetOAuth2CodeTTL(ctx context.Context, codeValue string) (int64,
 
 // RegisterClientSession records a client login binding for single logout. RegisterClientSession 记录用于单点注销的客户端登录绑定。
 func (s *Server) RegisterClientSession(ctx context.Context, loginID, clientID, logoutCallbackURL string) (*ClientSession, error) {
+	return s.registerClientSession(ctx, loginID, clientID, logoutCallbackURL, nil)
+}
+
+// registerClientSession binds an independent application only after a verified exchange. registerClientSession 仅在核实兑换后绑定独立应用。
+func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, logoutCallbackURL string, grant *SessionGrant) (*ClientSession, error) {
 	if loginID == "" {
 		return nil, ErrUserIDEmpty
 	}
@@ -997,6 +1050,12 @@ func (s *Server) RegisterClientSession(ctx context.Context, loginID, clientID, l
 	client, err := s.getClient(ctx, clientID)
 	if err != nil {
 		return nil, err
+	}
+	if (client.IndependentCallbackURL != "") != (grant != nil) {
+		return nil, ErrInvalidTicket
+	}
+	if grant != nil && (!grant.Independent || grant.CenterID != loginID || grant.ClientID != clientID || grant.CenterSessionID == "") {
+		return nil, ErrInvalidTicket
 	}
 	if !s.isValidLogoutCallbackURL(client, logoutCallbackURL) {
 		return nil, ErrInvalidCallbackURL
@@ -1014,14 +1073,10 @@ func (s *Server) RegisterClientSession(ctx context.Context, loginID, clientID, l
 		CreateTime:        now,
 		UpdateTime:        now,
 	}
-	existing, err := s.getClientSession(ctx, loginID, clientID)
-	switch {
-	case err == nil && existing != nil:
-		session.CreateTime = existing.CreateTime
-	case errors.Is(err, ErrClientSessionNotFound):
-		// A missing client binding is the normal first-registration case. 首次登记时不存在客户端绑定是正常情况。
-	case err != nil:
-		return nil, err
+	if grant != nil {
+		session.BrowserLogout = client.BrowserLogout
+		session.CenterSessionID = grant.CenterSessionID
+		session.GrantExpiresAt = grant.ExpiresAt
 	}
 	if err := s.saveClientSession(ctx, session); err != nil {
 		return nil, err
@@ -1049,7 +1104,10 @@ func (s *Server) GetClientSessions(ctx context.Context, loginID string) ([]Clien
 	if err = s.serializer.Decode(rawData, &sessions); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
 	}
-	return sessions, nil
+	now := time.Now()
+	return slices.DeleteFunc(sessions, func(session ClientSession) bool {
+		return !session.GrantExpiresAt.IsZero() && !now.Before(session.GrantExpiresAt)
+	}), nil
 }
 
 // ClearClientSessions removes recorded client sessions for login id. ClearClientSessions 删除指定登录主体的客户端会话记录。
@@ -1218,7 +1276,12 @@ func (s *Server) saveClientSession(ctx context.Context, session *ClientSession) 
 	}
 	replaced := false
 	for i := range sessions {
-		if sessions[i].ClientID == session.ClientID {
+		if sessions[i].ClientID == session.ClientID && sessions[i].CenterSessionID == session.CenterSessionID {
+			session.CreateTime = sessions[i].CreateTime
+			// A shorter reissue must not release an earlier terminal from logout. 较短的再次授权不得缩短旧终端的注销保护期。
+			if old := sessions[i].GrantExpiresAt; old.IsZero() || !session.GrantExpiresAt.IsZero() && old.After(session.GrantExpiresAt) {
+				session.GrantExpiresAt = old
+			}
 			sessions[i] = *session
 			replaced = true
 			break
@@ -1227,28 +1290,36 @@ func (s *Server) saveClientSession(ctx context.Context, session *ClientSession) 
 	if !replaced {
 		sessions = append(sessions, *session)
 	}
+	return s.writeClientSessions(ctx, session.LoginID, sessions)
+}
+
+// writeClientSessions saves a nonempty index until its last bounded grant expires. writeClientSessions 按最晚授权期限保存非空登记索引。
+func (s *Server) writeClientSessions(ctx context.Context, loginID string, sessions []ClientSession) error {
 	encodeData, err := s.serializer.Encode(sessions)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSerializeFailed, err)
 	}
-	if err = s.storage.Set(ctx, s.getClientSessionIndexKey(session.LoginID), encodeData, 0); err != nil {
+	var latest time.Time
+	for _, binding := range sessions {
+		if binding.GrantExpiresAt.IsZero() {
+			latest = time.Time{}
+			break
+		}
+		if binding.GrantExpiresAt.After(latest) {
+			latest = binding.GrantExpiresAt
+		}
+	}
+	var ttl time.Duration
+	if !latest.IsZero() {
+		ttl = time.Until(latest)
+		if ttl <= 0 {
+			return ErrSessionRevoked
+		}
+	}
+	if err = s.storage.Set(ctx, s.getClientSessionIndexKey(loginID), encodeData, ttl); err != nil {
 		return fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
 	}
 	return nil
-}
-
-// getClientSession loads one client session from the login index. getClientSession 从登录索引加载单个客户端会话。
-func (s *Server) getClientSession(ctx context.Context, loginID, clientID string) (*ClientSession, error) {
-	sessions, err := s.GetClientSessions(ctx, loginID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range sessions {
-		if sessions[i].ClientID == clientID {
-			return &sessions[i], nil
-		}
-	}
-	return nil, ErrClientSessionNotFound
 }
 
 // deleteClientSessionIndex removes all client session records for a login id. deleteClientSessionIndex 删除指定登录主体的全部客户端会话记录。
@@ -1275,7 +1346,7 @@ func (s *Server) getTicket(ctx context.Context, ticketValue string) (*Ticket, er
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkLogoutVersion(ctx, ticket.LoginID, ticket.LogoutVersion, ErrInvalidTicket); err != nil {
+	if err := s.checkTicketLogout(ctx, ticket); err != nil {
 		return nil, err
 	}
 	return ticket, nil
@@ -1565,14 +1636,19 @@ func (s *Server) isValidRedirectURI(client *Client, redirectURI string) bool {
 
 // isValidLogoutCallbackURL checks whether logout callback URL belongs to the registered client. isValidLogoutCallbackURL 检查注销回调地址是否属于已注册客户端。
 func (s *Server) isValidLogoutCallbackURL(client *Client, callbackURL string) bool {
-	if client == nil || callbackURL == "" {
+	if client == nil || callbackURL == "" || client.IndependentCallbackURL != "" && client.IndependentCallbackURL != callbackURL {
 		return false
 	}
+	return trustedLogoutTarget(client, callbackURL)
+}
+
+// trustedLogoutTarget restricts notifications to registered application origins. trustedLogoutTarget 将通知限制在已登记的应用来源。
+func trustedLogoutTarget(client *Client, callbackURL string) bool {
 	callback, err := url.Parse(callbackURL)
 	if err != nil || !validConfigURL(callbackURL) {
 		return false
 	}
-	if s.isValidRedirectURI(client, callbackURL) {
+	if slices.Contains(client.RedirectURIs, callbackURL) {
 		return true
 	}
 	for _, origin := range client.AllowOrigins {
@@ -1623,10 +1699,10 @@ func (s *Server) isValidScopes(client *Client, scopes []string) bool {
 
 // isModeAllowed checks whether the client can use the requested SSO mode. isModeAllowed 检查客户端是否允许使用指定 SSO 模式。
 func (s *Server) isModeAllowed(client *Client, mode Mode) bool {
-	if client == nil {
+	if client == nil || client.SharedCookie {
 		return false
 	}
-	if len(client.Modes) == 0 {
+	if client.SharedStore || client.IndependentCallbackURL != "" || len(client.Modes) == 0 {
 		return mode == ModeTicket
 	}
 	for _, item := range client.Modes {

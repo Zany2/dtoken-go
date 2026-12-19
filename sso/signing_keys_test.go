@@ -115,19 +115,19 @@ func TestSigningRotationCallback(t *testing.T) {
 	hook := func(*http.Request, LogoutCallback) error { calls++; return nil }
 	values := protection.stamp(url.Values{names.Client: {"app"}, names.LoginID: {"alice"}}, names, ActionLogoutCallback)
 	app := NewClientApp(config)
-	if w := requestValidationPost(app.LogoutCallbackHandler(hook), "/callback", NewSignerWithParams("old", names).AttachSign(values), ""); w.Code != http.StatusOK || calls != 1 {
+	if w := requestValidationPost(ginTestHandler(app.LogoutCallbackHandler(hook)), "/callback", NewSignerWithParams("old", names).AttachSign(values), ""); w.Code != http.StatusOK || calls != 1 {
 		t.Fatalf("old callback: %d calls=%d", w.Code, calls)
 	}
-	if w := requestValidationPost(app.LogoutCallbackHandler(hook), "/callback", NewSignerWithParams("new", names).AttachSign(values), ""); w.Code != http.StatusUnauthorized || calls != 1 {
+	if w := requestValidationPost(ginTestHandler(app.LogoutCallbackHandler(hook)), "/callback", NewSignerWithParams("new", names).AttachSign(values), ""); w.Code != http.StatusUnauthorized || calls != 1 {
 		t.Fatal("same callback with different key bypassed replay detection")
 	}
 	config.VerificationKey = ""
 	app = NewClientApp(config)
 	values = protection.stamp(url.Values{names.Client: {"app"}, names.LoginID: {"alice"}}, names, ActionLogoutCallback)
-	if w := requestValidationPost(app.LogoutCallbackHandler(hook), "/callback", NewSignerWithParams("old", names).AttachSign(values), ""); w.Code != http.StatusUnauthorized || calls != 1 {
+	if w := requestValidationPost(ginTestHandler(app.LogoutCallbackHandler(hook)), "/callback", NewSignerWithParams("old", names).AttachSign(values), ""); w.Code != http.StatusUnauthorized || calls != 1 {
 		t.Fatal("retired callback key accepted")
 	}
-	if w := requestValidationPost(app.LogoutCallbackHandler(hook), "/callback", NewSignerWithParams("new", names).AttachSign(values), ""); w.Code != http.StatusOK || calls != 2 {
+	if w := requestValidationPost(ginTestHandler(app.LogoutCallbackHandler(hook)), "/callback", NewSignerWithParams("new", names).AttachSign(values), ""); w.Code != http.StatusOK || calls != 2 {
 		t.Fatal("invalid signature consumed callback nonce")
 	}
 }

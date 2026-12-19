@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 // TestPKCEHTTPIdentityEndpoints blocks proof bypasses through token, userinfo, and introspect before allowing valid consumption. TestPKCEHTTPIdentityEndpoints 阻止从 token、userinfo 和 introspect 绕过证明，并允许合法消费。
@@ -29,7 +31,7 @@ func TestPKCEHTTPIdentityEndpoints(t *testing.T) {
 			h := NewHTTPServer(s, HTTPOptions{ServerOptions: ServerOptions{EnableSLO: true}})
 			key := map[Mode]string{ModeTicket: "ticket", ModeOAuth2: "code"}[mode]
 			values := url.Values{"client": {client.ClientID}, "clientSecret": {client.ClientSecret}, "redirect": {client.RedirectURIs[0]}, "mode": {string(mode)}, key: {value}, "callback": {"https://app.example.com/logout"}}
-			for _, handler := range []http.HandlerFunc{h.HandleToken, h.HandleUserInfo, h.HandleIntrospect} {
+			for _, handler := range []gin.HandlerFunc{h.HandleToken, h.HandleUserInfo, h.HandleIntrospect} {
 				for _, proof := range [][]string{nil, {""}, {NewPKCEVerifier()}, {verifier, verifier}} {
 					invalid := cloneValues(values)
 					if proof != nil {
@@ -43,7 +45,7 @@ func TestPKCEHTTPIdentityEndpoints(t *testing.T) {
 				queryRequest := httptest.NewRequest("POST", "/?code_verifier="+verifier, strings.NewReader(values.Encode()))
 				queryRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				out := httptest.NewRecorder()
-				handler(out, queryRequest)
+				handler(ginTestContext(out, queryRequest))
 				if out.Code != http.StatusBadRequest {
 					t.Fatalf("accepted proof in query: %d", out.Code)
 				}
@@ -53,7 +55,7 @@ func TestPKCEHTTPIdentityEndpoints(t *testing.T) {
 				t.Fatalf("failed proof registered logout: %v %v", sessions, err)
 			}
 			values.Set("code_verifier", verifier)
-			for _, handler := range []http.HandlerFunc{h.HandleUserInfo, h.HandleIntrospect, h.HandleToken} {
+			for _, handler := range []gin.HandlerFunc{h.HandleUserInfo, h.HandleIntrospect, h.HandleToken} {
 				out := protocolReviewPost(handler, values)
 				if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), "alice") || strings.Contains(out.Body.String(), verifier) || strings.Contains(out.Body.String(), challenge) {
 					t.Fatalf("valid proof: %d %s", out.Code, out.Body.String())
@@ -101,7 +103,7 @@ func TestPKCEAuthorizationPolicy(t *testing.T) {
 			extra.Set("redirect", client.RedirectURIs[0])
 			extra.Set("mode", string(mode))
 			out := httptest.NewRecorder()
-			h.HandleAuthorize(out, httptest.NewRequest("GET", "/sso/authorize?"+extra.Encode(), nil))
+			h.HandleAuthorize(ginTestContext(out, httptest.NewRequest("GET", "/sso/authorize?"+extra.Encode(), nil)))
 			if out.Code != http.StatusBadRequest || hookCalls != 0 || out.Header().Get("Location") != "" {
 				t.Fatalf("invalid authorization: %d hook calls %d", out.Code, hookCalls)
 			}
@@ -110,14 +112,14 @@ func TestPKCEAuthorizationPolicy(t *testing.T) {
 	for _, mode := range []Mode{ModeSharedToken, ModeRemoteSession} {
 		values := url.Values{"client": {client.ClientID}, "redirect": {client.RedirectURIs[0]}, "mode": {string(mode)}, "code_challenge": {challenge}, "code_challenge_method": {PKCEMethodS256}}
 		out := httptest.NewRecorder()
-		h.HandleAuthorize(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil))
+		h.HandleAuthorize(ginTestContext(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil)))
 		if out.Code != http.StatusBadRequest || hookCalls != 0 {
 			t.Fatal("PKCE silently ignored in reusable mode")
 		}
 		values.Del("code_challenge")
 		values.Del("code_challenge_method")
 		out = httptest.NewRecorder()
-		h.HandleAuthorize(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil))
+		h.HandleAuthorize(ginTestContext(out, httptest.NewRequest("GET", "/sso/authorize?"+values.Encode(), nil)))
 		if out.Code != http.StatusFound {
 			t.Fatalf("reusable mode blocked by one-time policy: %d", out.Code)
 		}

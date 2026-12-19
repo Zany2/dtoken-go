@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ClientConfig defines SSO client-side integration config. ClientConfig 定义 SSO 子应用接入配置。
@@ -76,7 +78,8 @@ func DefaultClientConfig() ClientConfig {
 
 // ClientApp helps a business application build SSO URLs. ClientApp 帮助业务应用构建 SSO URL。
 type ClientApp struct {
-	config ClientConfig // config stores client-side config. config 存储客户端配置。
+	centers CenterSessionResolver // Local session checks for managed shared-store login. 模式二本地中心会话检查。
+	config  ClientConfig          // config stores client-side config. config 存储客户端配置。
 }
 
 // CredentialRequest defines a client-side SSO credential request. CredentialRequest 定义客户端侧 SSO 凭证请求。
@@ -251,8 +254,17 @@ func (c *ClientApp) ExchangeCredential(ctx context.Context, req CredentialReques
 		}
 		result = *shared
 	} else {
-		if err := c.postForm(ctx, c.config.Endpoints.Token, ActionToken, values, &result); err != nil {
+		var response httpExchangeResult
+		if err := c.postForm(ctx, c.config.Endpoints.Token, ActionToken, values, &response); err != nil {
 			return nil, err
+		}
+		result = response.TicketExchangeResult
+		if response.GrantExpiresAt != nil {
+			if response.ClientID != c.config.ClientID || response.CenterSessionID == "" || result.CenterID != result.LoginID || result.TokenValue != "" {
+				return nil, ErrInvalidTicket
+			}
+			result.Grant = &SessionGrant{Independent: true, CenterID: result.CenterID, ClientID: response.ClientID,
+				CenterSessionID: response.CenterSessionID, ExpiresAt: *response.GrantExpiresAt}
 		}
 	}
 	if result.LoginID == "" {
@@ -368,30 +380,31 @@ func (c *ClientApp) VerifyLogoutCallback(r *http.Request) (*LogoutCallback, erro
 	return callback, nil
 }
 
-// LogoutCallbackHandler returns a standard HTTP handler for single logout. LogoutCallbackHandler 返回标准单点注销 HTTP 处理器。
-func (c *ClientApp) LogoutCallbackHandler(fn LogoutCallbackFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
+// LogoutCallbackHandler returns a Gin handler for single logout. LogoutCallbackHandler 返回单点注销 Gin 处理器。
+func (c *ClientApp) LogoutCallbackHandler(fn LogoutCallbackFunc) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		r := ctx.Request
+		ctx.Header("Cache-Control", "no-store")
+		ctx.Header("Pragma", "no-cache")
 
 		callback, err := c.VerifyLogoutCallback(r)
 		if err != nil {
 			// Keep diagnostics inside the direct API, including wrapped storage errors. 将诊断信息保留在直接调用 API 内，包括包装的存储错误。
 			status := statusFromError(err)
-			http.Error(w, http.StatusText(status), status)
+			writeTextError(ctx, status, http.StatusText(status))
 			return
 		}
 		if fn != nil {
 			if err = fn(r, *callback); err != nil {
-				http.Error(w, "logout callback failed", http.StatusInternalServerError)
+				writeTextError(ctx, http.StatusInternalServerError, "logout callback failed")
 				return
 			}
 		}
 		if err := r.Context().Err(); err != nil {
-			http.Error(w, "logout callback canceled", http.StatusInternalServerError)
+			writeTextError(ctx, http.StatusInternalServerError, "logout callback canceled")
 			return
 		}
-		writeJSON(w, http.StatusOK, OKResponse(map[string]string{"result": ResultOK}))
+		writeJSON(ctx, http.StatusOK, OKResponse(map[string]string{"result": ResultOK}))
 	}
 }
 

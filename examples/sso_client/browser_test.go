@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // TestBrowserDemoLifecycle checks the reusable integration against application-owned sessions. TestBrowserDemoLifecycle 检查可复用接入与应用管理会话的组合。
@@ -104,7 +105,9 @@ func TestBrowserDemoFailedReplacementPreservesSession(t *testing.T) {
 	r := httptest.NewRequest("GET", callbackURL, nil)
 	r.AddCookie(&http.Cookie{Name: localCookie, Value: old})
 	w := httptest.NewRecorder()
-	err = establishBrowserSession(w, r, &sso.BrowserLoginResult{Identity: sso.TicketExchangeResult{LoginID: "new-account"}, ExpiresAt: time.Now().Add(-time.Second)})
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = r
+	err = establishBrowserSession(ctx, &sso.BrowserLoginResult{Identity: sso.TicketExchangeResult{LoginID: "new-account"}, ExpiresAt: time.Now().Add(-time.Second)})
 	if err == nil {
 		t.Fatal("created an expired session")
 	}

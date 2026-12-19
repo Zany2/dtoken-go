@@ -13,6 +13,7 @@ import (
 
 	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
 
 // Example server settings define the listen address and demo client credentials. Example server settings 定义监听地址和示例客户端凭证。
@@ -58,11 +59,11 @@ func run() error {
 		return err
 	}
 	log.Printf("SSO server listening on http://%s", addr)
-	return http.ListenAndServe(addr, handler)
+	return handler.Run(addr)
 }
 
 // newDemoHandler shares the actual demo routes with regression tests. newDemoHandler 与回归测试共用实际示例路由。
-func newDemoHandler(server *sso.Server, auth *dtoken.Auth) (http.Handler, error) {
+func newDemoHandler(server *sso.Server, auth *dtoken.Auth) (*gin.Engine, error) {
 	center := &demoCenter{auth: auth}
 
 	// Register the demo client accepted by the SSO server. 注册 SSO 服务端接受的示例客户端。
@@ -101,12 +102,12 @@ func newDemoHandler(server *sso.Server, auth *dtoken.Auth) (http.Handler, error)
 	}
 
 	// Register SSO endpoints and local demo pages. 注册 SSO 端点和本地示例页面。
-	mux := http.NewServeMux()
+	mux := gin.New()
 	httpSSO.Register(mux)
-	mux.HandleFunc("/", center.home)
+	mux.Any("/", center.home)
 
 	// Protect browser login submissions without restricting server-to-server SSO POSTs. 保护浏览器登录提交，不限制服务间的 SSO POST 请求。
-	mux.Handle("/login", http.NewCrossOriginProtection().Handler(http.HandlerFunc(center.login)))
+	mux.Any("/login", center.login)
 	return mux, nil
 }
 
@@ -125,9 +126,10 @@ func observeLogoutResult(_ *http.Request, result sso.LogoutResult) {
 }
 
 // home renders the SSO server status page. home 渲染 SSO 服务端状态页。
-func (c *demoCenter) home(w http.ResponseWriter, r *http.Request) {
+func (c *demoCenter) home(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
+		ctx.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -140,7 +142,12 @@ func (c *demoCenter) home(w http.ResponseWriter, r *http.Request) {
 }
 
 // login renders the login page and handles demo login submission. login 渲染登录页并处理示例登录提交。
-func (c *demoCenter) login(w http.ResponseWriter, r *http.Request) {
+func (c *demoCenter) login(ctx *gin.Context) {
+	w, r := ctx.Writer, ctx.Request
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		ctx.AbortWithStatus(http.StatusForbidden)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
@@ -151,7 +158,7 @@ func (c *demoCenter) login(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		// Persist the demo login ID and return to the original page. 保存示例登录 ID 并返回原页面。
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			ctx.String(http.StatusBadRequest, "%s\n", err.Error())
 			return
 		}
 		loginID := r.PostForm.Get("loginId")
@@ -159,14 +166,14 @@ func (c *demoCenter) login(w http.ResponseWriter, r *http.Request) {
 			loginID = "user-1001"
 		}
 		if err := c.startSession(w, r, loginID); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			ctx.String(http.StatusInternalServerError, "%s\n", err.Error())
 			return
 		}
 		back := safeBack(r.PostForm.Get("back"))
-		http.Redirect(w, r, back, http.StatusFound)
+		ctx.Redirect(http.StatusFound, back)
 	default:
 		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		ctx.String(http.StatusMethodNotAllowed, "method not allowed\n")
 	}
 }
 
