@@ -28,7 +28,7 @@ func TestScopedLogoutMixed(t *testing.T) {
 	opts.ReplayProtection = newReplayTestProtection(t, protocol)
 	opts.Params.LogoutScope = "exitScope"
 	opts.LogoutCallbackBestEffort = true
-	opts.Clients["portal"] = Client{SharedCookie: true, SecretKey: "portal-key", RedirectURIs: []string{sites["portal"] + "/callback"}}
+	opts.Clients["portal"] = Client{SharedCookie: true, SecretKey: "portal-key", AllowOrigins: []string{sites["portal"]}}
 	opts.Clients["store"] = Client{SharedStore: true, SecretKey: "store-key", RedirectURIs: []string{sites["store"] + "/callback"}}
 	opts.Clients["remote"] = Client{IndependentCallbackURL: notify, BrowserLogout: true, SecretKey: "remote-key", RedirectURIs: []string{sites["remote"] + "/callback"}}
 
@@ -85,7 +85,11 @@ func TestScopedLogoutMixed(t *testing.T) {
 			})}
 		}
 		cfg.Client = client
-		apps[id], err = cfg.NewBrowserClient(BrowserClientOptions{CallbackURL: site + "/callback", PKCE: id != "portal", Storage: NewMemoryStorage(), StateCookie: CookieOptions{SecretKey: "state-" + id}})
+		options := BrowserClientOptions{Origin: site}
+		if id != "portal" {
+			options = BrowserClientOptions{CallbackURL: site + "/callback", PKCE: true, Storage: NewMemoryStorage(), StateCookie: CookieOptions{SecretKey: "state-" + id}}
+		}
+		apps[id], err = cfg.NewBrowserClient(options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,9 +115,6 @@ func TestScopedLogoutMixed(t *testing.T) {
 		}
 		r := httptest.NewRequest("GET", w.Header().Get("Location"), nil)
 		r.AddCookie(start.Result().Cookies()[0])
-		if id == "portal" {
-			r.AddCookie(p.cookies[id])
-		}
 		return r
 	}
 	visit := func(p *profile, id string) {
@@ -138,9 +139,8 @@ func TestScopedLogoutMixed(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &profile{current, map[string]*http.Cookie{"portal": sharedTestCookie(opts.Cookie, current.Token)}}
-		for id := range sites {
-			visit(p, id)
-		}
+		visit(p, "store")
+		visit(p, "remote")
 		return p
 	}
 	active := func(p *profile, id string, want bool) {

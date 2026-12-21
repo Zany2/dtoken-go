@@ -33,7 +33,7 @@ func (b *BrowserClient) ScopedLogoutHandler(scope LogoutScope, returnTo string) 
 		if !b.validLogoutPost(c) {
 			return
 		}
-		if scope != LogoutScopeBrowser && scope != LogoutScopeAccount {
+		if scope != LogoutScopeBrowser && (scope != LogoutScopeAccount || b.shared.Deployment == DeploymentSharedCookie || usesSharedTokens(b.shared.Sessions)) {
 			writeTextError(c, http.StatusConflict, ErrLogoutScopeUnsupported.Error())
 			return
 		}
@@ -71,8 +71,7 @@ func (b *BrowserClient) ScopedLogoutHandler(scope LogoutScope, returnTo string) 
 			p.Back: {NewSigner(cfg.SecretKey).Sign(logoutLink(cfg.ClientID, scope, subject, link))},
 		}
 		if returnTo != "" {
-			callback, _ := url.Parse(b.options.CallbackURL)
-			values.Set(p.Redirect, callback.Scheme+"://"+callback.Host+returnTo)
+			values.Set(p.Redirect, b.origin+returnTo)
 		}
 		target, err := b.app.buildServerURL(cfg.Endpoints.Logout, actionScopedLogout, values)
 		if err != nil {
@@ -90,7 +89,7 @@ func (b *BrowserClient) validLogoutPost(c *gin.Context) bool {
 		browserWriteError(c, ErrMethodNotAllowed)
 		return false
 	}
-	if !sameBrowserOrigin(c.Request, b.origin) {
+	if !sameBrowserOrigin(c.Request, browserRequestOrigin(b.origin)) {
 		writeTextError(c, http.StatusForbidden, "invalid logout origin")
 		return false
 	}
@@ -138,7 +137,11 @@ func (h *HTTPServer) handleScopedLogout(c *gin.Context) {
 		reject(err)
 		return
 	}
-	if client.ClientID == ClientAnonymous || !client.SharedCookie && !client.SharedStore && client.IndependentCallbackURL == "" {
+	if client.ClientID == ClientAnonymous || !acceptsSessionClient(h.options.Sessions, client) || !client.SharedCookie && !client.SharedStore && client.IndependentCallbackURL == "" {
+		reject(ErrLogoutScopeUnsupported)
+		return
+	}
+	if (client.SharedCookie || usesSharedTokens(h.options.Sessions)) && scope != LogoutScopeBrowser {
 		reject(ErrLogoutScopeUnsupported)
 		return
 	}

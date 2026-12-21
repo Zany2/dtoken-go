@@ -29,13 +29,28 @@ func messageTestHTTP(t *testing.T, host string, router *gin.Engine) *http.Client
 
 // TestProfileDeployments covers mapped subjects, live grants and explicit offline synchronization. TestProfileDeployments 覆盖账号映射、有效授权及显式离线同步。
 func TestProfileDeployments(t *testing.T) {
-	for _, mode := range []Deployment{DeploymentSharedCookie, DeploymentSharedStore, DeploymentHTTP} {
-		t.Run(string(mode), func(t *testing.T) {
+	for _, tc := range []struct {
+		mode             Deployment
+		lightweightStore bool
+	}{{DeploymentSharedCookie, false}, {DeploymentSharedStore, false}, {DeploymentSharedStore, true}, {DeploymentHTTP, false}} {
+		mode := tc.mode
+		name := string(mode)
+		if tc.lightweightStore {
+			name += "-uuid"
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			store := NewMemoryStorage()
 			server := NewServer(WithStorage(store))
 			defer server.Close()
-			opts, err := NewCenterOptions(SessionBackendOptions{Storage: store}, CookieOptions{Domain: "example.com", SecretKey: "center-cookie"})
+			cookie := CookieOptions{SecretKey: "center-cookie"}
+			newCenter := NewCenterOptions
+			if mode == DeploymentSharedCookie {
+				cookie = CookieOptions{Domain: "example.com"}
+			} else if tc.lightweightStore {
+				newCenter, cookie = NewSharedStoreCenterOptions, CookieOptions{}
+			}
+			opts, err := newCenter(SessionBackendOptions{Storage: store}, cookie)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,6 +61,9 @@ func TestProfileDeployments(t *testing.T) {
 			}
 			origin := "https://" + host
 			app.CallbackURL, app.MessageURL = origin+"/callback", origin+"/events"
+			if mode == DeploymentSharedCookie {
+				app.Origin, app.CallbackURL = origin, ""
+			}
 			if mode == DeploymentHTTP {
 				app.LogoutCallbackURL = origin + "/notify"
 			}
@@ -85,7 +103,12 @@ func TestProfileDeployments(t *testing.T) {
 				options.Sessions, options.Cookie = opts.Sessions, opts.Cookie
 			case DeploymentSharedStore:
 				options.Sessions = opts.Sessions
-				options.ExchangeService, err = NewExchangeService(server, DefaultExchangeOptions())
+				exchange := DefaultExchangeOptions()
+				if tc.lightweightStore {
+					options.Cookie = CookieOptions{}
+					exchange.ReplayProtection = opts.ReplayProtection
+				}
+				options.ExchangeService, err = NewExchangeService(server, exchange)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -124,7 +147,11 @@ func TestProfileDeployments(t *testing.T) {
 			if _, err := browser.CurrentUser(c); !errors.Is(err, ErrSessionRevoked) {
 				t.Fatalf("missing login: %v", err)
 			}
-			c.Request.AddCookie(sharedTestCookie(browser.shared.Cookie, terminal.Token))
+			if usesSharedTokens(browser.shared.Sessions) {
+				c.Request.AddCookie(&http.Cookie{Name: browser.shared.Cookie.Name, Value: terminal.Token})
+			} else {
+				c.Request.AddCookie(sharedTestCookie(browser.shared.Cookie, terminal.Token))
+			}
 			if mode == DeploymentHTTP {
 				if _, err := browser.CurrentUser(c); !errors.Is(err, ErrAuthorizationDenied) || loads != 0 {
 					t.Fatalf("missing independent application binding: %v", err)

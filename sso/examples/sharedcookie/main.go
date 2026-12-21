@@ -33,8 +33,7 @@ var pages = template.Must(template.New("pages").Parse(`
 {{define "home"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{{.App}}</title>
 <h1>{{.App}}</h1><p>当前用户 {{.User}}</p>
 <a href="http://alpha.example.test:9081/">Alpha</a> · <a href="http://beta.example.test:9082/">Beta</a>
-<form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form>
-<form method="post" action="/logout"><button>退出该账号的所有会话</button></form></html>{{end}}`))
+<form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form></html>{{end}}`))
 
 // localRouter serves only the configured demo host. localRouter 只接受配置的示例主机。
 func localRouter(host string) *gin.Engine {
@@ -57,9 +56,10 @@ func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, er
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
+	store := sso.NewMemoryStorage()
 	opts, err := sso.NewCenterOptions(
-		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
-		sso.CookieOptions{Domain: "example.test", SecretKey: rand.Text()},
+		sso.SessionBackendOptions{Storage: store, Namespace: "demo"},
+		sso.CookieOptions{Domain: "example.test"},
 	)
 	if err != nil {
 		return nil, err
@@ -69,10 +69,10 @@ func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, er
 	sites := map[string]*gin.Engine{}
 	for id, host := range map[string]string{"alpha": alphaHost, "beta": betaHost} {
 		application := sso.Application{
-			Deployment:  sso.DeploymentSharedCookie,
-			ClientID:    id,
-			SecretKey:   rand.Text(),
-			CallbackURL: "http://" + host + "/sso/callback",
+			Deployment: sso.DeploymentSharedCookie,
+			ClientID:   id,
+			SecretKey:  rand.Text(),
+			Origin:     "http://" + host,
 		}
 		registration, err := application.Registration()
 		if err != nil {
@@ -81,18 +81,17 @@ func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, er
 		opts.Clients[application.ClientID] = registration
 
 		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
-			ServerURL:   centerURL,
-			Storage:     sso.NewMemoryStorage(),
-			Cookie:      opts.Cookie,
-			StateCookie: sso.CookieOptions{SecretKey: rand.Text()},
-			Sessions:    opts.Sessions,
+			ServerURL: centerURL,
+			Storage:   store,
+			Cookie:    opts.Cookie,
+			Sessions:  opts.Sessions,
 		})
 		if err != nil {
 			return nil, err
 		}
 		app := localRouter(host)
 		if err := browser.RegisterRoutes(app, sso.BrowserRoutes{
-			BrowserLogout: "/browser-logout", AccountLogout: "/logout",
+			BrowserLogout: "/browser-logout",
 		}); err != nil {
 			return nil, err
 		}

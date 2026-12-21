@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -63,7 +64,15 @@ func TestSharedSites(t *testing.T) {
 	}
 
 	alpha, beta := "http://"+alphaHost+"/?tab=orders", "http://"+betaHost+"/"
-	authorize := next(request(alpha, nil, 302), centerHost, "/sso/authorize")
+	start := request(alpha, nil, 302)
+	if len(start.Cookies()) != 0 {
+		t.Fatal("shared-cookie login set a temporary cookie")
+	}
+	authorize := next(start, centerHost, "/sso/authorize")
+	auth, err := url.Parse(authorize)
+	if err != nil || auth.Query().Get("redirect") != alpha || auth.Query().Has("back") || auth.Query().Get("sharedCookieMiss") != "1" {
+		t.Fatal("expected a direct return to the original page without state")
+	}
 	page := next(request(authorize, nil, 302), centerHost, "/login")
 	login := request(page, nil, 200)
 	back := login.Request.URL.Query().Get("back")
@@ -79,14 +88,18 @@ func TestSharedSites(t *testing.T) {
 	if len(signedIn.Cookies()) != 1 || !signedIn.Cookies()[0].HttpOnly || signedIn.Cookies()[0].Domain != "example.test" {
 		t.Fatal("expected one shared session cookie")
 	}
+	token := signedIn.Cookies()[0].Value
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(token) {
+		t.Fatal("expected a canonical lowercase UUID v4 cookie")
+	}
 	resume := next(signedIn, centerHost, "/sso/authorize")
 	if resume != authorize {
 		t.Fatal("original authorization changed")
 	}
-	callback := next(request(resume, nil, 302), alphaHost, "/sso/callback")
-	if restored := next(request(callback, nil, 303), alphaHost, "/"); restored != alpha {
+	if restored := next(request(resume, nil, 302), alphaHost, "/"); restored != alpha {
 		t.Fatal("lost original page or query")
 	}
+	request("http://"+alphaHost+"/sso/callback", nil, 404)
 	for _, target := range []string{alpha, beta} {
 		response := request(target, nil, 200)
 		if response.Header.Get("Referrer-Policy") != "same-origin" || !strings.Contains(readPage(t, response), "demo-1001") || len(response.Cookies()) != 0 {
@@ -94,6 +107,25 @@ func TestSharedSites(t *testing.T) {
 		}
 	}
 
+	// A second browser signs in independently with the same account. 第二个浏览器用同一账号独立登录。
+	firstJar := jar
+	secondJar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar = secondJar
+	otherAuth := next(request(alpha, nil, 302), centerHost, "/sso/authorize")
+	otherForm := request(next(request(otherAuth, nil, 302), centerHost, "/login"), nil, 200)
+	form.Set("back", otherForm.Request.URL.Query().Get("back"))
+	other := request(centerURL+"/login", form, 303)
+	if len(other.Cookies()) != 1 || other.Cookies()[0].Value == token {
+		t.Fatal("two browsers shared a token")
+	}
+	request(next(other, centerHost, "/sso/authorize"), nil, 302)
+	request(beta, nil, 200)
+
+	jar = firstJar
+	request(beta+"logout", url.Values{}, 404)
 	logout := next(request(beta+"browser-logout", url.Values{}, 303), centerHost, "/sso/logout")
 	confirmation := readPage(t, request(logout, nil, 200))
 	_, query, ok := strings.Cut(confirmation, `action="?`)
@@ -110,6 +142,26 @@ func TestSharedSites(t *testing.T) {
 	for _, target := range []string{alpha, beta} {
 		next(request(target, nil, 302), centerHost, "/sso/authorize")
 	}
+	jar = secondJar
+	request(alpha, nil, 200)
+	request(beta, nil, 200)
+	jar = firstJar
+
+	// A browser may still send a revoked cookie. Follow the automatic login through a new session. 模拟浏览器仍携带已撤销的 Cookie，自动进入登录并建立新会话。
+	jar.SetCookies(signedIn.Request.URL, signedIn.Cookies())
+	restart := next(request(alpha, nil, 302), centerHost, "/sso/authorize")
+	restartURL, err := url.Parse(restart)
+	if err != nil || restartURL.Query().Get("sharedCookieMiss") != "1" || restartURL.Query().Get("redirect") != alpha {
+		t.Fatal("expected automatic login with the original destination")
+	}
+	relogin := request(next(request(restart, nil, 302), centerHost, "/login"), nil, 200)
+	form.Set("back", relogin.Request.URL.Query().Get("back"))
+	resumed := next(request(centerURL+"/login", form, 303), centerHost, "/sso/authorize")
+	if restored := next(request(resumed, nil, 302), alphaHost, "/"); restored != alpha {
+		t.Fatal("automatic login lost the original page")
+	}
+	request(alpha, nil, 200)
+	request(beta, nil, 200)
 }
 
 // readPage reads the in-memory page for form and identity assertions. readPage 读取内存页面供表单和身份断言使用。

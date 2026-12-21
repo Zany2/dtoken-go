@@ -28,15 +28,17 @@ var (
 	ErrBrowserExchange = errors.New("sso browser credential exchange failed")
 )
 
-// BrowserClientOptions configures browser state while leaving local sessions application-owned. BrowserClientOptions 配置浏览器状态，本地会话仍由应用管理。
+// BrowserClientOptions configures direct returns or credential callbacks. BrowserClientOptions 配置原页面直跳或凭证回调。
 type BrowserClientOptions struct {
 	// PKCE enables automatic S256 binding for Ticket and OAuth2 code login flows. PKCE 为 Ticket 与 OAuth2 授权码登录流程启用自动 S256 绑定。
 	PKCE bool
-	// Storage retains pending flows and is borrowed, never closed by BrowserClient. Storage 保存待完成流程，由组件借用且不会被组件关闭。
+	// Storage retains pending credential flows and is owned by the caller. Storage 保存待完成的凭证登录流程，由调用方管理，模式一无需设置。
 	Storage contract.Storage
 	// KeyPrefix isolates deployments; empty derives a namespace from client ID and callback URL. KeyPrefix 隔离部署，空值按客户端 ID 和回调地址生成命名空间。
 	KeyPrefix string
-	// CallbackURL is the registered absolute HTTP(S) callback without query or fragment. CallbackURL 是已注册且不含查询串和片段的 HTTP(S) 绝对回调地址。
+	// Origin is the public application origin for shared-cookie login only. Origin 仅用于模式一的应用公开来源。
+	Origin string
+	// CallbackURL is the registered callback for credential-based login. CallbackURL 是凭证登录的已登记回调地址。
 	CallbackURL string
 	// StateCookie supplies the signing key and cookie prefix; MaxAge defaults to five minutes. StateCookie 提供签名密钥及 Cookie 名前缀，MaxAge 默认五分钟。
 	StateCookie CookieOptions
@@ -82,7 +84,7 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 
 // newBrowserClient binds browser state to a validated client. newBrowserClient 将浏览器状态绑定到已校验的客户端。
 func newBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserClient, error) {
-	if options.Storage == nil || options.StateCookie.SecretKey == "" || options.StateCookie.MaxAge < 0 || options.SessionMaxAge < 0 {
+	if options.Origin != "" || options.Storage == nil || options.StateCookie.SecretKey == "" || options.StateCookie.MaxAge < 0 || options.SessionMaxAge < 0 {
 		return nil, ErrBrowserConfig
 	}
 	if options.PKCE && app.config.Mode != ModeTicket && app.config.Mode != ModeOAuth2 {
@@ -125,11 +127,16 @@ func newBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 		options.KeyPrefix = "dtoken:sso:browser:" + hex.EncodeToString(digest[:]) + ":"
 	}
 
-	return &BrowserClient{app: app, options: options, origin: normalizedHTTPOrigin(callback)}, nil
+	return &BrowserClient{app: app, options: options, origin: callback.Scheme + "://" + callback.Host}, nil
 }
 
-// BeginLogin stores a one-time browser-bound flow and redirects to the center; returnTo must be application-local. BeginLogin 保存一次性浏览器绑定流程并跳转中心，returnTo 必须为应用内路径。
+// BeginLogin redirects to the center with a local return path, storing state only for credential flows. BeginLogin 按应用内返回路径跳转中心，仅凭证流程保存浏览器状态。
 func (b *BrowserClient) BeginLogin(c *gin.Context, returnTo string, extra url.Values) error {
+	return b.beginLogin(c, returnTo, extra, false)
+}
+
+// beginLogin distinguishes automatic page redirects from an explicit login request. beginLogin 区分受保护页面的自动跳转与主动登录。
+func (b *BrowserClient) beginLogin(c *gin.Context, returnTo string, extra url.Values, automatic bool) error {
 	w, r := c.Writer, c.Request
 	browserHeaders(w)
 	if err := r.Context().Err(); err != nil {
@@ -145,7 +152,6 @@ func (b *BrowserClient) BeginLogin(c *gin.Context, returnTo string, extra url.Va
 	if !validBrowserReturnTo(returnTo) {
 		return ErrInvalidReturnTo
 	}
-	state, binding := rand.Text(), rand.Text()
 	values := cloneValues(extra)
 
 	// The flow owns its proof; callers cannot substitute challenge parameters. 流程自行管理证明，调用方不能替换挑战参数。
@@ -154,27 +160,47 @@ func (b *BrowserClient) BeginLogin(c *gin.Context, returnTo string, extra url.Va
 			return ErrInvalidPKCE
 		}
 	}
+
+	// Shared sessions return to the registered site directly, without a pending callback. 共享会话直接返回已登记站点，无需等待应用回调。
+	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
+		p := b.app.config.Params
+		for _, name := range protocolParamNames(p) {
+			if values.Has(name) {
+				return ErrInvalidRequest
+			}
+		}
+		redirect := b.origin + returnTo
+		if sharedCookieDestination(b.shared.Cookie, redirect) == nil {
+			return ErrInvalidReturnTo
+		}
+		values.Set(p.Deployment, string(DeploymentSharedCookie))
+		values.Set(p.Client, b.app.config.ClientID)
+		values.Set(p.Redirect, redirect)
+
+		// The center may have a session even when its cookie never reaches the application. 即使应用未收到共享 Cookie，中心也可能仍有有效会话。
+		if automatic {
+			values.Set(p.SharedCookieMiss, "1")
+		}
+
+		target, err := b.app.buildServerURL(b.app.config.Endpoints.Authorize, ActionAuthorize, values)
+		if err != nil {
+			return err
+		}
+		c.Redirect(http.StatusFound, target)
+		return nil
+	}
+
+	state, binding := rand.Text(), rand.Text()
 	values.Set(b.app.config.Params.Back, state)
-	var target, verifier string
-	var err error
-	if b.shared != nil && b.shared.Deployment != DeploymentSharedCookie {
+	if b.shared != nil {
 		if values.Has(b.app.config.Params.Deployment) || values.Has(b.app.config.Params.Callback) {
 			return ErrInvalidRequest
 		}
 		values.Set(b.app.config.Params.Deployment, string(b.shared.Deployment))
 	}
-	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
-		p := b.app.config.Params
-		for _, name := range protocolParamNames(p) {
-			if name != p.Back && values.Has(name) {
-				return ErrInvalidRequest
-			}
-		}
-		values.Set(p.Deployment, string(DeploymentSharedCookie))
-		values.Set(p.Client, b.app.config.ClientID)
-		values.Set(p.Redirect, b.options.CallbackURL)
-		target, err = b.app.buildServerURL(b.app.config.Endpoints.Authorize, ActionAuthorize, values)
-	} else if b.options.PKCE {
+	var target, verifier string
+	var err error
+	if b.options.PKCE {
 		verifier = NewPKCEVerifier()
 		target, err = b.app.AuthURLWithPKCE(b.options.CallbackURL, verifier, values)
 	} else {
@@ -201,6 +227,9 @@ func (b *BrowserClient) BeginLogin(c *gin.Context, returnTo string, extra url.Va
 
 // CompleteLogin consumes valid browser state before HTTP or shared-store exchange; failures require a new login flow. CompleteLogin 在 HTTP 或共享存储兑换前消费有效浏览器状态，失败后必须重新发起登录。
 func (b *BrowserClient) CompleteLogin(c *gin.Context) (*BrowserLoginResult, error) {
+	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
+		return nil, ErrModeUnsupported
+	}
 	w, r := c.Writer, c.Request
 	browserHeaders(w)
 	if err := r.Context().Err(); err != nil {
@@ -218,28 +247,6 @@ func (b *BrowserClient) CompleteLogin(c *gin.Context) (*BrowserLoginResult, erro
 	state := values.Get(params.Back)
 	if len(values[params.Back]) != 1 || !validBrowserStateID(state) {
 		return nil, ErrInvalidLoginState
-	}
-	if b.shared != nil && b.shared.Deployment == DeploymentSharedCookie {
-		info, err := b.verifySharedReturn(r, values, state)
-		if err != nil {
-			return nil, err
-		}
-		record, err := b.consumeState(r, state)
-		if err != nil {
-			return nil, err
-		}
-		if err := r.Context().Err(); err != nil {
-			return nil, err
-		}
-		ClearLoginIDCookie(w, b.stateCookie(state))
-		deadline := info.deadline()
-		if !deadline.IsZero() && !time.Now().Before(deadline) {
-			return nil, ErrSharedSession
-		}
-		return &BrowserLoginResult{
-			Identity: TicketExchangeResult{LoginID: info.LoginID, CenterID: info.LoginID, DeviceID: info.DeviceID},
-			ReturnTo: record.ReturnTo, ExpiresAt: deadline,
-		}, nil
 	}
 	req := CredentialRequest{Mode: b.app.config.Mode, RedirectURI: b.options.CallbackURL}
 	credentialKey := map[Mode]string{ModeTicket: params.Ticket, ModeOAuth2: params.Code, ModeSharedToken: params.TokenValue, ModeRemoteSession: params.SessionID}[req.Mode]
@@ -290,7 +297,7 @@ func (b *BrowserClient) CompleteLogin(c *gin.Context) (*BrowserLoginResult, erro
 		return nil, fmt.Errorf("%w: %w", ErrBrowserExchange, err)
 	}
 	result := &BrowserLoginResult{Identity: *identity, ReturnTo: record.ReturnTo, ExpiresAt: expiresAt}
-	if b.shared != nil && b.shared.Deployment != DeploymentSharedCookie {
+	if b.shared != nil {
 		if err := b.establishTerminal(c, result); err != nil {
 			return nil, err
 		}
@@ -298,7 +305,7 @@ func (b *BrowserClient) CompleteLogin(c *gin.Context) (*BrowserLoginResult, erro
 	return result, nil
 }
 
-// CallbackHandler redirects after login. Pass nil for managed deployments. CallbackHandler 在登录后跳转，托管模式传 nil。
+// CallbackHandler completes credential-based login. Pass nil in patterns two and three. CallbackHandler 完成凭证登录，模式二、三传 nil。
 func (b *BrowserClient) CallbackHandler(login BrowserLoginFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
@@ -325,8 +332,11 @@ func (b *BrowserClient) CallbackHandler(login BrowserLoginFunc) gin.HandlerFunc 
 	}
 }
 
-// LogoutHandler requires same-origin POST. Managed deployments use a nil hook and shared cookies require global logout. LogoutHandler 要求同源 POST，托管模式传 nil，共享 Cookie 只允许全局退出。
+// LogoutHandler requires same-origin POST. UUID sessions use confirmed browser logout for global requests. LogoutHandler 要求同源 POST，UUID 会话的全局退出须确认当前浏览器注销。
 func (b *BrowserClient) LogoutHandler(logout BrowserLogoutFunc, global bool, returnTo string) gin.HandlerFunc {
+	if b != nil && b.shared != nil && global && logout == nil && (b.shared.Deployment == DeploymentSharedCookie || usesSharedTokens(b.shared.Sessions)) {
+		return b.ScopedLogoutHandler(LogoutScopeBrowser, returnTo)
+	}
 	return func(c *gin.Context) {
 		w, r := c.Writer, c.Request
 		browserHeaders(w)

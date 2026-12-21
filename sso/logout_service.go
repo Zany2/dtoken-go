@@ -135,7 +135,7 @@ func (h *HTTPServer) finishLogout(c *gin.Context, session *SessionInfo, scope Lo
 	r := c.Request
 	result := LogoutResult{LoginID: session.LoginID, Scope: scope, Stage: "notifications"}
 	var targets []ClientSession
-	if h.options.EnableSLO {
+	if h.options.EnableSLO && !usesSharedTokens(h.options.Sessions) {
 		var err error
 		if scope == LogoutScopeBrowser {
 			targets, err = h.browserTargets(r.Context(), session)
@@ -181,6 +181,22 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 		return err
 	}
 	browser := result.Scope == LogoutScopeBrowser
+	// UUID backends revoke the shared token or the indexed browser terminals directly. UUID 后端直接撤销共享令牌或浏览器索引内的应用令牌。
+	if backend, ok := h.options.Sessions.(*uuidSessionBackend); ok {
+		if !browser {
+			return ErrLogoutScopeUnsupported
+		}
+		result.Stage = "center_logout"
+		if err := h.options.Sessions.Revoke(ctx, SessionRevoke{Scope: RevokeSessionToken, Token: session.Token}); err != nil {
+			return err
+		}
+		result.CenterRevoked = true
+		if backend.deployment == DeploymentSharedStore {
+			result.Stage = "credentials"
+			return h.server.revokeBrowserTickets(ctx, session)
+		}
+		return nil
+	}
 	link := ""
 	if browser {
 		link = session.CenterSessionID

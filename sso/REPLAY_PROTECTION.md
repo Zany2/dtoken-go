@@ -72,6 +72,8 @@ Expired or replayed requests return HTTP 401; missing, duplicate, or incorrect o
 
 An unauthenticated authorization visit validates the signature and timestamp without claiming the nonce. After login, the original URL can be used once: the center claims its nonce before credential issuance and `AuthorizationExtra`. Reusing it is rejected. If login exceeds the clock window, restart authorization from the application. Protected authorization URLs must not be cached as permanent login entry points.
 
+With replay protection enabled, `LoginHandler` checks whether the authorization nonce was consumed before authentication and again after authentication succeeds. A rejected password allows a retry. A separate `:login` marker with the same retention period prevents duplicate session creation. If creation fails without returning a session, the center attempts to remove the form marker. The final authorization request still claims the original nonce.
+
 Other requests claim the nonce before business processing; business failures do not roll it back. Call `AuthURL`, `SignoutURL`, `ExchangeCredential`, `Introspect`, `UserInfo`, or `Revoke` again to generate a new request. Replaying a cached URL or body still fails. A fresh nonce cannot restore a consumed Ticket/Code; restart login if its exchange response was lost.
 
 Each center callback delivery creates a fresh nonce. If the client callback handler fails, that exact signed callback cannot execute again, while a newly generated center notification can. Logout handlers should remain idempotent. With protection enabled, callback freshness uses `ReplayProtectionOptions.MaxAge`; legacy `LogoutCallbackMaxAge` only governs unprotected callbacks.

@@ -2,6 +2,7 @@ package sso
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"net/url"
@@ -35,9 +36,10 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 	cookie := h.options.Cookie
 	logout, err := joinURL(centerURL, h.options.Endpoints.Logout)
 	if err != nil || (cookie.Secure && authorize.Scheme != "https") ||
+		!browserCookiePathMatches(page.EscapedPath(), cookie.Path) ||
 		!browserCookiePathMatches(authorize.EscapedPath(), cookie.Path) || !browserCookiePathMatches(logout.EscapedPath(), cookie.Path) ||
 		(cookie.Domain != "" && !sharedCookieCovers(cookie, authorize.String())) {
-		return nil, configError("LoginHandler.Cookie", "must cover the center authorization and logout endpoints", nil)
+		return nil, configError("LoginHandler.Cookie", "must cover the login page, authorization and logout endpoints", nil)
 	}
 
 	return func(c *gin.Context) {
@@ -50,6 +52,11 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 		}
 		if !sameBrowserOrigin(r, origin) {
 			writeTextError(c, http.StatusForbidden, "invalid login origin")
+			return
+		}
+		// A manually mounted POST can differ from the login page. 手动挂载的表单提交路径可能与登录页不同。
+		if !browserCookiePathMatches(r.URL.EscapedPath(), cookie.Path) {
+			browserWriteError(c, ErrBrowserConfig)
 			return
 		}
 		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -70,7 +77,12 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 
 		// Recheck the original authorization without consuming its nonce before the redirect. 恢复原授权请求前先校验，随机值留给授权端点消费。
 		back := form.Get(p.Back)
-		if err := h.validateLoginReturn(r.Context(), back, authorize.EscapedPath()); err != nil {
+		values, err := h.validateLoginReturn(r.Context(), back, authorize.EscapedPath())
+		if err != nil {
+			if errors.Is(err, ErrRequestExpired) {
+				writeTextError(c, http.StatusUnauthorized, "login request expired, return to the application and restart login")
+				return
+			}
 			writeTextError(c, statusFromError(err), "invalid login request")
 			return
 		}
@@ -94,9 +106,21 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 			return
 		}
 
+		// A rejected password leaves the form available for retry. 密码错误时保留表单的重试机会。
+		replay := h.options.ReplayProtection
+		loginKey, err := replay.claimLogin(r.Context(), values, p)
+		if err != nil {
+			writeTextError(c, statusFromError(err), "cannot resume login, return to the application and restart login")
+			return
+		}
+
 		// Only the verified subject can become a center session. 仅为业务验证通过的主体创建中心会话。
 		deadline := time.Now().Add(cookie.MaxAge)
 		session, err := h.options.Sessions.Create(r.Context(), SessionCreate{LoginID: id, ExpiresAt: deadline})
+		if err != nil && session == nil && replay != nil {
+			// Permit retry after a failed write without releasing the authorization nonce. 会话写入失败时允许重试，保留原授权随机值的占用状态。
+			_ = replay.storage.Delete(r.Context(), loginKey)
+		}
 		if err != nil || r.Context().Err() != nil || session == nil || session.LoginID != id || session.Grant != nil || session.Token == "" || !utf8.ValidString(session.Token) {
 			writeTextError(c, http.StatusServiceUnavailable, "cannot create center session")
 			return
@@ -111,49 +135,69 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 			writeTextError(c, http.StatusServiceUnavailable, "center session expired")
 			return
 		}
-		setLoginCookieUntil(c.Writer, options, session.Token, deadline)
+		if usesSharedTokens(h.options.Sessions) {
+			writeSessionCookie(c.Writer, options, session.Token, deadline)
+		} else {
+			setLoginCookieUntil(c.Writer, options, session.Token, deadline)
+		}
 		c.Redirect(http.StatusSeeOther, back)
 	}, nil
 }
 
 // validateLoginReturn restricts form navigation to the configured authorization route and a registered application. validateLoginReturn 将表单回跳限制在配置的授权路径和已登记应用。
-func (h *HTTPServer) validateLoginReturn(ctx context.Context, back, authorizePath string) error {
+func (h *HTTPServer) validateLoginReturn(ctx context.Context, back, authorizePath string) (url.Values, error) {
 	path, query, ok := strings.Cut(back, "?")
 	if !ok || path != authorizePath || strings.Contains(back, "#") || !validBrowserReturnTo(back) {
-		return ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	if int64(len(query)) > h.options.RequestLimits.MaxQueryBytes {
-		return ErrRequestTooLarge
+		return nil, ErrRequestTooLarge
 	}
 	values, err := url.ParseQuery(query)
 	if err != nil {
-		return ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	if err := h.verifyRequest(ctx, values, ActionAuthorize, false); err != nil {
-		return err
+		return nil, err
 	}
+
 	p := h.options.Params
+	if replay := h.options.ReplayProtection; replay != nil {
+		if err := replay.checkUnused(ctx, replay.nonceKey(values, p, ActionAuthorize)); err != nil {
+			return nil, err
+		}
+	}
+
 	id := values.Get(p.Client)
 	if id == "" && h.options.AllowAnonymousClient {
 		id = ClientAnonymous
 	}
 	if id == "" {
-		return ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	client, err := h.server.getClient(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if !acceptsSessionClient(h.options.Sessions, client) {
+		return nil, ErrModeUnsupported
+	}
+	if client.SharedCookie {
+		return values, h.validateSharedAuthorization(client, values)
 	}
 	if !h.server.isValidRedirectURI(client, values.Get(p.Redirect)) {
-		return ErrInvalidRequest
+		return nil, ErrInvalidRequest
 	}
 	if client.SharedStore || client.IndependentCallbackURL != "" {
-		return h.validateTerminalAuthorization(client, values)
+		if err := h.validateTerminalAuthorization(client, values); err != nil {
+			return nil, err
+		}
+		return values, validatePKCEChallenge(values.Get(p.CodeChallenge), values.Get(p.CodeChallengeMethod), client.RequirePKCE)
 	}
-	if client.SharedCookie || values.Has(p.Deployment) {
-		return h.validateSharedAuthorization(client, values)
+	if values.Has(p.Deployment) {
+		return nil, ErrInvalidRequest
 	}
-	return nil
+	return values, nil
 }
 
 // sameBrowserOrigin compares the browser's Origin with the configured public origin. sameBrowserOrigin 将浏览器来源与配置的公开来源比较。
@@ -179,21 +223,21 @@ func (b *BrowserClient) SharedSessionHandler(next func(*gin.Context, string)) gi
 			browserWriteError(c, ErrBrowserConfig)
 			return
 		}
-		info, err := b.ResolveSession(r)
+		loginID, err := b.ResolveLoginID(r)
 		if err != nil {
 			browserWriteError(c, err)
 			return
 		}
-		if info != nil {
+		if loginID != "" {
 			// Keep Origin available to same-origin logout forms. 允许同源注销表单携带 Origin。
 			c.Header("Referrer-Policy", "same-origin")
-			next(c, info.LoginID)
+			next(c, loginID)
 			return
 		}
 
-		// Preserve the application path and query only in browser-bound state. 仅在浏览器绑定状态中保留应用路径和查询串。
+		// BeginLogin preserves the page and query according to the deployment. BeginLogin 按部署方式保留业务路径和查询串。
 		c.Abort()
-		if err := b.BeginLogin(c, r.URL.RequestURI(), nil); err != nil {
+		if err := b.beginLogin(c, r.URL.RequestURI(), nil, true); err != nil {
 			browserWriteError(c, err)
 		}
 	}

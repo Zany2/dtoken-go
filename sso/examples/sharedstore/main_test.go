@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -79,14 +82,19 @@ func TestSharedStoreSites(t *testing.T) {
 	}
 	form.Set("pwd", "test-password")
 	signedIn := request(centerURL+"/login", form, 303)
-	if len(signedIn.Cookies()) != 1 || !signedIn.Cookies()[0].HttpOnly || signedIn.Cookies()[0].Domain != "" {
+	uuid := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if len(signedIn.Cookies()) != 1 || !signedIn.Cookies()[0].HttpOnly || signedIn.Cookies()[0].Domain != "" || !uuid.MatchString(signedIn.Cookies()[0].Value) {
 		t.Fatal("expected one host-only center cookie")
 	}
+	tokens := map[string]bool{signedIn.Cookies()[0].Value: true}
 	resume := next(signedIn, centerHost, "/sso/authorize")
 	if resume != authorize {
 		t.Fatal("original authorization changed")
 	}
 	callback := next(request(resume, nil, 302), alphaHost, "/sso/callback")
+	if duplicate := request(centerURL+"/login", form, 401); len(duplicate.Cookies()) != 0 || duplicate.Header.Get("Location") != "" {
+		t.Fatal("a consumed authorization allowed another login submission")
+	}
 	complete := func(callback, host, id, target string) {
 		t.Helper()
 		u, err := url.Parse(callback)
@@ -99,6 +107,10 @@ func TestSharedStoreSites(t *testing.T) {
 		}
 		for _, cookie := range done.Cookies() {
 			if cookie.Name == "local_"+id && cookie.Domain == "" && cookie.HttpOnly && cookie.MaxAge > 0 {
+				if !uuid.MatchString(cookie.Value) || tokens[cookie.Value] {
+					t.Fatal("expected a fresh application UUID distinct from the center and other applications")
+				}
+				tokens[cookie.Value] = true
 				return
 			}
 		}
@@ -123,6 +135,20 @@ func TestSharedStoreSites(t *testing.T) {
 	request(beta, nil, 200)
 	visit(alpha, alphaHost, "alpha")
 
+	// A pending callback must not restore access after browser logout. 退出浏览器后，尚未完成的回调不能恢复登录。
+	request("http://"+alphaHost+"/leave", url.Values{}, 303)
+	pending := next(request(alpha, nil, 302), centerHost, "/sso/authorize")
+	late := next(request(pending, nil, 302), alphaHost, "/sso/callback")
+	lateURL, err := url.Parse(late)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := lateURL.Query().Get("ticket")
+	if got, err := server.ValidateTicket(context.Background(), ticket); err != nil || got == nil || got.Ticket != ticket || !strings.HasPrefix(ticket, "st1.") {
+		t.Fatalf("missing pending ticket: %v", err)
+	}
+	visit(alpha, alphaHost, "alpha")
+	request(beta+"logout", url.Values{}, 404)
 	logout := next(request(beta+"browser-logout", url.Values{}, 303), centerHost, "/sso/logout")
 	confirmation := readPage(t, request(logout, nil, 200))
 	_, query, ok := strings.Cut(confirmation, `action="?`)
@@ -136,6 +162,10 @@ func TestSharedStoreSites(t *testing.T) {
 	if len(out.Cookies()) != 1 || out.Cookies()[0].MaxAge >= 0 {
 		t.Fatal("missing logout cookie removal")
 	}
+	if _, err := server.ValidateTicket(context.Background(), ticket); !errors.Is(err, sso.ErrInvalidTicket) {
+		t.Fatalf("pending ticket still valid: %v", err)
+	}
+	request(late, nil, 502)
 	for _, target := range []string{alpha, beta} {
 		auth := next(request(target, nil, 302), centerHost, "/sso/authorize")
 		next(request(auth, nil, 302), centerHost, "/login")

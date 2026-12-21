@@ -123,11 +123,11 @@ func NewHTTPServer(server *Server, options HTTPOptions) *HTTPServer {
 		handler.initErr = err
 		return handler
 	}
-	if sessions := options.Sessions; sessions != nil {
+	if sessions := options.Sessions; sessions != nil && !usesSharedTokens(sessions) {
 		handler.options.CenterLogout = func(r *http.Request, loginID string) error {
 			return sessions.Revoke(r.Context(), SessionRevoke{Scope: RevokeSessionAccount, LoginID: loginID})
 		}
-	} else {
+	} else if sessions == nil {
 		if handler.options.Cookie.SecretKey == "" {
 			handler.options.Cookie.SecretKey = options.ServerOptions.SecretKey
 		}
@@ -275,6 +275,18 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
+	if !acceptsSessionClient(h.options.Sessions, client) {
+		h.writeHTTPError(c, http.StatusBadRequest, ErrModeUnsupported)
+		return
+	}
+	if client.SharedCookie {
+		if err := h.authorizeSharedReturn(r, client, values, session); err != nil {
+			h.writeHTTPError(c, statusFromError(err), err)
+			return
+		}
+		c.Redirect(http.StatusFound, redirectURI)
+		return
+	}
 	if !h.server.isValidRedirectURI(client, redirectURI) {
 		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidRedirectURI)
 		return
@@ -291,12 +303,7 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		}
 		grant = &SessionGrant{Independent: client.IndependentCallbackURL != "", CenterID: loginID, CenterSessionID: session.CenterSessionID, ClientID: clientID, ExpiresAt: session.deadline()}
 	} else if values.Has(params.Deployment) {
-		target, err := h.sharedCallback(r, client, values, session)
-		if err != nil {
-			h.writeHTTPError(c, statusFromError(err), err)
-			return
-		}
-		c.Redirect(http.StatusFound, target)
+		h.writeHTTPError(c, http.StatusBadRequest, ErrInvalidRequest)
 		return
 	}
 
@@ -361,7 +368,7 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 	credentialValue := ""
 	switch mode {
 	case ModeTicket:
-		ticket, issueErr := h.server.generateTicket(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions, grant)
+		ticket, issueErr := h.server.generateTicket(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions, grant, usesSharedTokens(h.options.Sessions))
 		if issueErr != nil {
 			err = issueErr
 			break
@@ -664,6 +671,29 @@ func (h *HTTPServer) loadCredentialInfo(r *http.Request, values url.Values) (*Cr
 		if err := verifyPKCE(ticket.CodeChallenge, ticket.CodeChallengeMethod, values.Get(params.CodeVerifier), client.RequirePKCE); err != nil {
 			return nil, err
 		}
+
+		// A managed Ticket can outlive the center's storage TTL. 托管 Ticket 可能晚于中心会话存储键过期。
+		independent := client.IndependentCallbackURL != ""
+		managed := client.SharedStore || independent
+		if managed != (ticket.Grant != nil) {
+			return inactiveCredential(), nil
+		}
+		if ticket.Grant != nil {
+			if ticket.Grant.Independent != independent {
+				return inactiveCredential(), nil
+			}
+			centers, ok := h.options.Sessions.(CenterSessionResolver)
+			if !ok {
+				return nil, ErrSSOConfig
+			}
+			if err := checkCenterGrant(r.Context(), centers, ticket.Grant, clientID, ticket.LoginID); err != nil {
+				if err == ErrSessionRevoked || err == ErrSharedSession || err == ErrInvalidTicket {
+					return inactiveCredential(), nil
+				}
+				return nil, err
+			}
+		}
+
 		ttl, err := h.server.GetTicketTTL(r.Context(), ticket.Ticket)
 		if err != nil {
 			return nil, err
@@ -814,7 +844,7 @@ func (h *HTTPServer) HandleLogout(c *gin.Context) {
 		h.writeHTTPError(c, status, err)
 		return
 	}
-	if h.options.LogoutOrigin != "" || r.Form.Has(h.options.Params.LogoutScope) {
+	if usesSharedTokens(h.options.Sessions) || h.options.LogoutOrigin != "" || r.Form.Has(h.options.Params.LogoutScope) {
 		h.handleScopedLogout(c)
 		return
 	}
@@ -822,6 +852,20 @@ func (h *HTTPServer) HandleLogout(c *gin.Context) {
 		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
+
+	// A shared-cookie application cannot use legacy account logout on a mixed center. 混合部署中的模式一应用不能通过旧入口发起账号退出。
+	if id := r.Form.Get(h.options.Params.Client); h.options.Sessions != nil && id != "" {
+		client, err := h.server.getClient(r.Context(), id)
+		if err != nil {
+			h.writeHTTPError(c, statusFromError(err), err)
+			return
+		}
+		if client.SharedCookie {
+			h.writeHTTPError(c, http.StatusConflict, ErrLogoutScopeUnsupported)
+			return
+		}
+	}
+
 	session, err := h.centerSession(r)
 	if err != nil {
 		h.writeHTTPError(c, statusFromError(err), err)
@@ -942,7 +986,7 @@ type CookieOptions struct {
 	HTTPOnly bool
 	// SameSite stores browser same-site policy. SameSite 存储浏览器同站策略。
 	SameSite http.SameSite
-	// SecretKey signs the cookie payload; empty disables cookie-based identity resolution. SecretKey 对 Cookie 载荷签名；为空时禁用基于 Cookie 的身份解析。
+	// SecretKey signs cookie payloads and must be empty for UUID sessions. SecretKey 用于签名 Cookie，使用 UUID 会话时必须留空。
 	SecretKey string
 	// VerificationKey optionally accepts cookies signed by one companion key during rotation; new cookies use SecretKey only. VerificationKey 在轮换期可选接受一把过渡密钥签发的 Cookie，新 Cookie 仅使用 SecretKey。
 	VerificationKey string
@@ -974,7 +1018,7 @@ func LoginIDFromCookie(options CookieOptions) LoginIDResolver {
 	}
 }
 
-// SetLoginIDCookie signs the session token when using Sessions, or the login ID for a stateless cookie. SetLoginIDCookie 使用 Sessions 时签入会话令牌，无状态 Cookie 则签入登录 ID。
+// SetLoginIDCookie writes a signed token or login ID. Use LoginHandler for raw browser tokens. SetLoginIDCookie 写入签名令牌或登录 ID，纯模式一随机令牌由 LoginHandler 写入。
 func SetLoginIDCookie(w http.ResponseWriter, options CookieOptions, loginID string) {
 	options = normalizeCookieOptions(options)
 	setLoginCookieUntil(w, options, loginID, time.Now().Add(options.MaxAge))
@@ -987,7 +1031,11 @@ func setLoginCookieUntil(w http.ResponseWriter, options CookieOptions, loginID s
 		ClearLoginIDCookie(w, options)
 		return
 	}
+	writeSessionCookie(w, options, value, expiresAt)
+}
 
+// writeSessionCookie writes the selected cookie format with a bounded lifetime. writeSessionCookie 按指定格式和有效期写入会话 Cookie。
+func writeSessionCookie(w http.ResponseWriter, options CookieOptions, value string, expiresAt time.Time) {
 	// Round up short lifetimes and keep MaxAge representable on 32-bit systems. 向上取整短有效期，并确保 MaxAge 在 32 位系统中可表示。
 	maxAge := int(min(durationSeconds(options.MaxAge), int64(^uint(0)>>1)))
 	http.SetCookie(w, &http.Cookie{

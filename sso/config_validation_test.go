@@ -213,8 +213,8 @@ func TestSessionValidationOrder(t *testing.T) {
 	opts.Cookie.SecretKey = "cookie-key"
 	opts.Cookie.SameSite = http.SameSiteStrictMode
 	opts.Clients["z"] = Client{SharedStore: true, RedirectURIs: []string{"https://store.example.com/callback"}}
-	opts.Clients["a"] = Client{SharedCookie: true, RedirectURIs: []string{"https://portal.example.com/callback"}}
-	for _, field := range []string{"Client.RedirectURIs", "Cookie.SameSite"} {
+	opts.Clients["a"] = Client{SharedCookie: true, AllowOrigins: []string{"https://portal.example.com"}}
+	for _, field := range []string{"Client.AllowOrigins", "Cookie.SameSite"} {
 		for _, err := range []error{opts.Validate(), NewHTTPServer(server, opts).InitializationError()} {
 			var detail *ConfigurationError
 			if !errors.As(err, &detail) || detail.Field != field {

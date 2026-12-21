@@ -34,8 +34,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <h1>{{.App}}</h1><p>当前用户 {{.User}}</p>
 <a href="http://app.alpha.test:9181/">Alpha</a> · <a href="http://app.beta.test:9182/">Beta</a>
 <form method="post" action="/leave"><button>仅退出当前应用</button></form>
-<form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form>
-<form method="post" action="/logout"><button>退出该账号的所有会话</button></form></html>{{end}}`))
+<form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form></html>{{end}}`))
 
 // localRouter serves only the configured demo host. localRouter 只接受配置的示例主机。
 func localRouter(host string) *gin.Engine {
@@ -58,9 +57,9 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	opts, err := sso.NewCenterOptions(
+	opts, err := sso.NewSharedStoreCenterOptions(
 		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
-		sso.CookieOptions{SecretKey: rand.Text()},
+		sso.CookieOptions{},
 	)
 	if err != nil {
 		return nil, err
@@ -91,7 +90,7 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
 			ServerURL:       centerURL,
 			Storage:         sso.NewMemoryStorage(),
-			Cookie:          sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()},
+			Cookie:          sso.CookieOptions{Name: "local_" + id},
 			StateCookie:     sso.CookieOptions{SecretKey: rand.Text()},
 			Sessions:        opts.Sessions,
 			ExchangeService: exchange,
@@ -102,7 +101,7 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 		app := localRouter(host)
 		if err := browser.RegisterRoutes(app, sso.BrowserRoutes{
 			ApplicationLogout: "/leave", ApplicationReturnTo: "/signed-out",
-			BrowserLogout: "/browser-logout", AccountLogout: "/logout",
+			BrowserLogout: "/browser-logout",
 		}); err != nil {
 			return nil, err
 		}

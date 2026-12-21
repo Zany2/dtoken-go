@@ -1,12 +1,12 @@
 # Browser client integration
 
-All managed deployments support browser and account logout via `ScopedLogoutHandler`. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+All managed deployments support browser logout via `ScopedLogoutHandler`. Patterns two and three support local logout. Account logout requires the full session backend. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
 
 Pattern three uses `DeploymentHTTP` and `DeploymentConfig.NewBrowserClient` with nil login and logout hooks. Read local sessions with `SharedSessionHandler` or `ResolveSession`. Mount `browser.LogoutCallbackHandler()` on the registered POST route for signed notifications. See the [independent example](examples/independent/README.md).
 
-Pattern two uses `DeploymentSharedStore` and `DeploymentConfig.NewBrowserClient` to create application sessions. Use `SharedSessionHandler` or `ResolveSession` for application and center checks, with nil login and logout hooks. See the [complete example](examples/sharedstore/README.md).
+Pattern two uses `DeploymentSharedStore` and `DeploymentConfig.NewBrowserClient` to create application sessions. With the lightweight backend, use `SharedSessionHandler` or `ResolveLoginID` for a single GET. Use `ResolveSession` for the complete session and center reference. Pass nil login and logout hooks. See the [complete example](examples/sharedstore/README.md).
 
-For shared cookies use `DeploymentConfig.NewBrowserClient` with `CallbackHandler(nil)` and `LogoutHandler(nil, true, "/")`. See [pattern one](DEPLOYMENT_MODES.md). The examples below cover credential-based flows.
+For [pattern one](DEPLOYMENT_MODES.md), pass `BrowserClientOptions{Origin: "https://alpha.example.com"}` to `DeploymentConfig.NewBrowserClient`. The center returns directly to the requested page. Omit the state cookie and login callback. The examples below cover credential-based flows.
 
 The same browser handlers support HTTP and shared-store exchange. Set `ClientApp`'s `SharedStoreServer` for local exchange, or `UseHTTPCheck=true` to force HTTP. Both paths share state, PKCE, local-session hooks, and logout. See [deployment patterns](DEPLOYMENT_MODES.md).
 

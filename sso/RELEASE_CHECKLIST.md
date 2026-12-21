@@ -48,8 +48,8 @@ A [deployment acceptance entry point and recovery matrix](../examples/sso_deploy
 
 | Scenario | Acceptance evidence to record |
 | --- | --- |
-| [Pattern one](examples/sharedcookie/README.md) | After login at Alpha, Beta reuses the session directly. Check shared cookie domain and path and confirm no Ticket is issued. |
-| [Pattern two](examples/sharedstore/README.md) | Beta redirects through the center without another password prompt and exchanges the Ticket locally. Local logout at Alpha leaves Beta active. |
+| [Pattern one](examples/sharedcookie/README.md) | After login at Alpha, Beta reuses the session directly. Check the shared cookie domain and path. Verify direct return to the original path and query without a state cookie, callback or Ticket. Sign in to the same account in a second browser. Verify that logout in the first preserves access in the second. |
+| [Pattern two](examples/sharedstore/README.md) | Beta redirects through the center without another password prompt and exchanges the Ticket locally. Local logout at Alpha leaves Beta active. Browser logout invalidates both sessions and pending Tickets. |
 | [Pattern three](examples/independent/README.md) | Check both local IDs against one center profile. Test browser logout with two browsers, then account-wide logout. |
 | Browser and HTTPS proxy | Alpha and Beta login, parallel tabs, Secure/SameSite cookies, forged Origin rejection, and redirects preserve the configured public origins |
 | Shared Redis replicas | Begin login and complete callback on different replicas; session continuity after restart; a consumed callback cannot be replayed |

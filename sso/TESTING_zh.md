@@ -9,8 +9,8 @@
 | 场景 | 预期结果 | 回归用例 |
 | --- | --- | --- |
 | 中心登录与会话 | 验证身份后创建会话，读取不续期。后端返回不一致的令牌时停止登录跳转 | [中心登录](center_login_test.go)、[会话后端](session_backend_test.go)、[Cookie 解析](shared_cookie_test.go) |
-| 同主域名、同存储 | 两个子域复用中心 Cookie，无需 Ticket，拒绝只退出单个子域 | [共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
-| 不同主域名、同存储 | 本地兑换一次性 Ticket，每个域使用自己的 Cookie，访问时复查中心登录 | [共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
+| 同主域名、同存储 | 直跳原页面并保留查询串，两个子域复用中心 Cookie，无需临时 Cookie、回调或 Ticket，一次 GET 读取纯文本 LoginID，注销只影响当前浏览器 | [轻量后端](shared_cookie_backend_test.go)、[共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
+| 不同主域名、同存储 | 本地兑换一次性 Ticket，本域 UUID Cookie，一次 GET 鉴权、并发登记和按浏览器注销，注销后待兑换票据失效 | [轻量后端](shared_store_backend_test.go)、[共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
 | 不同主域名、不同存储 | HTTP 兑换后映射本地账号，签名注销阻止迟到的回调，乱序通知保留最长撤销期限 | [独立存储](independent_test.go)、[Gin 流程](examples/independent/main_test.go) |
 | 混合部署 | 同账号双浏览器分别验证应用、浏览器和账号退出。通知未确认或授权延长时保留中心登录 | [分范围注销](scoped_logout_test.go) |
 | 浏览器及外部模块 | 转义路径上的状态 Cookie 能正确签发和清除，仓库外模块可通过 Gin 完成登录和注销 | [浏览器](browser_test.go)、[独立消费者](../.github/scripts/testdata/sso-browser-consumer_test.go) |
@@ -33,7 +33,7 @@ bash .github/scripts/check-sso-consumer.sh
 在仓库根目录执行以下命令。第一条筛选模块内的配置、路由、消息与注销用例，第二条通过进程内 Gin 请求驱动三个示例，第三条编译仓库中带标记的文档程序。完整回归仍使用上方命令。
 
 ```bash
-go test ./sso -run '^Test(ApplicationStartup|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
+go test ./sso -run '^Test(ApplicationStartup|SharedCookie|SharedStore|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
 go test ./sso/examples/... -run '^Test(SharedSites|SharedStoreSites|IndependentSites)$' -count=1
 go run ./.github/scripts/check-docs
 ```

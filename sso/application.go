@@ -8,13 +8,31 @@ import (
 	"github.com/Zany2/dtoken-go/contract"
 )
 
-// NewCenterOptions prepares signed center defaults with sessions and replay protection on borrowed storage. NewCenterOptions 使用借用的存储创建带签名、会话和防重放的中心默认配置。
+// NewCenterOptions uses browser tokens for a parent domain without cookie keys, and signed cookies otherwise. NewCenterOptions 对未配置 Cookie 密钥的父域使用模式一随机令牌，其余部署使用签名 Cookie。
 func NewCenterOptions(sessions SessionBackendOptions, cookie CookieOptions) (HTTPOptions, error) {
-	backend, err := NewSessionBackend(sessions)
+	newBackend := NewSessionBackend
+	if cookie.Domain != "" && cookie.SecretKey == "" {
+		newBackend = NewSharedCookieBackend
+	}
+	backend, err := newBackend(sessions)
 	if err != nil {
 		return HTTPOptions{}, err
 	}
-	replay, err := NewReplayProtection(ReplayProtectionOptions{Storage: sessions.Storage})
+	return newCenterOptions(sessions.Storage, backend, cookie)
+}
+
+// NewSharedStoreCenterOptions configures a standalone pattern-two center with host-only UUID cookies. NewSharedStoreCenterOptions 为纯模式二配置使用本域 UUID Cookie 的认证中心。
+func NewSharedStoreCenterOptions(sessions SessionBackendOptions, cookie CookieOptions) (HTTPOptions, error) {
+	backend, err := NewSharedStoreBackend(sessions)
+	if err != nil {
+		return HTTPOptions{}, err
+	}
+	return newCenterOptions(sessions.Storage, backend, cookie)
+}
+
+// newCenterOptions shares replay protection and validation across center backends. newCenterOptions 为不同中心后端统一配置防重放并校验配置。
+func newCenterOptions(store contract.Storage, backend SessionBackend, cookie CookieOptions) (HTTPOptions, error) {
+	replay, err := NewReplayProtection(ReplayProtectionOptions{Storage: store})
 	if err != nil {
 		return HTTPOptions{}, err
 	}
@@ -37,7 +55,9 @@ type Application struct {
 	SecretKey string
 	// ClientSecret optionally authenticates exchange and messages to the center. ClientSecret 是兑换 Ticket 和向中心发送消息时可选的客户端凭据。
 	ClientSecret string
-	// CallbackURL is the exact public login callback. CallbackURL 是精确登记的公开登录回调地址。
+	// Origin is the public application origin for shared-cookie returns. Origin 是模式一登录后直接返回的应用来源。
+	Origin string
+	// CallbackURL is the exact public login callback for patterns two and three. CallbackURL 是模式二、三精确登记的登录回调地址。
 	CallbackURL string
 	// MessageURL optionally pins the application's message receiver. MessageURL 可选，用于固定应用接收消息的地址。
 	MessageURL string
@@ -52,11 +72,14 @@ func (a Application) Registration() (Client, error) {
 	}
 	client := Client{
 		ClientID: a.ClientID, SecretKey: a.SecretKey, ClientSecret: a.ClientSecret, MessageURL: a.MessageURL,
-		RedirectURIs: []string{a.CallbackURL}, RequirePKCE: a.Deployment != DeploymentSharedCookie,
 	}
 	switch a.Deployment {
 	case DeploymentSharedCookie:
+		if a.Origin == "" || a.CallbackURL != "" {
+			return Client{}, configError("Application.Origin", "shared cookies require Origin without CallbackURL", ErrInvalidRedirectURI)
+		}
 		client.SharedCookie = true
+		client.AllowOrigins = []string{a.Origin}
 	case DeploymentSharedStore:
 		client.SharedStore = true
 	case DeploymentHTTP:
@@ -66,6 +89,12 @@ func (a Application) Registration() (Client, error) {
 		client.IndependentCallbackURL = a.LogoutCallbackURL
 	default:
 		return Client{}, configError("Application.Deployment", "select a supported deployment explicitly", ErrModeUnsupported)
+	}
+	if !client.SharedCookie {
+		if a.Origin != "" {
+			return Client{}, configError("Application.Origin", "only shared cookies use Origin", ErrInvalidRedirectURI)
+		}
+		client.RedirectURIs, client.RequirePKCE = []string{a.CallbackURL}, true
 	}
 	if a.Deployment != DeploymentHTTP && a.LogoutCallbackURL != "" {
 		return Client{}, configError("Application.LogoutCallbackURL", "only HTTP deployments register logout callbacks", ErrInvalidCallbackURL)
@@ -80,11 +109,11 @@ func (a Application) Registration() (Client, error) {
 type ApplicationOptions struct {
 	// ServerURL is the public center base URL. ServerURL 是中心公开基础地址。
 	ServerURL string
-	// Storage holds browser state, replay data and any default local HTTP sessions. Storage 保存浏览器状态、防重放数据以及模式三默认本地会话。
+	// Storage holds replay data, browser state in patterns two and three and default local HTTP sessions. Storage 保存防重放数据、模式二和三的浏览器状态以及模式三默认本地会话。
 	Storage contract.Storage
 	// Cookie configures the session cookie, named by ClientID by default in patterns two and three. Cookie 配置会话 Cookie，模式二、三默认按 ClientID 命名。
 	Cookie CookieOptions
-	// StateCookie signs pending browser login state. StateCookie 签名待完成的浏览器登录状态。
+	// StateCookie signs pending browser login state in patterns two and three. StateCookie 签名模式二和三待完成的浏览器登录状态。
 	StateCookie CookieOptions
 	// Sessions shares center data in patterns one and two and defaults to local storage in pattern three. Sessions 在模式一、二必须共享中心数据，模式三默认使用本地存储。
 	Sessions SessionBackend
@@ -103,7 +132,7 @@ func (a Application) NewBrowserClient(options ApplicationOptions) (*BrowserClien
 		return nil, err
 	}
 	if options.Storage == nil {
-		return nil, configError("Application.Storage", "browser state and replay protection require storage", nil)
+		return nil, configError("Application.Storage", "replay protection requires storage", nil)
 	}
 	client := DefaultClientConfig()
 	client.ClientID, client.ClientSecret, client.SecretKey = registration.ClientID, registration.ClientSecret, registration.SecretKey
@@ -132,6 +161,6 @@ func (a Application) NewBrowserClient(options ApplicationOptions) (*BrowserClien
 		Sessions: options.Sessions, MapLoginID: options.MapLoginID,
 	}
 	return cfg.NewBrowserClient(BrowserClientOptions{
-		Storage: options.Storage, CallbackURL: a.CallbackURL, StateCookie: options.StateCookie, PKCE: registration.RequirePKCE,
+		Storage: options.Storage, Origin: a.Origin, CallbackURL: a.CallbackURL, StateCookie: options.StateCookie, PKCE: registration.RequirePKCE,
 	})
 }

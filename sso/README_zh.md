@@ -11,17 +11,17 @@
 | 域名与存储 | 配置值 | 登录与会话 | 本地 Gin 示例 |
 | --- | --- | --- | --- |
 | 一、同主域名、同存储 | `DeploymentSharedCookie` | 可信子域共享中心 Cookie 和会话，无需 Ticket | [共享 Cookie](examples/sharedcookie/README_zh.md) |
-| 二、不同主域名、同存储 | `DeploymentSharedStore` | 在共享协议存储中本地兑换 Ticket，各域独立使用 Cookie，访问时复查中心会话 | [本地兑换](examples/sharedstore/README_zh.md) |
+| 二、不同主域名、同存储 | `DeploymentSharedStore` | 本地兑换 Ticket，各域独立使用 Cookie。轻量后端用一次 GET 获取登录 ID | [本地兑换](examples/sharedstore/README_zh.md) |
 | 三、不同主域名、不同存储 | `DeploymentHTTP` | 通过 HTTP 向中心兑换 Ticket，各应用保存本地会话并接收签名注销通知 | [独立存储](examples/independent/README_zh.md) |
 
 同存储指共享相应的逻辑数据和命名空间。模式二还需共享客户端登记、Ticket 和兑换所需的防重放数据。三种模式都需要登录中心，模式二的 `ExchangeService` 在应用进程内执行，无需单独部署兑换服务。详见[部署方式与混合接入](DEPLOYMENT_MODES_zh.md)。
 
 ## 接入一个应用
 
-1. **约定应用配置**。在中心和应用分别加载同一份 `Application` 配置，包含部署模式、应用 ID、签名密钥和精确的登录回调 URL。模式三还需注销通知 URL。
-2. **启动中心**。用 `NewServer` 配置协议存储，用 `NewCenterOptions` 配置会话和 Cookie。将 `Application.Registration()` 的结果加入 `opts.Clients`，再调用 `NewHTTPServerChecked` 和 `RegisterWithLogin`。业务方提供登录页及身份验证函数。
+1. **约定应用配置**。在中心和应用分别加载同一份 `Application` 配置，包含部署模式、应用 ID、签名密钥，以及模式一的 `Origin` 或模式二、三的精确登录回调 URL。模式三还需注销通知 URL。
+2. **启动中心**。用 `NewServer` 配置协议存储，纯模式二用 `NewSharedStoreCenterOptions` 配置轻量会话，其他部署用 `NewCenterOptions`。将 `Application.Registration()` 的结果加入 `opts.Clients`，再调用 `NewHTTPServerChecked` 和 `RegisterWithLogin`。业务方提供登录页及身份验证函数。
 3. **挂载应用路由**。用 `Application.NewBrowserClient` 提供本模式的存储和 Cookie，调用 `RegisterRoutes`。将 `RequireLogin()` 挂在需要登录的 GET 页面上，通过 `sso.CurrentLoginID(c)` 读取本地账号。业务权限由应用判断。
-4. **验证登录与退出**。从 Alpha 登录，访问 Beta 验证免重复登录。启用 `LogoutOrigin` 后，通过中心确认退出当前浏览器或整个账号。模式二、三还支持只退出一个应用。可选的[资料查询与消息同步](MESSAGES_zh.md)由业务按需启用。
+4. **验证登录与退出**。从 Alpha 登录，访问 Beta 验证免重复登录。启用 `LogoutOrigin` 后，通过中心确认退出当前浏览器。模式二、三可单独退出应用，账号全端退出需要完整会话后端。可选的[资料查询与消息同步](MESSAGES_zh.md)由业务按需启用。
 
 [托管接入代码](CONFIGURATION_zh.md#托管应用初始化)包含中心和应用各自的启动函数。[部署与运维](DEPLOYMENT_zh.md)介绍持久化存储、HTTPS 代理和多副本配置。[完整部署示例](../examples/sso_deployment/README_zh.md)演示如何接入已有的 Auth 会话。
 
@@ -303,13 +303,13 @@ httpSSO.Register(router)
 | `POST /sso/introspect` | 检查 Ticket、共享 Token、远程会话或 OAuth2 Code 是否有效 |
 | `POST /sso/userinfo` | 使用有效凭证读取登录主体、客户端和授权范围 |
 | `POST /sso/revoke` | 撤销 Ticket、共享 Token、远程会话或 OAuth2 Code |
-| `GET/POST /sso/logout` | 启用分范围注销时 GET 显示确认页，POST 确认退出。未启用时沿用账号级注销流程 |
+| `GET/POST /sso/logout` | 启用分范围注销时 GET 显示确认页，POST 确认退出。模式一仅支持确认后退出当前浏览器 |
 
 配置 `HTTPOptions.LoadUser` 或非空 `HTTPOptions.Messages` 后，中心还会注册 `POST /sso/messages`。请求限制见[HTTP 请求大小限制](REQUEST_LIMITS_zh.md)。
 
 ## 单点注销
 
-托管模式一、二通过共享的中心会话感知退出。模式三在兑换时登记应用与中心登录的关联，应用通过签名通知撤销本地会话。显式浏览器和账号退出都要求选中的目标确认。详见[分范围注销](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
+模式一共享中心令牌，轻量模式二按浏览器索引撤销应用令牌。模式三在兑换时登记应用与中心登录的关联，应用通过签名通知撤销本地会话。显式浏览器和账号退出都要求选中的目标确认。详见[分范围注销](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
 
 以下说明适用于手动登记的账号级通知。`DefaultServerOptions()` 和 `DefaultHTTPOptions()` 默认开启 `EnableSLO`，零值结构体不会自动开启。应用可以在授权时携带回调地址。下例仅展示相关字段，实际请求由客户端生成并签名。
 
@@ -415,7 +415,7 @@ go test ./sso/storage/redis/... -v
 
 ## 内置会话后端
 
-应用可以实现 `SessionBackend`，也可以直接使用 `NewSessionBackend`。以下示例在启动时借用应用提供的 `contract.Storage`。单进程可用 `sso.NewMemoryStorage()`。多个进程共享登录态时，需要连接同一逻辑存储并使用相同的 `Namespace`。
+纯模式一请直接参见[共享 Cookie](#共享-cookie)。以下示例适用于完整会话后端。应用可以实现 `SessionBackend`，也可以直接使用 `NewSessionBackend`。以下示例在启动时借用应用提供的 `contract.Storage`。单进程可用 `sso.NewMemoryStorage()`。多个进程共享登录态时，需要连接同一逻辑存储并使用相同的 `Namespace`。
 
 ```go
 sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{
@@ -448,11 +448,11 @@ sso.SetLoginIDCookie(c.Writer, opts.Cookie, session.Token)
 
 ## 共享 Cookie
 
-[双子域 Gin 示例](examples/sharedcookie/README_zh.md)使用 `HTTPServer.LoginHandler` 提交登录，使用 `BrowserClient.SharedSessionHandler` 保护业务页面。下方说明手动接入方式。
+[双子域 Gin 示例](examples/sharedcookie/README_zh.md)使用 `RegisterWithLogin` 挂载自定义登录页和提交处理器，用 `RequireLogin()` 保护业务页面。
 
-模式一在中心和子域应用之间共享签名 Cookie 和认证存储。业务登录成功后，中心用 `sso.SetLoginIDCookie(c.Writer, cookie, session.Token)` 写入后端令牌。应用在受保护请求中调用 `sso.ResolveSessionCookie(c.Request, cookie, sessions)` 读取有效会话。Cookie 签名不提供加密，只在可信子域之间共享，生产环境使用 HTTPS 和 HttpOnly。
+纯模式一由中心 `LoginHandler` 向可信父域写入小写带连字符的 UUID v4 Token。应用在受保护请求中调用 `sso.ResolveSessionCookie(c.Request, cookie, sessions)`，通过一次 GET 读取纯文本 LoginID。有效期由共享存储 TTL 控制，不自动续期，不限制同一账号的登录数量。退出当前浏览器不影响其他浏览器。生产环境使用 HTTPS、Secure 和 HttpOnly。
 
-配置 `HTTPOptions.Sessions` 后，令牌由后端解析和撤销。仅用 `LoginIDFromCookie` 读取无状态登录 ID 的接法不能感知后端撤销。详见[模式一的中心与 Gin 应用配置](DEPLOYMENT_MODES_zh.md)。
+配置父域并留空 Cookie 密钥，`NewCenterOptions` 即使用 `NewSharedCookieBackend`。应用协议密钥仍必填。混合部署使用完整会话后端和签名 Cookie。参见[模式一的中心与 Gin 应用配置](DEPLOYMENT_MODES_zh.md)和[跨语言接入协议](CROSS_LANGUAGE_PROTOCOL_zh.md)。
 
 ## 签名约定
 
@@ -501,7 +501,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 
 密钥选择顺序为：优先使用 `Client.SecretKey`，仅在该字段为空时使用 `ServerOptions.SecretKey`。授权、兑换、凭证检查、用户信息、撤销、注销请求及发往子系统的注销回调都遵循这一规则。验签可额外接受同组的 VerificationKey，但失败时不会再尝试其他组的默认密钥。`ClientSecret` 仍是客户端认证凭据，不会被隐式用作签名密钥。`CheckSign: false` 保持原有行为。
 
-带客户端 ID 的签名请求会读取该客户端当前的注册配置；未知客户端和存储读取失败会被拒绝。同名客户端参数重复时会作为歧义请求拒绝。未提供客户端 ID 时使用全局密钥；如果开启 `AllowAnonymousClient`，则按匿名客户端配置选择密钥。注销仍要求解析出可信的中心登录身份。全部客户端配置独立密钥后可以不设置全局密钥，但中心登录态仍需配置 `Cookie.SecretKey` 或自定义 `LoginIDResolver`；客户端签名密钥不会用于签发中心 Cookie。
+带客户端 ID 的签名请求会读取该客户端当前的注册配置；未知客户端和存储读取失败会被拒绝。同名客户端参数重复时会作为歧义请求拒绝。未提供客户端 ID 时使用全局密钥；如果开启 `AllowAnonymousClient`，则按匿名客户端配置选择密钥。注销仍要求解析出可信的中心登录身份。全部客户端配置独立密钥后可以不设置全局密钥。使用 `NewSharedCookieBackend` 时 Cookie 密钥留空。其他接入方式按需配置 `Cookie.SecretKey` 或自定义 `LoginIDResolver`；客户端签名密钥不会用于签发中心 Cookie。
 
 通过 `RegisterClient` 更新客户端配置后，后续请求和注销回调使用新密钥。轮换时需同步调整该应用的 `ClientConfig.SecretKey`，旧密钥签发的请求将失效。未设置 `SecretKey` 的旧客户端继续使用全局密钥。各应用应配置不同密钥，才能获得客户端之间的签名隔离。
 
@@ -521,7 +521,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 
 | 托管接入 | 用途 |
 | --- | --- |
-| `NewCenterOptions` / `Application.Registration` | 创建中心配置和应用登记信息 |
+| `NewCenterOptions` / `NewSharedStoreCenterOptions` / `Application.Registration` | 创建中心配置和应用登记信息 |
 | `NewHTTPServerChecked` / `HTTPServer.RegisterWithLogin` | 校验并保存登记，挂载 Gin 协议路由和登录页 |
 | `Application.NewBrowserClient` / `BrowserClient.RegisterRoutes` | 组装应用会话、登录回调和退出路由 |
 | `BrowserClient.RequireLogin` / `CurrentLoginID` | 保护 GET 页面，读取应用账号 |

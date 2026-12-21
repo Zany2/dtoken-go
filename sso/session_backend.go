@@ -20,7 +20,7 @@ var ErrSessionRevoked = errors.New("SSO session revoked during login")
 
 // SessionBackendOptions configures isolated authentication sessions on borrowed storage. SessionBackendOptions 配置借用存储上的独立认证会话。
 type SessionBackendOptions struct {
-	// Storage holds session records and account generations, owned by the caller. Storage 由调用方管理，保存会话记录和账号版本。
+	// Storage holds session records and must honor TTLs. Storage 由调用方管理，保存会话记录并负责过期。
 	Storage contract.Storage
 	// Namespace separates authentication domains on the same storage, defaulting to "default". Namespace 隔离同一存储上的认证域，默认为 "default"。
 	Namespace string
@@ -43,22 +43,30 @@ type sessionRecord struct {
 
 // NewSessionBackend builds a storage-backed session provider without registering an Auth or opening a connection. NewSessionBackend 使用已有存储构建会话后端，不注册 Auth 或建立连接。
 func NewSessionBackend(options SessionBackendOptions) (SessionBackend, error) {
+	if err := options.prepare(); err != nil {
+		return nil, err
+	}
+	return &sessionBackend{options: options}, nil
+}
+
+// prepare applies common namespace and lifetime rules to a private copy. prepare 在配置副本中统一校验会话命名空间和有效期。
+func (options *SessionBackendOptions) prepare() error {
 	if options.Storage == nil {
-		return nil, configError("Sessions.Storage", "a session store is required", nil)
+		return configError("Sessions.Storage", "a session store is required", nil)
 	}
 	if options.Namespace == "" {
 		options.Namespace = "default"
 	}
 	if !utf8.ValidString(options.Namespace) || hasConfigWhitespace(options.Namespace) {
-		return nil, configError("Sessions.Namespace", "requires valid UTF-8 without whitespace or controls", nil)
+		return configError("Sessions.Namespace", "requires valid UTF-8 without whitespace or controls", nil)
 	}
 	if options.MaxAge < 0 {
-		return nil, configError("Sessions.MaxAge", "must not be negative", nil)
+		return configError("Sessions.MaxAge", "must not be negative", nil)
 	}
 	if options.MaxAge == 0 {
 		options.MaxAge = 2 * time.Hour
 	}
-	return &sessionBackend{options: options}, nil
+	return nil
 }
 
 // key hides raw tokens and account identifiers from storage keys. key 避免存储键暴露原始令牌和账号标识。

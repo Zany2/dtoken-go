@@ -177,10 +177,10 @@ func TestBrowserRoutes(t *testing.T) {
 func TestRequireLogin(t *testing.T) {
 	cookie := CookieOptions{Domain: "example.com", SecretKey: "shared"}
 	backend := &sharedTestBackend{current: &SessionInfo{Token: "token", LoginID: "alice"}}
-	app := Application{Deployment: DeploymentSharedCookie, ClientID: "portal", SecretKey: "key", CallbackURL: "https://app.example.com/callback"}
+	app := Application{Deployment: DeploymentSharedCookie, ClientID: "portal", SecretKey: "key", Origin: "https://app.example.com"}
 	browser, err := app.NewBrowserClient(ApplicationOptions{
 		ServerURL: "https://login.example.com", Sessions: backend, Cookie: cookie,
-		Storage: NewMemoryStorage(), StateCookie: CookieOptions{SecretKey: "state"},
+		Storage: NewMemoryStorage(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,8 +189,11 @@ func TestRequireLogin(t *testing.T) {
 	if err := browser.RegisterRoutes(router, BrowserRoutes{ApplicationLogout: "/leave"}); !errors.Is(err, ErrLogoutScopeUnsupported) || len(router.Routes()) != 0 {
 		t.Fatalf("shared-cookie terminal logout: %v", err)
 	}
-	if err := browser.RegisterRoutes(router, BrowserRoutes{}); err != nil || len(router.Routes()) != 1 {
-		t.Fatalf("shared-cookie callback: %v", err)
+	if err := browser.RegisterRoutes(router, BrowserRoutes{AccountLogout: "/all"}); !errors.Is(err, ErrLogoutScopeUnsupported) || len(router.Routes()) != 0 {
+		t.Fatalf("shared-cookie account logout: %v", err)
+	}
+	if err := browser.RegisterRoutes(router, BrowserRoutes{}); err != nil || len(router.Routes()) != 0 {
+		t.Fatalf("unexpected shared-cookie routes: %v", err)
 	}
 	calls := 0
 	router.Group("/private", browser.RequireLogin()).Any("/page", func(c *gin.Context) {
@@ -216,6 +219,12 @@ func TestRequireLogin(t *testing.T) {
 		router.ServeHTTP(w, req)
 		if w.Code != tc.status || calls != 1 || (tc.status == 200 && (w.Body.String() == "alice") != tc.signed) {
 			t.Fatalf("%s %s: %d, handler calls: %d", tc.method, tc.path, w.Code, calls)
+		}
+		if tc.status == http.StatusFound {
+			target, err := w.Result().Location()
+			if err != nil || target.Query().Get("redirect") != app.Origin+tc.path || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("expected direct return to registered origin, got %v", target)
+			}
 		}
 	}
 }

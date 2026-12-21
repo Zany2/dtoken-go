@@ -11,17 +11,17 @@ Check whether the sites can share a parent-domain cookie and whether application
 | Domains and storage | Setting | Login and sessions | Local Gin example |
 | --- | --- | --- | --- |
 | 1. Same parent domain, shared storage | `DeploymentSharedCookie` | Trusted subdomains share the center cookie and session. No Ticket is issued. | [Shared cookie](examples/sharedcookie/README.md) |
-| 2. Different parent domains, shared storage | `DeploymentSharedStore` | Redeem Tickets locally against shared protocol storage. Each domain has its own cookie and checks the center session on access. | [Local exchange](examples/sharedstore/README.md) |
+| 2. Different parent domains, shared storage | `DeploymentSharedStore` | Redeem Tickets locally with separate cookies per domain. Lightweight sessions use one GET for the application login ID. | [Local exchange](examples/sharedstore/README.md) |
 | 3. Different parent domains, independent storage | `DeploymentHTTP` | Redeem Tickets over HTTP at the center. Each application owns its sessions and receives signed logout notifications. | [Independent storage](examples/independent/README.md) |
 
 Shared storage requires matching logical data and namespaces. Pattern two also shares registration records, Tickets and exchange replay data. All three use a login center. In pattern two, `ExchangeService` runs inside the application without a separate exchange server. See [deployment patterns and mixed deployments](DEPLOYMENT_MODES.md).
 
 ## Connect an application
 
-1. **Define the application.** Load the same `Application` settings on each side, including deployment, client ID, signing key and exact login callback URL. Pattern three also needs a logout notification URL.
-2. **Start the center.** Configure protocol storage with `NewServer` and sessions and cookies with `NewCenterOptions`. Add the result of `Application.Registration()` to `opts.Clients`, then call `NewHTTPServerChecked` and `RegisterWithLogin`. Supply a login page and an authenticator.
+1. **Define the application.** Load the same `Application` settings on each side, including deployment, client ID, signing key and either `Origin` for pattern one or an exact callback URL for patterns two and three. Pattern three also needs a logout notification URL.
+2. **Start the center.** Configure protocol storage with `NewServer`. Use `NewSharedStoreCenterOptions` for lightweight pattern two or `NewCenterOptions` for other deployments. Add the result of `Application.Registration()` to `opts.Clients`, then call `NewHTTPServerChecked` and `RegisterWithLogin`. Supply a login page and an authenticator.
 3. **Mount application routes.** Supply storage and cookies to `Application.NewBrowserClient`, then call `RegisterRoutes`. Apply `RequireLogin()` to protected GET pages. Read the local identity with `sso.CurrentLoginID(c)` and apply business permissions in the application.
-4. **Verify login and logout.** Sign in at Alpha and visit Beta without signing in again. Set `LogoutOrigin` for confirmed browser and account logout. Patterns two and three also support local logout. Enable [profile queries and messages](MESSAGES.md) as needed.
+4. **Verify login and logout.** Sign in at Alpha and visit Beta without signing in again. Set `LogoutOrigin` for confirmed browser logout. Patterns two and three support local logout. Account logout requires the full session backend. Enable [profile queries and messages](MESSAGES.md) as needed.
 
 The [managed setup](CONFIGURATION.md#managed-application-setup) includes separate center and application functions. See [deployment and operations](DEPLOYMENT.md) for persistent storage, HTTPS proxies and replicas. The [full deployment example](../examples/sso_deployment/README.md) integrates existing Auth sessions.
 
@@ -303,13 +303,13 @@ The center mounts these six protocol endpoints by default.
 | `POST /sso/introspect` | Checks whether a Ticket, shared token, remote session, or OAuth2 Code is active |
 | `POST /sso/userinfo` | Reads login subject, client, and scope information from a valid credential |
 | `POST /sso/revoke` | Revokes a Ticket, shared token, remote session, or OAuth2 Code |
-| `GET/POST /sso/logout` | With scoped logout enabled, GET shows the confirmation form and POST confirms logout. Otherwise the account-level flow applies. |
+| `GET/POST /sso/logout` | With scoped logout enabled, GET shows the confirmation form and POST confirms logout. Pattern one only supports confirmed browser logout. |
 
 Setting `HTTPOptions.LoadUser` or a nonempty `HTTPOptions.Messages` map also registers `POST /sso/messages`. See [HTTP request limits](REQUEST_LIMITS.md).
 
 ## Single Logout
 
-Managed patterns one and two observe logout through the shared center session. Pattern three binds the application to a center login at exchange time and revokes local sessions through signed notifications. Explicit browser and account logout require acknowledgements from all selected targets. See [scoped logout](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+Pattern one shares a center token. Lightweight pattern two revokes indexed application tokens for the current browser. Pattern three binds the application to a center login at exchange time and revokes local sessions through signed notifications. Explicit browser and account logout require acknowledgements from all selected targets. See [scoped logout](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
 
 The following describes manual account-level notifications. `DefaultServerOptions()` and `DefaultHTTPOptions()` enable `EnableSLO`. Zero-valued options leave it disabled. Applications can include a logout callback during authorization. The example shows selected parameters only. Use the client to build and sign the actual request.
 
@@ -415,7 +415,7 @@ go test ./sso/storage/redis/... -v
 
 ## Built-in session backend
 
-Implement `SessionBackend` in the application or use `NewSessionBackend`. The example borrows a `contract.Storage` supplied at startup. Use `sso.NewMemoryStorage()` within one process. To share sessions across processes, use the same logical storage and `Namespace`.
+For standalone pattern one see [Shared cookie](#shared-cookie). The following example uses the full backend. Implement `SessionBackend` in the application or use `NewSessionBackend`. The example borrows a `contract.Storage` supplied at startup. Use `sso.NewMemoryStorage()` within one process. To share sessions across processes, use the same logical storage and `Namespace`.
 
 ```go
 sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{
@@ -448,11 +448,11 @@ sso.SetLoginIDCookie(c.Writer, opts.Cookie, session.Token)
 
 ## Shared Cookie
 
-The [two-subdomain Gin demo](examples/sharedcookie/README.md) uses `HTTPServer.LoginHandler` for login and `BrowserClient.SharedSessionHandler` for protected pages. The following describes manual integration.
+The [two-subdomain Gin demo](examples/sharedcookie/README.md) mounts a custom login page and submit handler with `RegisterWithLogin` and protects pages with `RequireLogin()`.
 
-Pattern one shares a signed cookie and authentication storage across trusted subdomains. After authentication, the center writes the backend token with `sso.SetLoginIDCookie(c.Writer, cookie, session.Token)`. Applications call `sso.ResolveSessionCookie(c.Request, cookie, sessions)` on protected requests. Signing does not encrypt the cookie. Use HTTPS and HttpOnly in production.
+In standalone pattern one, `LoginHandler` sets a lowercase, hyphenated UUID v4 token in a trusted parent-domain cookie. On protected requests, applications call `sso.ResolveSessionCookie(c.Request, cookie, sessions)` to read the plain login ID with one GET. Storage TTL controls expiration. There is no automatic renewal or limit on concurrent logins. Logout affects only the current browser. Use HTTPS, Secure and HttpOnly in production.
 
-With `HTTPOptions.Sessions`, the backend resolves and revokes tokens. Reading a stateless login ID with `LoginIDFromCookie` alone cannot detect backend revocation. See the [center and Gin application setup](DEPLOYMENT_MODES.md).
+With a parent domain and empty cookie keys, `NewCenterOptions` selects `NewSharedCookieBackend`. An application signing key is still required. Mixed deployments use the full session backend and signed cookies. See the [center and Gin application setup](DEPLOYMENT_MODES.md) and [cross-language protocol](CROSS_LANGUAGE_PROTOCOL.md).
 
 ## Signing
 
@@ -501,7 +501,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 
 Signing key selection is `Client.SecretKey` first, then `ServerOptions.SecretKey` when the client key is empty. This applies to authorization, exchange, introspection, userinfo, revocation, logout, and outgoing logout callbacks. Verification may also accept VerificationKey within the selected group; a mismatch never tries fallback keys from another group. `ClientSecret` remains the client authentication credential and is not used as an implicit signing key. `CheckSign: false` retains its existing behavior.
 
-Signed requests with a client ID load that client's current registration; unknown clients and storage failures are rejected. Repeated client parameters are rejected as ambiguous. With no client ID, the server uses the global key, or the anonymous client's key selection when `AllowAnonymousClient` is enabled. Logout still requires a trusted center login identity. Deployments using only dedicated keys may omit the global key, but must configure `Cookie.SecretKey` or a custom `LoginIDResolver` for center login state; client signing keys are never used to sign center cookies.
+Signed requests with a client ID load that client's current registration; unknown clients and storage failures are rejected. Repeated client parameters are rejected as ambiguous. With no client ID, the server uses the global key, or the anonymous client's key selection when `AllowAnonymousClient` is enabled. Logout still requires a trusted center login identity. Deployments using only dedicated keys may omit the global key. Leave cookie keys empty with `NewSharedCookieBackend`. For other backends, configure `Cookie.SecretKey` or a custom `LoginIDResolver` for center login state; client signing keys are never used to sign center cookies.
 
 Updating a client's registration with `RegisterClient` changes the key used by subsequent requests and callbacks. Coordinate the change with that application's `ClientConfig.SecretKey`; previously signed requests stop working after rotation. Clients without `SecretKey` retain the existing global-key behavior. Set different keys for different applications to obtain signature isolation.
 
@@ -521,7 +521,7 @@ For opt-in timestamp checks, nonce deduplication, and operation-bound signatures
 
 | Managed integration | Purpose |
 | --- | --- |
-| `NewCenterOptions` / `Application.Registration` | Create center settings and an application record |
+| `NewCenterOptions` / `NewSharedStoreCenterOptions` / `Application.Registration` | Create center settings and an application record |
 | `NewHTTPServerChecked` / `HTTPServer.RegisterWithLogin` | Validate and persist registrations, mount Gin protocol and login routes |
 | `Application.NewBrowserClient` / `BrowserClient.RegisterRoutes` | Configure application sessions, callbacks and logout routes |
 | `BrowserClient.RequireLogin` / `CurrentLoginID` | Protect GET pages and read the local identity |

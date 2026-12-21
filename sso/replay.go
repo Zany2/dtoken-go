@@ -123,11 +123,48 @@ func (p *ReplayProtection) validate(values url.Values, names ParamNames, action 
 	return nil
 }
 
+// nonceKey encodes tuple boundaries before hashing the signed request identity. nonceKey 在计算签名请求标识摘要前编码各字段边界。
+func (p *ReplayProtection) nonceKey(values url.Values, names ParamNames, action string) string {
+	payload := url.Values{"client": {values.Get(names.Client)}, "action": {action}, "nonce": {values.Get(names.Nonce)}}.Encode()
+	digest := sha256.Sum256([]byte(payload))
+	return p.prefix + hex.EncodeToString(digest[:])
+}
+
+// checkUnused checks an existing claim without consuming the authorization redirect. checkUnused 查询已有占用记录，保留授权回跳的消费机会。
+func (p *ReplayProtection) checkUnused(ctx context.Context, key string) error {
+	existing, err := p.storage.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+	}
+	if existing != nil {
+		return ErrRequestReplayed
+	}
+	return nil
+}
+
 // claim records a nonce only after signature verification and before business effects. claim 仅在验签后、业务操作前记录随机值。
 func (p *ReplayProtection) claim(ctx context.Context, values url.Values, names ParamNames, action string) error {
 	if p == nil {
 		return nil
 	}
+	return p.claimKey(ctx, values, names, action, p.nonceKey(values, names, action))
+}
+
+// claimLogin rechecks the authorization after authentication and reserves only session creation. claimLogin 在认证完成后复查授权，仅占用创建会话的机会。
+func (p *ReplayProtection) claimLogin(ctx context.Context, values url.Values, names ParamNames) (string, error) {
+	if p == nil {
+		return "", nil
+	}
+	key := p.nonceKey(values, names, ActionAuthorize)
+	if err := p.checkUnused(ctx, key); err != nil {
+		return "", err
+	}
+	loginKey := key + ":login"
+	return loginKey, p.claimKey(ctx, values, names, ActionAuthorize, loginKey)
+}
+
+// claimKey rechecks freshness after waiting for ordinary storage and retains the marker across both clock skew windows. claimKey 在普通存储等待锁后复查时效，占用记录覆盖正负时钟偏差窗口。
+func (p *ReplayProtection) claimKey(ctx context.Context, values url.Values, names ParamNames, action, key string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -140,10 +177,6 @@ func (p *ReplayProtection) claim(ctx context.Context, values url.Values, names P
 		return err
 	}
 
-	// Encode tuple boundaries before hashing; future timestamps need a full double window. 编码元组边界后再哈希；未来时间戳需要保留完整的双倍窗口。
-	payload := url.Values{"client": {values.Get(names.Client)}, "action": {action}, "nonce": {values.Get(names.Nonce)}}.Encode()
-	digest := sha256.Sum256([]byte(payload))
-	key := p.prefix + hex.EncodeToString(digest[:])
 	ttl := 2 * p.maxAge
 	if atomic {
 		ok, err := atomicStorage.SetIfAbsent(ctx, key, true, ttl)
@@ -155,12 +188,8 @@ func (p *ReplayProtection) claim(ctx context.Context, values url.Values, names P
 		}
 		return nil
 	}
-	existing, err := p.storage.Get(ctx, key)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
-	}
-	if existing != nil {
-		return ErrRequestReplayed
+	if err := p.checkUnused(ctx, key); err != nil {
+		return err
 	}
 	if err := p.storage.Set(ctx, key, true, ttl); err != nil {
 		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)

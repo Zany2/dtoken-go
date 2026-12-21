@@ -72,6 +72,8 @@ app := sso.NewClientApp(clientConfig)
 
 未登录访问授权入口时只校验签名和时间，不占用 nonce。登录成功回到原链接后，中心在签发凭证及调用 `AuthorizationExtra` 前占用 nonce；再次使用该链接会被拒绝。登录过程超出时间窗口时应从子应用重新发起授权。保护模式不支持把授权 URL 缓存为长期登录入口。
 
+启用防重放后，`LoginHandler` 在身份验证前和成功后检查原授权 nonce 是否已被消费。密码错误时可以重试。通过验证后，中心使用独立的 `:login` 标记限制同一表单重复创建会话，标记与授权 nonce 使用相同的保留时长。创建会话失败且没有返回会话时，中心会尝试清除表单标记。原授权 nonce 仍由最终的授权请求消费。
+
 其他请求在业务处理前占用 nonce，业务失败不会回滚占用。重新调用 `AuthURL`、`SignoutURL`、`ExchangeCredential`、`Introspect`、`UserInfo` 或 `Revoke` 才会生成新请求；原样重发缓存的 URL／请求体仍会被拒绝。生成新 nonce 不能恢复已经消费的 Ticket／Code，响应丢失时需要重新发起登录流程。
 
 中心每次发送注销通知都生成新 nonce。子应用回调处理失败后，同一签名回调仍不能再次执行；中心重新发送的新通知可以执行。注销业务应保持幂等。启用保护后，回调时效统一使用 `ReplayProtectionOptions.MaxAge`；旧的 `LogoutCallbackMaxAge` 只用于未启用保护的回调。

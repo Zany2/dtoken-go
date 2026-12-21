@@ -18,18 +18,21 @@ SSO 独立管理应用注册、授权、凭证兑换和跨应用退出。中心�
 
 [双子域 Gin 示例](examples/sharedcookie/README_zh.md)包含完整表单和业务路由。下面的 `loginPage` 和 `showOrders` 由应用提供，`authenticate` 的签名为 `func(context.Context, string, string) (string, error)`。验证通过返回可信登录 ID，凭据不符返回空 ID 和 nil，业务服务异常返回错误。
 
-中心和应用使用相同的逻辑会话后端 `sessions`，共享 Cookie 的名称、域、路径、签名和轮换密钥。只在全部子域可信时使用本模式。选用自己控制且浏览器允许设置 Cookie 的父域，路径应覆盖中心、应用回调和受保护页面。下面的 `server` 是 SSO 协议服务，两个路由器均为 Gin。协议、共享 Cookie 和各应用的 state 使用独立密钥，生产环境请同时配置[防重放](REPLAY_PROTECTION_zh.md)。
+纯模式一的中心和应用共享 `store`、命名空间和 Cookie 名称、父域、路径。仅在所有子域可信时使用，路径应覆盖授权、注销和业务页面。保留应用请求密钥 `requestKey` 和[防重放](REPLAY_PROTECTION_zh.md)，Cookie 密钥留空。每次登录生成独立的 UUID v4 Token，默认有效期两小时。有效 Token 只需一次 GET 即可读取纯文本 LoginID，访问不会续期。分进程部署时应用用相同存储和命名空间创建 `NewSharedCookieBackend`。详见[跨语言接入协议](CROSS_LANGUAGE_PROTOCOL_zh.md)。下例 `server` 是 SSO 协议服务。
 
 ```go
 cookie := sso.DefaultCookieOptions()
-cookie.Domain, cookie.Secure, cookie.SecretKey = "example.com", true, cookieKey
-const callback = "https://alpha.example.com/sso/callback"
+cookie.Domain, cookie.Secure = "example.com", true
+const appOrigin = "https://alpha.example.com"
 
-opts := sso.DefaultHTTPOptions()
-opts.Cookie, opts.Sessions, opts.LoginPageURL = cookie, sessions, "/login"
-opts.LogoutOrigin, opts.ReplayProtection = "https://center.example.com", replay
+opts, err := sso.NewCenterOptions(sso.SessionBackendOptions{Storage: store, Namespace: "company"}, cookie)
+if err != nil {
+    return err
+}
+opts.LoginPageURL, opts.LogoutOrigin = "/login", "https://center.example.com"
+sessions, replay := opts.Sessions, opts.ReplayProtection
 opts.Clients["alpha"] = sso.Client{
-    SharedCookie: true, RedirectURIs: []string{callback}, SecretKey: requestKey,
+    SharedCookie: true, AllowOrigins: []string{appOrigin}, SecretKey: requestKey,
 }
 center, err := sso.NewHTTPServerChecked(server, opts)
 if err != nil {
@@ -51,24 +54,27 @@ cfg := sso.DeploymentConfig{
         CheckSign: true, SecretKey: requestKey, ReplayProtection: replay,
     },
 }
-browser, err := cfg.NewBrowserClient(sso.BrowserClientOptions{
-    Storage: stateStore, CallbackURL: callback,
-    StateCookie: sso.CookieOptions{SecretKey: stateKey},
-})
+browser, err := cfg.NewBrowserClient(sso.BrowserClientOptions{Origin: appOrigin})
 if err != nil {
     return err
 }
 appRouter := gin.New()
 appRouter.GET("/orders", browser.SharedSessionHandler(showOrders))
-appRouter.GET("/sso/callback", browser.CallbackHandler(nil))
 appRouter.POST("/browser-logout", browser.ScopedLogoutHandler(sso.LogoutScopeBrowser, ""))
-appRouter.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, ""))
 ```
 
-1. `SharedSessionHandler` 在有共享会话时调用 `showOrders(c *gin.Context, loginID string)`。应用自行检查资源权限。未登录时保存原始路径和查询串并跳转中心，存储故障直接报错。自定义流程可使用 `ResolveSessionCookie` 和 `BeginLogin`。
-2. 中心登录页将授权地址 `back` 通过转义后的隐藏字段原样传回。同源 POST 仅提交 `name`、`pwd`、`back` 三个表单字段，使用 `application/x-www-form-urlencoded`，字段名随 `ParamNames` 调整。登录和退出页面应允许浏览器发送同源 Origin，可设置 `Referrer-Policy: same-origin`。提交处理器校验来源、大小、授权地址、配置的签名和回调登记，再调用业务验证并创建会话。已有中心会话时直接恢复授权。使用自定义登录处理器时改由应用调用 `sessions.Create` 并签入 `session.Token`。启用 `Sessions` 时保持 `LoginIDResolver` 和 `CenterLogout` 为空。
-3. 中心检查已登记的应用、固定回调和授权策略，回调只携带 `back` 和 `sign`。签名绑定应用、回调、state 和会话。应用复查会话和签名，再消费浏览器绑定的 state，恢复原路径。回调失败直接报错。整个过程不签发 Ticket、不兑换、不创建子会话，也不使用 PKCE。直接读取会话不会触发中心授权策略。
-4. 应用同源 POST 退出时保留 Cookie，中心按账号调用 `RevokeSessionAccount` 并清除 Cookie。其他子域下次查询时也会失效。共享 Cookie 无法只退出一个子域。按浏览器退出见下方分范围注销。
+1. `SharedSessionHandler` 在有共享会话时调用 `showOrders(c *gin.Context, loginID string)`，由应用检查资源权限。未登录时，`BeginLogin` 将配置的 `Origin` 与原路径、查询串拼接成 `redirect`，随签名授权请求发送给中心。请勿在 URL 中放置敏感数据。存储故障直接报错。自定义流程可使用 `ResolveSessionCookie` 和 `BeginLogin`。
+2. 中心登录页将中心授权地址 `back` 通过转义后的隐藏字段原样传回。同源 POST 仅提交 `name`、`pwd`、`back` 三个表单字段，使用 `application/x-www-form-urlencoded`，字段名随 `ParamNames` 调整。登录和退出页面应允许浏览器发送同源 Origin，可设置 `Referrer-Policy: same-origin`。提交处理器校验来源、大小、授权地址、配置的签名及应用登记的返回来源，再调用业务验证并创建会话。已有中心会话时直接恢复授权。使用自定义登录处理器时改由应用调用 `sessions.Create` ，将原始 `session.Token` 写入共享 HttpOnly Cookie，期限不超过会话期限。`SetLoginIDCookie` 只用于签名格式。启用 `Sessions` 时保持 `LoginIDResolver` 和 `CenterLogout` 为空。
+3. 中心校验返回地址是否属于当前应用的 `AllowOrigins`、共享 Cookie 能否覆盖该地址，并执行防重放检查和授权策略。通过后直接跳回原业务页面，浏览器携带共享 Cookie，应用再次读取共享会话。整个流程无需临时 Cookie、浏览器 state、登录回调、Ticket、PKCE 或子会话。直接读取共享会话不会触发中心授权策略。
+4. 应用同源 POST 发起退出，中心通过 `LogoutOrigin` 校验同源确认表单，按 `RevokeSessionToken` 删除当前 Token 映射并清除 Cookie。当前浏览器的全部子域下次查询时都会失效，其他浏览器不受影响。模式一不提供单应用或账号全端退出。
+
+### 模式一的异常处理
+
+- 受保护页面缺少共享 Cookie、Cookie 无效或过期、会话不存在或已撤销时，`RequireLogin` 和 `SharedSessionHandler` 自动跳转到认证中心。中心也未登录时显示登录页，认证成功后返回原页面。存储故障直接报错。
+- 应用未找到有效会话时，自动授权请求附带 `sharedCookieMiss=1`，不传递 Cookie 值。中心确认登录有效并授权后允许首次返回，若 5 秒内同一会话再次为同一应用和完整返回地址触发该流程，中心返回 409（`ErrSharedLoginLoop`）并保留共享 Cookie。同时打开多个相同页面也可能触发此限制，稍后重新访问即可。若持续出现，请核对各站点的 Cookie 配置、共享存储和会话命名空间。主动调用 `BeginLogin` 不触发此限制。
+- 短期跳转记录使用中心的防重放存储，未启用防重放时使用 SSO Server 的协议存储。多实例部署时，各中心副本应共用相应存储和键前缀。
+- 原业务地址会嵌入授权请求。中心的 `HTTPOptions.RequestLimits.MaxQueryBytes` 默认限制整个编码后的查询串为 8 KiB，包括签名及防重放参数。超限返回 413，不会截断业务参数。可缩短原链接，或按需调整中心及网关的[请求大小限制](REQUEST_LIMITS_zh.md)。
+- 启用防重放时，默认请求有效窗口为 5 分钟，从发起授权时开始计算。登录表单过期后，中心返回 401，用户需从原应用重新发起登录，旧表单不会创建会话。
 
 ## 模式二：共享存储兑换
 
@@ -76,22 +82,31 @@ appRouter.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, ""
 
 [三个主域的 Gin 示例](examples/sharedstore/README_zh.md)使用同一份认证数据和同一份协议数据。两类数据可以使用不同的存储实例。中心通过 `HTTPOptions.Sessions` 读取登录会话，在构造中心前将应用登记为 `SharedStore: true`。应用只读取登记，使用相同的认证命名空间、协议键前缀、编解码、签名规则、授权策略和防重放配置。
 
-下例中的 `peer` 是共享中心协议存储的 `sso.Server`，`exchangeOptions` 使用与中心一致的本地兑换规则，`sessions` 可由 `sso.NewSessionBackend` 创建。把中心登记和应用装配分别放到对应进程。
+纯模式二可用 `NewSharedStoreCenterOptions` 启用轻量会话。以下示例复用中心的 `opts.Sessions`。分进程时，应用用相同认证存储和命名空间创建 `NewSharedStoreBackend`，并为本地兑换配置共享的防重放存储。`peer` 是连接共享协议存储的 `sso.Server`。应用创建浏览器客户端时会自动按 `ClientID` 隔离会话键。
 
 ```go
-opts.LogoutOrigin, opts.ReplayProtection = "https://login.center.test", exchangeOptions.ReplayProtection
+opts, err := sso.NewSharedStoreCenterOptions(
+    sso.SessionBackendOptions{Storage: store, Namespace: "company"},
+    sso.CookieOptions{Secure: true},
+)
+if err != nil {
+    return err
+}
+opts.LogoutOrigin = "https://login.center.test"
 opts.Clients["alpha"] = sso.Client{
     SharedStore: true, RequirePKCE: true, SecretKey: requestKey,
     RedirectURIs: []string{"https://app.alpha.test/sso/callback"},
 }
 
+exchangeOptions := sso.DefaultExchangeOptions()
+exchangeOptions.ReplayProtection = opts.ReplayProtection
 exchange, err := sso.NewExchangeService(peer, exchangeOptions)
 if err != nil {
     return err
 }
 cfg := sso.DeploymentConfig{
-    Deployment: sso.DeploymentSharedStore, Sessions: sessions,
-    Cookie: sso.CookieOptions{Name: "alpha_session", SecretKey: appCookieKey, Secure: true},
+    Deployment: sso.DeploymentSharedStore, Sessions: opts.Sessions,
+    Cookie: sso.CookieOptions{Name: "alpha_session", Secure: true},
     Client: sso.ClientConfig{
         ClientID: "alpha", ServerURL: "https://login.center.test",
         CheckSign: true, SecretKey: requestKey, ExchangeService: exchange,
@@ -109,14 +124,32 @@ router.GET("/orders", browser.SharedSessionHandler(showOrders))
 router.GET("/sso/callback", browser.CallbackHandler(nil))
 router.POST("/leave", browser.ScopedLogoutHandler(sso.LogoutScopeApplication, "/signed-out"))
 router.POST("/browser-logout", browser.ScopedLogoutHandler(sso.LogoutScopeBrowser, ""))
-router.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, ""))
 ```
 
 - `BeginLogin` 设置 `deployment=shared-store`。中心通过一次性 Ticket 传递可信授权，URL 只返回 Ticket 和 state。该类 Ticket 仅由模式二装配的本地兑换路径消费。保留客户端认证、回调绑定、PKCE、策略及防重放校验。兑换失败不会改走 HTTP。
-- `CompleteLogin` 复查中心会话并建立子会话，成功后写入本域 HttpOnly Cookie。保持 `Cookie.Domain` 为空。每个应用使用独立密钥，托管方式不配置 `RegisterCallback` 或登录和退出钩子。子会话受中心授权、应用上限、Cookie 和后端期限共同限制，Ticket 有效期只限制兑换。
-- `SharedSessionHandler` 保护 GET 页面。其他请求使用 `browser.ResolveSession(r)` 核对应用、主体和中心会话，错误应终止请求。应用自行判断资源权限。直接调用底层 `ResolveSessionCookie` 只校验本地记录。
-- 内置会话后端复用中心令牌的存储摘要作关联 ID，中心令牌不会进入 Ticket 或应用。自定义后端在中心会话上提供每次登录独立的 `CenterSessionID`，共享存储侧另实现 `CenterSessionResolver`，返回相同 ID、主体和期限，令牌字段留空。子会话创建和读取必须保留 `SessionGrant`。
-- 本地退出只撤销本应用当前令牌。请提供公开的 `/signed-out` 页面，直接返回受保护页面会复用中心登录。全局退出跳转中心撤销整个账号。其他应用在下次查询时失效。可通过 `ScopedLogoutHandler` 选择浏览器范围。
+- 中心和每个应用分别生成 UUID v4，写入各自的本域 HttpOnly Cookie。保持 `Cookie.Domain` 和会话 Cookie 密钥为空，保留应用协议签名和独立的 `StateCookie.SecretKey`。中心令牌原文不会进入 Ticket 或应用。轻量模式二签发的 Ticket 以 `st1.` 开头，协议存储的票据键和值使用摘要。
+- `CompleteLogin` 在中心登录有效时创建本域会话。`RequireLogin()`、`SharedSessionHandler` 和 `browser.ResolveLoginID(r)` 只读本应用的登录 ID。`browser.ResolveSession(r)` 需要完整会话，会额外读取本应用令牌对应的中心摘要。资源权限由应用判断。
+- 查询托管 Ticket 时，`Introspect` 和 `UserInfo` 会复查原中心会话。即使 Ticket 本身尚未到期，中心登录过期后也会分别返回 `active=false` 和 HTTP 401。存储故障按服务端错误处理。底层 `Server.ValidateTicket` 只检查协议记录、有效期及撤销标记，不能单独确认中心仍处于登录状态。
+- 单应用退出删除当前应用令牌及其关联，返回公开的 `/signed-out` 页面。重新访问受保护页面会复用中心登录。浏览器退出经中心确认后，先关闭本次登录的应用索引，再删除索引内的所有应用会话、中心会话及索引，并作废待兑换的 Ticket。同账号其他浏览器保持在线。
+
+#### 轻量模式二的跨语言会话查询
+
+`H(x)` 表示对 UTF-8 原文计算 SHA-256 并转为小写十六进制。令牌为带连字符的小写 UUID v4。以下花括号表示替换项。业务服务拿到本域会话 Cookie 后只需 GET 下方第一条键。第二条键由认证中心使用。
+
+```text
+dtoken:sso:store:v2:app:{Namespace}:{H(ClientID)}:token:{H(AppToken)} -> LoginID
+dtoken:sso:store:v2:center:{Namespace}:token:{H(CenterToken)}         -> LoginID
+```
+
+应用键直接返回非空 UTF-8 登录 ID，保留前导零。缺失或过期视为未登录。存储错误或数据损坏时停止请求。日常鉴权无需 SDK、JSON 反序列化、额外 TTL 查询或中心 HTTP 请求。跨域登录仍需完成带签名的授权、state 校验和一次性 Ticket 兑换。
+
+登录时，应用键加 `:center` 后缀保存中心令牌摘要，中心键加 `:apps` 后缀保存当前浏览器的应用令牌索引。索引用于登录和退出，键中只使用令牌摘要。会话默认上限两小时，应用令牌取中心剩余 TTL 和应用期限的较短者。查询不续期，`SessionInfo.ExpiresAt` 返回零值。Ticket 有效期只限制兑换。
+
+**提前注销请通过 SSO 退出流程或中心会话后端的 `Revoke` 操作**。直接删除中心键、缩短中心 TTL 或由存储提前淘汰中心记录，无法同步撤销已发出的应用令牌。部署时保证会话和索引按时过期且不被提前淘汰。内置 Redis 和 SSO 内存存储使用条件写入避免并发登记覆盖。自定义存储缺少 `CompareAndSwapBytes` 时只能在同一后端及其副本内串行更新。
+
+从轻量模式二 v1 升级时，认证中心和应用统一切换到 v2，重新登录。旧映射按原 TTL 清理，不能将 v1 的中心摘要当作登录 ID。
+
+需要账号全端退出或混合部署时，继续使用 `NewSessionBackend` 与签名 Cookie。切换到轻量后端时同步更新中心和全部应用，移除账号退出路由，重新发起未完成的登录并让用户重新登录。自定义后端须实现 `CenterSessionResolver`，按每次登录独立的 `CenterSessionID` 返回相同 ID、主体及期限，令牌字段留空。子会话创建和读取须保留 `SessionGrant`。
 
 ### 手动管理会话的底层兑换入口
 
@@ -224,17 +257,17 @@ app.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, ""))
 
 ## 分范围注销和混合部署
 
-同一中心可同时登记共享 Cookie、共享存储和独立存储应用。三种模式均可发起浏览器或账号退出。登录中心用自己的 Cookie 确认用户，客户端不传账号或 Token 作为退出目标。
+混合部署使用 `NewSessionBackend` 和签名 Cookie 维护跨模式关联。三种模式均可发起浏览器退出，中心通过自己的 Cookie 确认用户。
 
 | 应用传给 `ScopedLogoutHandler` 的范围 | 影响 |
 | --- | --- |
 | `LogoutScopeApplication` | 模式二、三只撤销当前应用终端。模式一共享同一 Token，返回 409 |
 | `LogoutScopeBrowser` | 撤销这次中心登录、关联 Ticket 和各应用对应终端，保留同账号其他登录 |
-| `LogoutScopeAccount` | 撤销中心账号会话、账号 SSO 凭证和所有登记的关联终端 |
+| `LogoutScopeAccount` | 使用完整会话的模式二、三可发起，撤销中心账号会话、账号 SSO 凭证和所有登记的关联终端 |
 
-这里的浏览器指一次中心登录生命周期。清空 Cookie 后重新登录会建立新的关联。权限判断仍由应用完成。模式二必须通过 `browser.ResolveSession` 或 `SharedSessionHandler` 复查中心关联。单独读取本地终端记录不足以确认其有效性。
+这里的浏览器指一次中心登录生命周期。清空 Cookie 后重新登录会建立新的关联。轻量模式二按浏览器索引撤销应用令牌。完整后端通过 `browser.ResolveSession` 或 `SharedSessionHandler` 复查中心会话。
 
-中心使用 `DefaultHTTPOptions()`，配置 `Sessions`、签名 Cookie、`CheckSign`、`EnableSLO` 及 `ReplayProtection`。将 `LogoutOrigin` 设为中心公开来源，包含协议和非默认端口，不带路径或尾斜线。应用也要启用签名和防重放。中心会话后端须为每次登录提供独立且稳定的 `CenterSessionID`，并支持按 Token 和账号撤销。
+混合部署的中心使用 `DefaultHTTPOptions()`，配置 `Sessions`、签名 Cookie、`CheckSign`、`EnableSLO` 及 `ReplayProtection`。将 `LogoutOrigin` 设为中心公开来源，包含协议和非默认端口，不带路径或尾斜线。应用也要启用签名和防重放。中心会话后端须为每次登录提供独立且稳定的 `CenterSessionID`，并支持按 Token 和账号撤销。
 
 ```go
 opts.LogoutOrigin = "https://login.center.test"
@@ -247,7 +280,7 @@ opts.Clients["alpha"] = sso.Client{
 }
 ```
 
-仅在独立应用已接入按关联撤销的通知处理器后声明 `BrowserLogout: true`。模式一、二沿用各自的登录登记。非空的全局退出返回路径会与应用回调来源拼接，中心按 `LogoutRedirectURI` 精确匹配。留空则由中心返回 JSON。落地页应公开，避免退出后立即触发登录。
+仅在独立应用已接入按关联撤销的通知处理器后声明 `BrowserLogout: true`。模式一、二沿用各自的登录登记。非空的全局退出返回路径会与应用来源拼接，中心按 `LogoutRedirectURI` 精确匹配。留空则由中心返回 JSON。落地页应公开，避免退出后立即触发登录。
 
 ```go
 app.POST("/sso/notify", browser.LogoutCallbackHandler())
@@ -256,7 +289,7 @@ app.POST("/browser-logout", browser.ScopedLogoutHandler(sso.LogoutScopeBrowser, 
 app.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, "/done"))
 ```
 
-应用同源 POST 生成绑定发起登录的签名链接。中心 GET 只显示确认页，在同源 POST 时重新验证签名、登录关联和一次性随机值。取消确认不会退出任何应用。设置 `LogoutOrigin` 后，中心拒绝无范围的旧注销请求，所有发起端应一起切换。未设置时，原 `LogoutHandler` 和账号级注销顺序保持不变。管理员入口 `LogoutAccount` 仍按原顺序执行。
+应用同源 POST 生成绑定发起登录的签名链接。中心 GET 只显示确认页，在同源 POST 时重新验证签名、登录关联和一次性随机值。取消确认不会退出任何应用。设置 `LogoutOrigin` 后，中心拒绝无范围的旧注销请求，所有发起端应一起切换。模式一退出必须配置 `LogoutOrigin`，不接受旧账号退出请求。管理员入口 `LogoutAccount` 仅适用于支持账号撤销的后端。
 
 浏览器退出前，中心核实目标绑定的登记快照与当前能力。无法归属的旧绑定、未声明能力的目标均阻止退出，不自动升级为账号全端。模式三通知将 `logoutScope`、应用、主体、中心登录关联和授权期限一起签名。中心仅清理匹配的绑定，其他浏览器的关联仍可接收通知。不同域的 Cookie 可能继续存在，应用下次校验时拒绝已撤销的终端。
 

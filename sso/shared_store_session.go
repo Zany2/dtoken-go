@@ -51,7 +51,32 @@ func checkCenterGrant(ctx context.Context, centers CenterSessionResolver, grant 
 	return nil
 }
 
-// ResolveSession returns the authenticated session for this deployment and application, without redirecting. ResolveSession 查询当前部署与应用的有效会话，不触发跳转。
+// ResolveLoginID returns the current subject or an empty string without redirecting. Lightweight pattern two reads only the application mapping. ResolveLoginID 返回当前登录 ID 或空字符串，不触发跳转，轻量模式二仅读取本应用映射。
+func (b *BrowserClient) ResolveLoginID(r *http.Request) (string, error) {
+	if b == nil || b.shared == nil || r == nil {
+		return "", ErrBrowserConfig
+	}
+	backend, ok := b.shared.Sessions.(*uuidSessionBackend)
+	if !ok || backend.clientID == "" {
+		info, err := b.ResolveSession(r)
+		if err != nil || info == nil {
+			return "", err
+		}
+		return info.LoginID, nil
+	}
+
+	cookies := r.CookiesNamed(b.shared.Cookie.Name)
+	if len(cookies) != 1 || !validSharedToken(cookies[0].Value) {
+		return "", r.Context().Err()
+	}
+	id, err := backend.read(r.Context(), backend.tokenPrefix+sessionDigest(cookies[0].Value))
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+	}
+	return id, nil
+}
+
+// ResolveSession returns the authenticated session and its center association without redirecting. ResolveSession 查询当前部署与应用的有效会话及中心关联，不触发跳转。
 func (b *BrowserClient) ResolveSession(r *http.Request) (*SessionInfo, error) {
 	if b == nil || b.shared == nil {
 		return nil, ErrBrowserConfig
@@ -70,7 +95,8 @@ func (b *BrowserClient) ResolveSession(r *http.Request) (*SessionInfo, error) {
 		return nil, ErrSharedSession
 	}
 
-	if b.shared.Deployment == DeploymentHTTP {
+	// Lightweight application tokens are revoked through the browser index. 轻量应用令牌通过浏览器索引统一撤销。
+	if b.shared.Deployment == DeploymentHTTP || usesSharedTokens(b.shared.Sessions) {
 		return info, nil
 	}
 
@@ -195,13 +221,17 @@ func (b *BrowserClient) establishTerminal(c *gin.Context, result *BrowserLoginRe
 	if cookie.MaxAge <= 0 {
 		return ErrSessionRevoked
 	}
-	setLoginCookieUntil(c.Writer, cookie, local.Token, deadline)
+	if usesSharedTokens(cfg.Sessions) {
+		writeSessionCookie(c.Writer, cookie, local.Token, deadline)
+	} else {
+		setLoginCookieUntil(c.Writer, cookie, local.Token, deadline)
+	}
 	result.Identity.LoginID = id
 	result.ExpiresAt = deadline
 	return nil
 }
 
-// logoutTerminal revokes only the application's signed terminal, leaving center logout to the center. logoutTerminal 仅撤销本应用签名终端，中心注销由中心处理。
+// logoutTerminal revokes only this application's terminal. logoutTerminal 仅撤销本应用终端。
 func (b *BrowserClient) logoutTerminal(c *gin.Context) error {
 	cfg := b.shared
 	// Outside the cookie path, a missing token cannot confirm that the terminal is logged out. 路径未覆盖时，缺少令牌不能说明终端已退出。

@@ -11,8 +11,8 @@ Deployment patterns describe domains and authentication storage. Ticket, OAuth2 
 | Scenario | Expected behavior | Regression sources |
 | --- | --- | --- |
 | Center login and sessions | Verified login creates a session. Reads preserve its deadline. A mismatched backend token stops login redirects. | [Login](center_login_test.go), [sessions](session_backend_test.go), [cookie resolution](shared_cookie_test.go) |
-| Same parent domain, shared storage | Two subdomains reuse the center cookie without a Ticket. Single-subdomain logout is rejected. | [Shared cookie](shared_cookie_test.go), [Gin flow](examples/sharedcookie/main_test.go) |
-| Different parent domains, shared storage | Local redemption consumes a Ticket once. Each domain has its own cookie and checks the center session on access. | [Shared storage](shared_store_session_test.go), [Gin flow](examples/sharedstore/main_test.go) |
+| Same parent domain, shared storage | Login returns to the original page and query without a state cookie, callback or Ticket. Both subdomains reuse the center cookie. One GET reads a plain login ID. Logout affects only this browser. | [Token backend](shared_cookie_backend_test.go), [Shared cookie](shared_cookie_test.go), [Gin flow](examples/sharedcookie/main_test.go) |
+| Different parent domains, shared storage | Local redemption consumes a Ticket once. Host-only UUID cookies use one GET for identity. Check concurrent registration and browser logout. Browser logout invalidates pending Tickets. | [Lightweight sessions](shared_store_backend_test.go), [Shared storage](shared_store_session_test.go), [Gin flow](examples/sharedstore/main_test.go) |
 | Different parent domains, independent storage | HTTP exchange maps a local account. Signed logout blocks late callbacks. Out-of-order notifications preserve the longest revocation deadline. | [Independent storage](independent_test.go), [Gin flow](examples/independent/main_test.go) |
 | Mixed deployment | Two browsers on one account exercise application, browser and account logout. Missing acknowledgements or extended grants keep the center session active. | [Scoped logout](scoped_logout_test.go) |
 | Browser and external module | State cookies use the escaped callback path for both issue and deletion. The external consumer logs in and out through Gin. | [Browser](browser_test.go), [external consumer](../.github/scripts/testdata/sso-browser-consumer_test.go) |
@@ -35,7 +35,7 @@ This review was static. The commands above are pending execution. Check cross-do
 Run from the repository root. The first command selects configuration, routing, messaging and logout tests. The second drives the three Gin examples in process. The third compiles marked programs across the repository documentation. Use the commands above for full module coverage.
 
 ```bash
-go test ./sso -run '^Test(ApplicationStartup|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
+go test ./sso -run '^Test(ApplicationStartup|SharedCookie|SharedStore|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
 go test ./sso/examples/... -run '^Test(SharedSites|SharedStoreSites|IndependentSites)$' -count=1
 go run ./.github/scripts/check-docs
 ```

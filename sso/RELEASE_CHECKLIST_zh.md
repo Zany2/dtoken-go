@@ -48,8 +48,8 @@ Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，
 
 | 场景 | 需要记录的验收结果 |
 | --- | --- |
-| [模式一](examples/sharedcookie/README_zh.md) | Alpha 登录后 Beta 直接复用会话，检查共享 Cookie 的域和路径，不签发 Ticket |
-| [模式二](examples/sharedstore/README_zh.md) | Beta 经中心跳转，无二次密码输入，应用本地兑换 Ticket，Alpha 本地退出不影响 Beta |
+| [模式一](examples/sharedcookie/README_zh.md) | Alpha 登录后 Beta 直接复用会话，检查共享 Cookie 的域和路径，确认直跳原路径并保留查询串，无临时 Cookie、登录回调或 Ticket。同一账号在另一浏览器独立登录，确认退出首个浏览器后第二个仍可访问 |
+| [模式二](examples/sharedstore/README_zh.md) | Beta 经中心跳转，无二次密码输入，应用本地兑换 Ticket，Alpha 本地退出不影响 Beta，浏览器退出后两个应用及待兑换 Ticket 均失效 |
 | [模式三](examples/independent/README_zh.md) | 核对两个本地账号和同一中心资料，双浏览器先验证按浏览器退出，再验证账号全端退出 |
 | 浏览器与 HTTPS 代理 | Alpha／Beta 登录、多标签页、Secure／SameSite Cookie、伪造 Origin 拒绝、公开来源和跳转地址保持正确 |
 | Redis 多副本 | 登录发起和回调落在不同副本；重启后会话连续；已消费回调无法再次使用 |
