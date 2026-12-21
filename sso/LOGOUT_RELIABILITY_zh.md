@@ -65,7 +65,18 @@ handler := sso.NewHTTPServer(server, options)
 
 普通通知接口会跳过已移除的应用（`skipped / unregistered`）和没有回调地址的历史绑定（`skipped / no_callback`）。跳过时无法确认应用是否已撤销本地会话。
 
-显式浏览器或账号注销要求所有选定目标确认。投递时发现应用已移除或地址缺失，结果为 `failed`，原因分别为 `unregistered` 或 `no_callback`。中心保留登录和登记。独立应用收到同一关联的乱序通知时，内置后端保留最长撤销期限，永久标记不会被短期通知覆盖。多实例同时写入时仍受存储一致性限制。
+显式浏览器或账号注销要求所有选定目标确认。投递时发现应用已移除或地址缺失，结果为 `failed`，原因分别为 `unregistered` 或 `no_callback`。中心保留登录和登记。
+
+## 多副本登记与清理
+
+每次登记都生成新的 `ClientSession.Revision`，用于区分同一秒、同一回调地址的重复登记。旧记录仍可读取。显式浏览器和账号注销会在撤销前复查通知目标，启用 SLO 的注销还会在清理时复查。若范围内出现新增或更新的绑定，返回 `ErrLogoutTargetsChanged`（HTTP 409），保留当前索引。浏览器注销只清理本次中心登录的绑定，其他登录的绑定和有效期保留。
+
+冲突发生在 `validation` 时，中心尚未执行撤销。若发生在 `cleanup`，先前的撤销已经生效，不能根据 409 推断原会话仍然有效。确认新目标也应退出后，再发起新一轮操作。后台下线进度见 [LogoutAccount](ACCOUNT_LOGOUT_zh.md)。
+
+- 同一内存存储对象和共用 Redis 适配器支持按原值更新单个键。不同进程需共享 Redis 及相同的存储命名空间，所有写入方均须升级。Redis 连接需允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。
+- 中心合并登记时按不同应用的数量复查 `MaxRegisteredClient`。若其他实例在预检与登记之间占满名额，已消费的凭证不会恢复。模式三的内置应用会话后端使用同一条件写入能力。收到乱序或并发通知时，后端保留最长撤销期限，永久标记始终有效。
+- 每次索引或撤销标记更新最多尝试 16 次（含首次）。仅原值冲突触发重读和重算，不重放网络通知、凭证消费或业务钩子。超过上限返回 `ErrStorageUnavailable`，存储报错直接返回。
+- 自定义存储可选实现 `CompareAndSwapBytes(ctx context.Context, key string, expected, next []byte, expiration time.Duration) (bool, error)`。原值匹配时原子替换并返回 `true, nil`，冲突返回 `false, nil`。`expected == nil` 表示键不存在，`next == nil` 表示删除。普通存储沿用实例内互斥和顺序读写，跨实例并发需由应用协调。以上操作不提供跨键事务。
 
 ## HTTP 结果与观察钩子
 
@@ -91,7 +102,7 @@ handler := sso.NewHTTPServer(server, options)
 
 这个例子表示尽力模式完成了中心注销，但 `app-b` 未确认注销。读取结果的应用应使用结构体或可容纳嵌套数据的对象；将整个 `data` 解码为 `map[string]string` 的调用方需要调整。
 
-- `stage` 为 `notifications`、`center_logout`、`credentials`、`cleanup` 或 `complete`，表示停止或完成的阶段。进入后续阶段意味着之前阶段已经返回，但不是跨存储事务完成的保证。
+- `stage` 为 `validation`、`notifications`、`center_logout`、`credentials`、`cleanup` 或 `complete`，表示停止或完成的阶段。显式注销在投递后还会回到 `validation` 复查目标。
 - 每个目标的 `status` 为 `delivered`、`failed`、`skipped` 或 `canceled`，按客户端 ID 排序。
 - `attempts` 包含登记／配置检查的尝试，不含排队；`httpStatus` 记录最后一次尝试收到的 HTTP 状态，无响应时省略。
 - `notifications.complete` 表示没有失败／取消目标，并允许主动跳过，不能据此推断所有应用本地会话均已失效。

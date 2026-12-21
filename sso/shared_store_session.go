@@ -204,6 +204,11 @@ func (b *BrowserClient) establishTerminal(c *gin.Context, result *BrowserLoginRe
 // logoutTerminal revokes only the application's signed terminal, leaving center logout to the center. logoutTerminal 仅撤销本应用签名终端，中心注销由中心处理。
 func (b *BrowserClient) logoutTerminal(c *gin.Context) error {
 	cfg := b.shared
+	// Outside the cookie path, a missing token cannot confirm that the terminal is logged out. 路径未覆盖时，缺少令牌不能说明终端已退出。
+	if !browserCookiePathMatches(c.Request.URL.EscapedPath(), cfg.Cookie.Path) {
+		return ErrBrowserConfig
+	}
+
 	info, err := ResolveSessionCookie(c.Request, cfg.Cookie, cfg.Sessions)
 	if err != nil {
 		return err

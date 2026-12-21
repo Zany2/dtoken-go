@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Zany2/dtoken-go/contract"
 )
 
 // TestLogoutNotificationFreshSignatures verifies retry nonces and current signing keys after rotation. TestLogoutNotificationFreshSignatures 验证重试随机值及轮换后的当前签名密钥。
@@ -110,7 +112,7 @@ func TestLogoutNotificationRechecksRegistration(t *testing.T) {
 
 // logoutReportStorage injects failures in individual logout lifecycle stages. logoutReportStorage 在注销生命周期的不同阶段注入故障。
 type logoutReportStorage struct {
-	*MemoryStorage
+	contract.Storage
 	fail string
 }
 
@@ -119,7 +121,7 @@ func (s *logoutReportStorage) Get(ctx context.Context, key string) (any, error) 
 	if s.fail == "notifications" && strings.Contains(key, ClientSessionKeySuffix) {
 		return nil, errors.New("private-storage-address")
 	}
-	return s.MemoryStorage.Get(ctx, key)
+	return s.Storage.Get(ctx, key)
 }
 
 // Set fails account credential invalidation when requested. Set 按需使账号凭证失效操作失败。
@@ -127,7 +129,7 @@ func (s *logoutReportStorage) Set(ctx context.Context, key string, value any, tt
 	if s.fail == "credentials" {
 		return errors.New("private-storage-address")
 	}
-	return s.MemoryStorage.Set(ctx, key, value, ttl)
+	return s.Storage.Set(ctx, key, value, ttl)
 }
 
 // Delete fails callback-index cleanup when requested. Delete 按需使回调索引清理失败。
@@ -135,14 +137,14 @@ func (s *logoutReportStorage) Delete(ctx context.Context, keys ...string) error 
 	if s.fail == "cleanup" {
 		return errors.New("private-storage-address")
 	}
-	return s.MemoryStorage.Delete(ctx, keys...)
+	return s.Storage.Delete(ctx, keys...)
 }
 
 // TestLogoutNotificationHTTPStages verifies strict/best-effort outcomes, diagnostics, and observer isolation. TestLogoutNotificationHTTPStages 验证严格／尽力结果、阶段诊断与观察钩子隔离。
 func TestLogoutNotificationHTTPStages(t *testing.T) {
 	for _, scenario := range []string{"complete", "callback failure", "best effort", "notifications", "center_logout", "credentials", "cleanup"} {
 		t.Run(scenario, func(t *testing.T) {
-			storage := &logoutReportStorage{MemoryStorage: NewMemoryStorage()}
+			storage := &logoutReportStorage{Storage: NewMemoryStorage()}
 			s := NewServer(WithStorage(storage))
 			defer s.Close()
 			registerNotificationClients(t, s, "app-a")
@@ -254,7 +256,7 @@ func TestLogoutNotificationSkipsAndAuthorization(t *testing.T) {
 	s := NewServer()
 	defer s.Close()
 	registerNotificationClients(t, s, "no-callback", "removed")
-	if err := s.saveClientSession(context.Background(), &ClientSession{ClientID: "no-callback", LoginID: "alice"}); err != nil {
+	if err := s.saveClientSession(context.Background(), &ClientSession{ClientID: "no-callback", LoginID: "alice"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UnregisterClient("removed"); err != nil {

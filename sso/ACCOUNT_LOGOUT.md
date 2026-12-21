@@ -63,7 +63,9 @@ There is no durable job queue, saved target-success progress or automatic backgr
 
 Account generations cover versioned Tickets, authorization codes, shared tokens and remote sessions. Legacy records without a version retain existing compatibility behavior and require separate expiry/migration planning. Trusted low-level issuance APIs do not invoke HTTP policy; account status must also be enforced at those entry points.
 
-Instances sharing storage and prefixes see the same revocation generation and binding index. Operations remain sequential with ordinary storage, without transaction rollback or cross-instance locks. Coordinate strict exclusion against new login through application-owned account state. Logout does not retract business requests already running.
+`LogoutAccount` checks the notification snapshot again at cleanup. A new or renewed binding causes `ErrLogoutTargetsChanged` and leaves the current index intact. `Stage` is `cleanup`, `CenterRevoked` and `CredentialsRevoked` are `true`, and `BindingsCleared` and `Complete` are `false`. Confirm that the operation is still authorized to affect new sessions before starting another account logout.
+
+Instances sharing storage and prefixes see the same revocation generation and binding index. [Conditional writes](LOGOUT_RELIABILITY.md) prevent stale snapshots from overwriting concurrent changes. Operations across keys remain sequential and completed steps are never rolled back. Coordinate strict exclusion against new login through application-owned account state. Logout does not retract business requests already running.
 
 ## Verification status
 

@@ -14,6 +14,9 @@
 | 不同主域名、不同存储 | HTTP 兑换后映射本地账号，签名注销阻止迟到的回调，乱序通知保留最长撤销期限 | [独立存储](independent_test.go)、[Gin 流程](examples/independent/main_test.go) |
 | 混合部署 | 同账号双浏览器分别验证应用、浏览器和账号退出。通知未确认或授权延长时保留中心登录 | [分范围注销](scoped_logout_test.go) |
 | 浏览器及外部模块 | 转义路径上的状态 Cookie 能正确签发和清除，仓库外模块可通过 Gin 完成登录和注销 | [浏览器](browser_test.go)、[独立消费者](../.github/scripts/testdata/sso-browser-consumer_test.go) |
+| 托管配置与 Gin 路由 | 三种模式完成装配，错误配置在启动时返回，路由冲突不会留下部分路由 | [应用初始化](application_test.go)、[路由与登录](gin_routes_test.go) |
+| 消息与用户资料 | 区分中心与本地身份，按应用查询与同步资料，区分账号失效、业务拒绝和服务故障 | [消息与资料](messages_test.go) |
+| 并发登记与注销 | 写入时复查容量，保护重新登记的目标和其他浏览器，乱序通知不会缩短撤销期限 | [绑定与撤销](client_sessions_test.go)、[账号下线](account_logout_test.go) |
 
 以下命令在仓库根目录执行。前两条包含模块内的三个 Gin 示例。最后一条使用临时模块，需要 Bash 和支持竞态检测的 Go 环境。
 
@@ -24,6 +27,20 @@ bash .github/scripts/check-sso-consumer.sh
 ```
 
 本阶段仅做静态复核，以上命令尚未执行。真实浏览器还需检查跨域跳转、Cookie 作用域和双浏览器隔离。Redis 多进程验证需单独执行。
+
+## 托管接入定向检查
+
+在仓库根目录执行以下命令。第一条筛选模块内的配置、路由、消息与注销用例，第二条通过进程内 Gin 请求驱动三个示例，第三条编译仓库中带标记的文档程序。完整回归仍使用上方命令。
+
+```bash
+go test ./sso -run '^Test(ApplicationStartup|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
+go test ./sso/examples/... -run '^Test(SharedSites|SharedStoreSites|IndependentSites)$' -count=1
+go run ./.github/scripts/check-docs
+```
+
+[模式三流程](examples/independent/main_test.go)使用两个独立的 Cookie 容器。应验证同一账号分别登录 Alpha 和 Beta，当前浏览器退出后另一个浏览器仍可访问，重新登录后再执行账号退出，两个浏览器均需重新认证。真实浏览器的 SameSite 和代理行为按[发布验收清单](RELEASE_CHECKLIST_zh.md)单独记录。
+
+`./sso/...` 包含三个模块内示例。Redis 适配器和仓库根目录 `examples/` 下的五个 SSO 示例分别有自己的 `go.mod`，需要单独检查。
 
 ## 发布集成检查
 
@@ -218,7 +235,7 @@ http://localhost:9100/sso/logout
 
 ## Redis 模式验证
 
-真实 Redis 的[多副本生命周期用例](storage/redis/REPLICAS_zh.md)新增四组流程：PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线部分失败后的跨中心恢复。需显式配置 `DTOKEN_REDIS_URL`；CI 的 Redis 步骤对 SSO Redis 模块启用竞态检测。用例不启动示例进程，本轮未执行。
+真实 Redis 的[多副本生命周期用例](storage/redis/REPLICAS_zh.md)包含六组流程，覆盖 PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线失败恢复、单键条件写入和并发登记清理。显式配置 `DTOKEN_REDIS_URL`，允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。CI 的 Redis 步骤启用竞态检测。实际结果待执行。
 
 生产部署建议使用 Redis 存储：
 

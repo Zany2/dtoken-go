@@ -98,6 +98,8 @@ func (e Endpoints) ReplacePrefix(prefix string) Endpoints {
 
 // ParamNames stores conventional SSO parameter names. ParamNames 存储 SSO 约定参数名。
 type ParamNames struct {
+	// Message carries JSON data only on message routes. Message 仅在消息路由中承载 JSON 数据。
+	Message string
 	// LogoutScope identifies the signed logout scope separately from authorization scopes. LogoutScope 指定独立于授权范围的签名注销范围参数。
 	LogoutScope string
 	// GrantExpiresAt names the absolute deadline in independent logout notifications. GrantExpiresAt 指定独立注销通知中的授权截止时间参数。
@@ -163,6 +165,7 @@ type ParamNames struct {
 // DefaultParamNames returns default SSO parameter names. DefaultParamNames 返回默认 SSO 参数名。
 func DefaultParamNames() ParamNames {
 	return ParamNames{
+		Message:              "message",
 		LogoutScope:          "logoutScope",
 		GrantExpiresAt:       "grantExpiresAt",
 		Deployment:           "deployment",
@@ -300,6 +303,9 @@ func normalizeEndpoints(value Endpoints) Endpoints {
 // normalizeParamNames fills omitted fields while preserving explicit values. normalizeParamNames 补齐未设置的参数名并保留显式配置。
 func normalizeParamNames(value ParamNames) ParamNames {
 	defaults := DefaultParamNames()
+	if value.Message == "" {
+		value.Message = defaults.Message
+	}
 	if value.LogoutScope == "" {
 		value.LogoutScope = defaults.LogoutScope
 	}

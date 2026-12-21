@@ -70,14 +70,23 @@ func (h *HTTPServer) writeHTTPResponse(c *gin.Context, status int, response Resp
 	writeJSONBytes(c, status, payload)
 }
 
-// protocolError returns a known public message without calling Error on the supplied diagnostic. protocolError 返回已知公开消息，不调用传入诊断错误的 Error 方法。
-func protocolError(err error) (int, string) {
+// protocolErrorKind selects the public error before encoding a response. protocolErrorKind 在编码响应前选择公开错误分类。
+func protocolErrorKind(err error) (int, error) {
 	for _, entry := range protocolErrors {
 		if errors.Is(err, entry.kind) {
-			return entry.status, entry.kind.Error()
+			return entry.status, entry.kind
 		}
 	}
-	return http.StatusInternalServerError, "SSO operation failed"
+	return http.StatusInternalServerError, nil
+}
+
+// protocolError returns a known public message without calling Error on the supplied diagnostic. protocolError 返回已知公开消息，不调用传入诊断错误的 Error 方法。
+func protocolError(err error) (int, string) {
+	status, kind := protocolErrorKind(err)
+	if kind == nil {
+		return status, "SSO operation failed"
+	}
+	return status, kind.Error()
 }
 
 // statusFromError maps protocol errors using the same precedence as public messages. statusFromError 按与公开消息相同的优先级映射协议错误。

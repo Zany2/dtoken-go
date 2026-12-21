@@ -117,7 +117,7 @@ func TestAccountLogoutRevokesBeforeNotifications(t *testing.T) {
 func TestAccountLogoutFailureStages(t *testing.T) {
 	for _, stage := range []string{"center_logout", "credentials", "notifications", "cleanup"} {
 		t.Run(stage, func(t *testing.T) {
-			storage := &logoutReportStorage{MemoryStorage: NewMemoryStorage()}
+			storage := &logoutReportStorage{Storage: NewMemoryStorage()}
 			s := NewServer(WithStorage(storage))
 			defer s.Close()
 			registerNotificationClients(t, s, "app-a")
@@ -212,14 +212,14 @@ func TestAccountLogoutValidationAndDisabledSLO(t *testing.T) {
 
 // accountCancelStorage simulates cancellation after a successful storage mutation. accountCancelStorage 模拟存储修改成功后发生取消。
 type accountCancelStorage struct {
-	*MemoryStorage
+	contract.Storage
 	stage  string
 	cancel context.CancelFunc
 }
 
 // Set cancels only after writing the account credential generation. Set 仅在写入账号凭证版本后取消。
 func (s *accountCancelStorage) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	err := s.MemoryStorage.Set(ctx, key, value, ttl)
+	err := s.Storage.Set(ctx, key, value, ttl)
 	if err == nil && s.stage == "credentials" && strings.Contains(key, "sso:logout-version:") {
 		s.cancel()
 	}
@@ -228,7 +228,7 @@ func (s *accountCancelStorage) Set(ctx context.Context, key string, value any, t
 
 // Delete cancels after callback-index deletion to verify truthful progress without overall success. Delete 在删除回调索引后取消，验证进度真实且不报告整体成功。
 func (s *accountCancelStorage) Delete(ctx context.Context, keys ...string) error {
-	err := s.MemoryStorage.Delete(ctx, keys...)
+	err := s.Storage.Delete(ctx, keys...)
 	if err == nil && s.stage == "cleanup" {
 		s.cancel()
 	}
@@ -241,7 +241,7 @@ func TestAccountLogoutCancellation(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			storage := &accountCancelStorage{MemoryStorage: NewMemoryStorage(), stage: stage, cancel: cancel}
+			storage := &accountCancelStorage{Storage: NewMemoryStorage(), stage: stage, cancel: cancel}
 			s := NewServer(WithStorage(storage))
 			defer s.Close()
 			registerNotificationClients(t, s, "app-a")

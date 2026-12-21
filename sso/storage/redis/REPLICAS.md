@@ -12,12 +12,14 @@ These integration tests use live Redis, independent connection pools and separat
 | `TestRedisReplicasReplayAndRotation` | Two centers accept a signed authorization exactly once; reconnecting a center retains nonce history; re-signing with a different key cannot bypass replay, and retired signatures do not consume fresh nonces |
 | `TestRedisReplicasBrowserCallback` | All four modes save browser state before the originating connection closes; the failed object returns no identity; replacement replicas recover the flow from Redis and accept exactly one of eight callbacks. Ticket/Code use PKCE |
 | `TestRedisReplicasAccountLogoutRecovery` | Two applications, two accounts and four credential modes; Beta returns 503 after center/credential revocation, retaining retry bindings; a replacement center completes delivery and cleanup, Bob remains valid, and Alice can receive new credentials |
+| `TestRedisReplicasConditionalWrite` | Two connections distinguish empty and missing values, replace with an expiry, reject stale deletion and delete a matching value |
+| `TestRedisReplicasBindingIndex` | Two centers register eight clients concurrently. Renewal at the same URL during delivery causes a cleanup conflict, preserving bindings until a fresh logout completes |
 
 Center/application sessions in the logout test are application-owned Redis markers deleted by actual CenterLogout and callback hooks to verify composition order. Full Auth token and browser session behavior remains covered by the [deployment example](../../../examples/sso_deployment/README.md). Failures close client connections or return 503; tests do not stop Redis or cover partitions, persistence loss or failover.
 
 ## Running
 
-Prepare Redis 6.2+ with GETDEL support and run from the repository root:
+Prepare Redis 6.2+ with `GETDEL` and allow the test connections to use `WATCH`, `UNWATCH`, `MULTI` and `EXEC` for conditional writes. Run the following commands from the repository root.
 
 ```powershell
 $env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'

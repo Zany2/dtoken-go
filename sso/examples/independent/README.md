@@ -2,6 +2,8 @@
 
 Each site owns its cookie. Only the center stores Tickets. Each application maintains independent sessions and receives signed logout notifications. Tickets are redeemed over HTTP with PKCE, signing and replay protection. One process runs three loopback-only Gin sites with in-memory data that resets on restart.
 
+After login, follow the profile link. Each application's `/profile` shows its own local account alongside center account `demo-1001` and display name `Demo`. Only this page [requests a profile from the center](../../MESSAGES.md).
+
 Add this line to the local hosts file.
 
 ```text

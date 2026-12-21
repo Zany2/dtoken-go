@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -51,11 +52,13 @@ func TestCenterLoginHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	makeBack := func(redirect string) string {
-		query := url.Values{"client": {"alpha"}, "redirect": {redirect}, "deployment": {"shared-cookie"}, "return": {strings.Repeat("A", 26)}}
+	makeBack := func(redirect, state string) string {
+		query := url.Values{"client": {"alpha"}, "redirect": {redirect}, "deployment": {"shared-cookie"}, "return": {state}}
 		return opts.Endpoints.Authorize + "?" + NewSignerWithParams(opts.SecretKey, opts.Params).AttachSign(query).Encode()
 	}
-	back := makeBack(callback)
+	firstState := strings.Repeat("A", 26)
+	back := makeBack(callback, firstState)
+	secondBack := makeBack(callback, strings.Repeat("B", 26))
 	form := func(target string) string {
 		return url.Values{"username": {"alice"}, "password": {"private-value"}, "return": {target}}.Encode()
 	}
@@ -90,7 +93,7 @@ func TestCenterLoginHandler(t *testing.T) {
 	submit(login, body+strings.Repeat("x", 1025), 413, nil)
 	submit(login, form("//outside.example/"), 400, nil)
 	submit(login, form("/sso/logout?client=alpha"), 400, nil)
-	submit(login, form(makeBack("https://alpha.example.com/other")), 400, nil)
+	submit(login, form(makeBack("https://alpha.example.com/other", firstState)), 400, nil)
 	submit(login, form(back+"&extra=changed"), 401, nil)
 	if calls != 0 {
 		t.Fatal("invalid request reached business authentication")
@@ -109,7 +112,17 @@ func TestCenterLoginHandler(t *testing.T) {
 	if w.Header().Get("Location") != back || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure {
 		t.Fatal("missing signed session or original target")
 	}
-	withCookie := func(r *http.Request) { r.AddCookie(cookies[0]) }
+	// Both tabs share the browser's cookie jar but keep different authorization requests. 两个标签页共享浏览器 Cookie，各自保留原授权请求。
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar.SetCookies(httptest.NewRequest(http.MethodPost, origin+"/login", nil).URL, cookies)
+	withCookie := func(r *http.Request) {
+		for _, cookie := range jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+	}
 	r := httptest.NewRequest(http.MethodGet, origin+back, nil)
 	withCookie(r)
 	info, err := h.centerSession(r)
@@ -117,13 +130,41 @@ func TestCenterLoginHandler(t *testing.T) {
 		t.Fatalf("unverified identity: %v", err)
 	}
 	before := calls
-	if existing := submit(login, body, 303, withCookie); len(existing.Result().Cookies()) != 0 || calls != before {
-		t.Fatal("recreated active session")
+	existing := submit(login, form(secondBack), 303, withCookie)
+	if len(existing.Result().Cookies()) != 0 || calls != before || existing.Header().Get("Location") != secondBack {
+		t.Fatal("second tab recreated the session or lost its authorization request")
 	}
 	store.fail = "get"
 	submit(login, body, 500, withCookie)
 	if calls != before {
 		t.Fatal("storage failure triggered authentication")
+	}
+}
+
+// TestCenterLoginCookiePath checks both public endpoints behind a gateway. TestCenterLoginCookiePath 检查网关下授权和注销两个公开端点的 Cookie 路径。
+func TestCenterLoginCookiePath(t *testing.T) {
+	server := NewServer()
+	defer server.Close()
+	opts := DefaultHTTPOptions()
+	opts.Sessions = deploymentTestBackend{}
+	opts.LoginPageURL = "/gateway/login"
+	opts.Cookie = CookieOptions{SecretKey: "cookie-key", Path: "/gateway/sso"}
+	authenticate := func(context.Context, string, string) (string, error) { return "", nil }
+	for _, path := range []string{"/sso/logout", "/exit"} {
+		opts.Endpoints.Logout = path
+		h, err := NewHTTPServerChecked(server, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		login, err := h.LoginHandler("https://center.example.com/gateway", authenticate)
+		if path == "/exit" {
+			var detail *ConfigurationError
+			if login != nil || !errors.As(err, &detail) || detail.Field != "LoginHandler.Cookie" {
+				t.Fatalf("uncovered logout endpoint: %v", err)
+			}
+		} else if err != nil || login == nil {
+			t.Fatalf("covered logout endpoint: %v", err)
+		}
 	}
 }
 
@@ -150,6 +191,10 @@ func TestSharedSessionHandlerFailures(t *testing.T) {
 	check("POST", "/sso/page", 405)
 	check("GET", "/outside", 500)
 	check("GET", "/sso/page", 500)
+	for _, cause := range []error{ErrSessionRevoked, ErrSharedSession, ErrInvalidRequest} {
+		backend.failure = errors.Join(errors.New("private failure"), cause)
+		check("GET", "/sso/page", 500)
+	}
 	backend.failure = nil
 	backend.current = &SessionInfo{LoginID: "alice", Token: "token", ExpiresAt: time.Now().Add(time.Minute), Grant: &SessionGrant{ClientID: "beta"}}
 	check("GET", "/sso/page", 401)

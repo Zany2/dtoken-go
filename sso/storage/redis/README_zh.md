@@ -6,6 +6,8 @@
 
 基础 `sso.NewServer()` 使用进程内的内存存储。多个 SSO 实例需要共享客户端和凭证时，应使用 Redis。本适配器通过 `GETDEL` 原子消费 Ticket 和 OAuth2 Code，要求 Redis 6.2 或更高版本。
 
+共享注销绑定和模式三撤销标记时，所有写入方需使用支持 `CompareAndSwapBytes` 的公共 Redis 组件，并对同一组数据使用相同的命名空间。除了常规读写，还需允许 `WATCH`、`UNWATCH`、`MULTI` 和 `EXEC`。条件写入失败不会自动降级为无条件覆盖。详见[注销可靠性](../../LOGOUT_RELIABILITY_zh.md)。
+
 本模块要求 Go 1.25 或更高版本；通过仓库 `go.work` 开发时要求 Go 1.27 或更高版本。依赖路径和发布版本约定见[模块迁移指南](../../../docs/design/module-migration_zh.md)。
 
 ## 构造器选择
@@ -83,6 +85,6 @@ defer server.Close()
 
 ## 验证
 
-新增[多副本生命周期验收](REPLICAS_zh.md)：使用独立 Redis 连接覆盖一次性凭证竞争、共享 nonce、签名轮换、四种模式的跨副本浏览器回调，以及账号下线失败后的重连恢复。源码已补齐，尚未执行。
+[多副本生命周期验收](REPLICAS_zh.md)使用独立连接检查一次性凭证、共享 nonce、签名轮换、四类凭证的浏览器回调、账号下线恢复、条件写入和并发登记清理。实际结果待验证。
 
 Redis 集成测试读取 `DTOKEN_REDIS_URL`；未设置时，仅跳过需要真实 Redis 的测试，构造器和所有权测试仍可在无 Redis 的环境中运行。集成测试每次运行使用独立的键前缀，并在关闭连接前清理测试记录。验证方式见 [SSO 测试指南](../../TESTING_zh.md)。

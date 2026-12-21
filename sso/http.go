@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -33,6 +34,12 @@ type CredentialActiveFunc func(r *http.Request, credential CredentialInfo) (bool
 
 // HTTPOptions defines standalone HTTP protocol behavior for SSO. HTTPOptions 定义独立 HTTP 协议层行为。
 type HTTPOptions struct {
+	// Messages dispatches named application messages at the center. Messages 按名称分派应用发给中心的消息。
+	Messages map[string]MessageHandler
+	// LoadUser selects profile fields for one application and center account. LoadUser 为指定应用和中心账号选择可见资料字段。
+	LoadUser func(ctx context.Context, clientID, centerID string) (map[string]any, error)
+	// MessageHTTPClient customizes outbound application messages. MessageHTTPClient 自定义中心向应用发送消息的 HTTP 客户端。
+	MessageHTTPClient *http.Client
 	// LogoutOrigin enables scoped confirmation at the configured public center origin. LogoutOrigin 在配置的中心公开来源启用分范围注销确认。
 	LogoutOrigin string
 	// Sessions resolves signed session tokens and revokes center accounts. Sessions 解析签名 Cookie 内的会话令牌并撤销中心账号会话。
@@ -110,8 +117,9 @@ func NewHTTPServer(server *Server, options HTTPOptions) *HTTPServer {
 		options.ServerOptions.MaxRegisteredClient = defaults.ServerOptions.MaxRegisteredClient
 	}
 	options.Cookie = normalizeCookieOptions(options.Cookie)
+	options.Messages = maps.Clone(options.Messages)
 	handler := &HTTPServer{server: server, options: options}
-	if err := options.validateSessions(); err != nil {
+	if err := options.validateSessions(options.sortedClientKeys()); err != nil {
 		handler.initErr = err
 		return handler
 	}
@@ -131,7 +139,7 @@ func NewHTTPServer(server *Server, options HTTPOptions) *HTTPServer {
 		handler.initErr = configError("ExchangeEnricher", "cannot combine with EnrichExchangeResult", nil)
 		return handler
 	}
-	if err := options.Endpoints.Validate(); err != nil {
+	if err := options.validateMessages(); err != nil {
 		handler.initErr = err
 		return handler
 	}
@@ -181,22 +189,15 @@ func (h *HTTPServer) Register(routes gin.IRoutes) {
 	if h == nil || routes == nil || h.server == nil || h.server.storage == nil || h.server.serializer == nil {
 		return
 	}
-	endpoints := h.options.Endpoints
-	if err := endpoints.Validate(); err != nil {
+	if err := h.options.Endpoints.validateCenter(h.options.receivesMessages()); err != nil {
 		return
 	}
 
 	// Gin matches decoded paths. Keep method checks in each handler for protocol-specific 405 responses. Gin 匹配解码路径，各处理器保留方法检查以返回协议规定的 405 响应。
-	register := func(endpoint string, handler gin.HandlerFunc) {
-		path, _ := url.PathUnescape(endpoint)
-		routes.Any(path, handler)
+	for _, route := range h.centerRoutes() {
+		path, _ := url.PathUnescape(route.path)
+		routes.Match(route.methods(), path, route.handler)
 	}
-	register(endpoints.Authorize, h.HandleAuthorize)
-	register(endpoints.Token, h.HandleToken)
-	register(endpoints.Introspect, h.HandleIntrospect)
-	register(endpoints.UserInfo, h.HandleUserInfo)
-	register(endpoints.Revoke, h.HandleRevoke)
-	register(endpoints.Logout, h.HandleLogout)
 }
 
 // Handler returns a standalone Gin engine with the center routes. Handler 返回挂载中心路由的独立 Gin 引擎。
@@ -435,7 +436,7 @@ func (h *HTTPServer) registerClientSession(ctx context.Context, loginID, clientI
 	if err := h.checkClientSessionLimit(ctx, loginID, clientID); err != nil {
 		return nil, err
 	}
-	return h.server.RegisterClientSession(ctx, loginID, clientID, callbackURL)
+	return h.server.registerClientSession(ctx, loginID, clientID, callbackURL, nil, h.options.MaxRegisteredClient)
 }
 
 // checkClientSessionLimit checks capacity while the caller holds clientSessionMu. checkClientSessionLimit 在调用方持有 clientSessionMu 时检查容量。

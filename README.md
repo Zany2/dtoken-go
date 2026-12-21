@@ -336,8 +336,11 @@ Maintainers can start with [architecture](docs/design/architecture.md), then use
 | [examples/gin](examples/gin/) | Gin middleware, login checks, and role checks |
 | [examples/sso_gin_server](examples/sso_gin_server/) | Gin SSO login-center example |
 | [examples/sso_gin_client](examples/sso_gin_client/) | Gin SSO client-app example |
-| [examples/sso_server](examples/sso_server/) | net/http SSO login-center example |
-| [examples/sso_client](examples/sso_client/) | net/http SSO client-app example |
+| [examples/sso_server](examples/sso_server/) | Basic Gin SSO login center |
+| [examples/sso_client](examples/sso_client/) | Basic Gin SSO application |
+| [sso/examples/sharedcookie](sso/examples/sharedcookie/README.md) | Pattern 1. Subdomains share a parent-domain cookie and session storage |
+| [sso/examples/sharedstore](sso/examples/sharedstore/README.md) | Pattern 2. Separate domains exchange Tickets locally using shared storage |
+| [sso/examples/independent](sso/examples/independent/README.md) | Pattern 3. Separate domains and stores use HTTP for Ticket exchange, profiles and logout notifications |
 | [examples/sso_deployment](examples/sso_deployment/README.md) | Complete signed SSO center and multiple apps, Redis, PKCE, replay protection, and deployment guide |
 | [examples/echo](examples/echo/) | Echo framework integration example |
 | [examples/fiber](examples/fiber/) | Fiber framework integration example |
