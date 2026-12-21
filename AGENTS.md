@@ -64,6 +64,13 @@ Examples:
 - Root package functions select the default namespace; AuthType(name) resolves the selected namespace on each operation. Root default functions and AuthType selectors share one registry. HTTP registry lookup requires WithManagerResolver(dtoken.GetManager); otherwise inject a concrete instance with WithAuth. Drain application requests before CloseAll; the library does not install signal handlers.
 - Add optional components in their component packages. Frameworks do not re-export component constructors or global functions. Maintain shared HTTP exports through the Gin integration export generator and grouped request forwarding through integration_facade_architecture_test.go.
 
+## Git Branch Naming
+
+- Follow the branch naming conventions in [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#branch-naming--分支命名). 遵循贡献指南中的分支命名约定。
+- Keep `main` and `develop` as the long-lived branches. Use `feature/`, `fix/`, `hotfix/`, `refactor/`, or `docs/` with lowercase English task names separated by hyphens. 保留 `main` 与 `develop` 长期分支，任务分支按类型使用前缀，名称使用英文小写和连字符。
+- Use `release/v<version>` for release preparation and `archive/<description>-YYYYMMDD` for historical snapshots. Preserve existing archive names and Dependabot-generated names. 发布准备使用版本号，历史归档使用描述与日期，保留已有归档和 Dependabot 自动分支名称。
+- Check the active worktree and branch before editing, including when another chat maintains SSO. 编辑前核对实际 worktree 与分支，包括由其他对话维护 SSO 的情况。
+
 ## Go Coding Rules
 
 - Match existing package style and naming.

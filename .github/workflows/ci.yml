@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop, architecture-refactor]
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
     inputs:

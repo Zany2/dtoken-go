@@ -14,9 +14,9 @@
 
 ## Activation / 生效方式
 
-Merge the templates and Dependabot configuration into the repository's default branch. CI runs on pushes to `main`, `develop`, and `architecture-refactor`, on pull requests, and through manual dispatch. It reads the Go version and module list from `go.work`, enabling `jsonv2` for its codec module.
+Merge the templates and Dependabot configuration into the repository's default branch. CI runs on pushes to `main` and `develop`, on pull requests, and through manual dispatch. Task branches are checked through pull requests or manual dispatch. It reads the Go version and module list from `go.work`, enabling `jsonv2` for its codec module. See [branch naming](CONTRIBUTING.md#branch-naming--分支命名) for branch conventions.
 
-将模板与 Dependabot 配置合并到仓库默认分支后生效。CI 在推送到 `main`、`develop`、`architecture-refactor`，提交 PR 或手动触发时执行。工作流从 `go.work` 读取 Go 版本和模块列表，为 JSON v2 编解码模块启用实验特性。
+将模板与 Dependabot 配置合并到仓库默认分支后生效。CI 在推送到 `main`、`develop`，提交 PR 或手动触发时执行，任务分支通过 PR 或手动触发检查。工作流从 `go.work` 读取 Go 版本和模块列表，为 JSON v2 编解码模块启用实验特性。分支约定见[分支命名](CONTRIBUTING.md#branch-naming--分支命名)。
 
 Dependabot checks all module directory groups weekly, limits Go update PRs to five and Actions update PRs to three, and groups minor/patch Go updates. Repository-internal module versions remain coordinated by releases. Review update PRs using the same compatibility checks as other changes.
 
