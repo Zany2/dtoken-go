@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+// usesLocalExchange keeps startup checks and credential routing in sync. usesLocalExchange 让启动校验和实际兑换使用同一路径。
+func (c ClientConfig) usesLocalExchange() bool {
+	return c.ExchangeService != nil || c.SharedStoreServer != nil && !c.UseHTTPCheck
+}
+
 // exchangeRequest shares authentication, request limits, policy, and consumption between HTTP and shared-store clients. exchangeRequest 为 HTTP 和共享存储客户端复用认证、请求限制、策略及消费流程。
 func (h *HTTPServer) exchangeRequest(r *http.Request) (*TicketExchangeResult, error) {
 	return h.exchangeRequestWithSessions(r, nil, true)
@@ -33,10 +38,10 @@ func (h *HTTPServer) exchangeRequestWithSessions(r *http.Request, centers Center
 	if _, exists := r.URL.Query()[h.options.Params.CodeVerifier]; exists {
 		return nil, ErrInvalidPKCE
 	}
-	if err := h.verifyRequest(r.Context(), r.Form, ActionToken, true); err != nil {
+	core := h.exchangeCore(r)
+	if err := core.verifyRequest(r.Context(), r.Form, ActionToken, true); err != nil {
 		return nil, err
 	}
-	core := h.exchangeCore(r)
 	core.centers = centers
 	if remote && h.options.CheckSign && h.options.EnableSLO {
 		core.httpCenters, _ = h.options.Sessions.(CenterSessionResolver)

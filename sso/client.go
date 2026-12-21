@@ -26,9 +26,9 @@ type ClientConfig struct {
 	ClientSecret string
 	// ServerURL stores an absolute HTTP(S) base URL without credentials, query, or fragment. ServerURL 存储不含凭据、查询串和片段的 HTTP(S) 绝对基础地址。
 	ServerURL string
-	// LoginURL stores current client login URL. LoginURL 存储当前客户端登录地址。
+	// LoginURL is reserved. Register the login route in the application. LoginURL 为预留字段，登录路由由应用注册。
 	LoginURL string
-	// LogoutCallbackURL stores current client logout callback URL. LogoutCallbackURL 存储当前客户端注销回调地址。
+	// LogoutCallbackURL stores the query-free logout notification URL. LogoutCallbackURL 存储不含查询串的注销通知地址。
 	LogoutCallbackURL string
 	// UseHTTPCheck forces HTTP exchange even when SharedStoreServer is configured. UseHTTPCheck 即使配置 SharedStoreServer 也强制通过 HTTP 兑换。
 	UseHTTPCheck bool
@@ -36,7 +36,7 @@ type ClientConfig struct {
 	SharedStoreServer *HTTPServer
 	// ExchangeService borrows a local exchange core without HTTP adapters; conflicts with SharedStoreServer and UseHTTPCheck. ExchangeService 借用无需 HTTP 适配的本地兑换核心，与 SharedStoreServer 及 UseHTTPCheck 互斥。
 	ExchangeService *ExchangeService
-	// EnableSLO enables single logout. EnableSLO 启用单点注销。
+	// EnableSLO is reserved on the client. RegisterCallback controls callback registration. 客户端 EnableSLO 为预留字段，回调登记由 RegisterCallback 控制。
 	EnableSLO bool
 	// RegisterCallback sends the logout callback URL during authorization and credential exchange. RegisterCallback 在授权和凭证兑换时发送注销回调地址。
 	RegisterCallback bool
@@ -117,6 +117,11 @@ type LogoutCallbackFunc func(r *http.Request, callback LogoutCallback) error
 
 // NewClientApp creates an SSO client helper. NewClientApp 创建 SSO 客户端辅助对象。
 func NewClientApp(cfg ClientConfig) *ClientApp {
+	return &ClientApp{config: normalizeClientConfig(cfg)}
+}
+
+// normalizeClientConfig fills omitted fields without changing explicit boolean choices. normalizeClientConfig 补齐省略的字段，保留显式布尔选项。
+func normalizeClientConfig(cfg ClientConfig) ClientConfig {
 	defaults := DefaultClientConfig()
 	cfg.RequestLimits = normalizeRequestLimits(cfg.RequestLimits)
 	if cfg.Mode == "" {
@@ -130,7 +135,7 @@ func NewClientApp(cfg ClientConfig) *ClientApp {
 	if cfg.MaxResponseBytes <= 0 {
 		cfg.MaxResponseBytes = defaults.MaxResponseBytes
 	}
-	return &ClientApp{config: cfg}
+	return cfg
 }
 
 // Config returns client config. Config 返回客户端配置。
@@ -247,7 +252,7 @@ func (c *ClientApp) ExchangeCredential(ctx context.Context, req CredentialReques
 		values.Set(c.config.Params.Callback, c.config.LogoutCallbackURL)
 	}
 	var result TicketExchangeResult
-	if c.config.ExchangeService != nil || c.config.SharedStoreServer != nil && !c.config.UseHTTPCheck {
+	if c.config.usesLocalExchange() {
 		shared, err := c.exchangeSharedStore(ctx, values)
 		if err != nil {
 			return nil, err
@@ -524,13 +529,17 @@ func (c *ClientApp) postForm(ctx context.Context, path, action string, values ur
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), strings.NewReader(values.Encode()))
+	return postSignedForm(ctx, target.String(), action, values, c.config.HTTPClient, c.config.MaxResponseBytes, out)
+}
+
+// postSignedForm shares bounded response handling across both directions. postSignedForm 在双向请求中共用有限大小的响应处理逻辑。
+func postSignedForm(ctx context.Context, target, action string, values url.Values, client *http.Client, limit int64, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(values.Encode()))
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := c.config.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
@@ -550,7 +559,6 @@ func (c *ClientApp) postForm(ctx context.Context, path, action string, values ur
 	defer response.Body.Close()
 
 	// Bound actual body bytes, including bodies decoded by the transport; Content-Length is not authoritative. 限制实际响应体字节，包括传输层解压后的内容，不依赖 Content-Length。
-	limit := c.config.MaxResponseBytes
 	payload, err := io.ReadAll(io.LimitReader(response.Body, limit))
 	if err != nil {
 		return err
@@ -569,7 +577,9 @@ func (c *ClientApp) postForm(ctx context.Context, path, action string, values ur
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	message := action == actionToCenter || action == actionToClient
+	failed := response.StatusCode < 200 || response.StatusCode >= 300
+	if failed && !message {
 		return fmt.Errorf("sso request failed with status %d: %s", response.StatusCode, string(payload))
 	}
 
@@ -578,8 +588,18 @@ func (c *ClientApp) postForm(ctx context.Context, path, action string, values ur
 		Code    *int            `json:"code"`
 		Message string          `json:"message"`
 		Data    json.RawMessage `json:"data"`
+		Extra   json.RawMessage `json:"extra"`
 	}
-	if err = json.Unmarshal(payload, &body); err != nil {
+	err = json.Unmarshal(payload, &body)
+	if message {
+		if err != nil || body.Code == nil {
+			return &MessageError{StatusCode: response.StatusCode}
+		}
+		if failed || *body.Code != 0 {
+			return newMessageError(response.StatusCode, *body.Code, body.Extra)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if body.Code == nil {

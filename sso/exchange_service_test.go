@@ -190,6 +190,62 @@ func TestExchangeServiceHookFailure(t *testing.T) {
 	}
 }
 
+// TestLocalExchangeRequirements checks both local adapters before browser login or credential consumption. TestLocalExchangeRequirements 在浏览器登录或凭证消费前检查两种本地兑换入口。
+func TestLocalExchangeRequirements(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "service", true: "adapter"}[legacy], func(t *testing.T) {
+			setup := directExchangeTestClient
+			if legacy {
+				setup = sharedStoreTestClient
+			}
+			issuer, app, client := setup(t, ModeTicket, false)
+			req := sharedStoreCredential(t, issuer, app, client)
+			cfg := app.Config()
+			// The local exchange service never reads the HTTP message payload field. 本地兑换服务不会读取 HTTP 消息负载字段。
+			cfg.Params.Message = "profilePayload"
+			app, err := NewClientAppChecked(cfg)
+			if err != nil || app.Config().Params.Message != cfg.Params.Message {
+				t.Fatalf("message field changed local exchange configuration: %v", err)
+			}
+			cfg.RegisterCallback = false
+			cfg.ReplayProtection = nil
+			deployment := DeploymentConfig{
+				Deployment: DeploymentSharedStore,
+				Sessions:   testSessionBackend(t, NewMemoryStorage(), "company"),
+				Cookie:     CookieOptions{SecretKey: "cookie-key"},
+			}
+			for _, tc := range []struct {
+				sign  bool
+				field string
+				cause error
+			}{
+				{false, "CheckSign", ErrInvalidSign},
+				{true, "ReplayProtection", ErrReplayProtectionConfig},
+			} {
+				cfg.CheckSign = tc.sign
+				deployment.Client = cfg
+				_, checkedErr := NewClientAppChecked(cfg)
+				_, exchangeErr := NewClientApp(cfg).ExchangeCredential(context.Background(), req)
+				for _, err := range []error{cfg.Validate(), deployment.Validate(), checkedErr, exchangeErr} {
+					var detail *ConfigurationError
+					if !errors.Is(err, tc.cause) || !errors.As(err, &detail) || detail.Field != tc.field {
+						t.Fatalf("%s: %v", tc.field, err)
+					}
+				}
+			}
+			if _, err := app.ExchangeCredential(context.Background(), req); err != nil {
+				t.Fatalf("configuration failure consumed the ticket: %v", err)
+			}
+			if legacy {
+				cfg.UseHTTPCheck = true
+				if _, err := NewClientAppChecked(cfg); err != nil {
+					t.Fatalf("inactive local service affected HTTP exchange: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // TestExchangeServiceConfiguration rejects conflicting routes and hook ownership before use. TestExchangeServiceConfiguration 在使用前拒绝路由及钩子职责冲突。
 func TestExchangeServiceConfiguration(t *testing.T) {
 	issuer, app, _ := directExchangeTestClient(t, ModeTicket, false)

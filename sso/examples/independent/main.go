@@ -33,6 +33,7 @@ var pages = template.Must(template.New("pages").Parse(`
 <button>登录</button></form></html>{{end}}
 {{define "home"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{{.App}}</title>
 <h1>{{.App}}</h1><p>当前用户 {{.User}}</p>
+<p><a href="/profile">查询中心资料</a></p>
 <a href="http://app.alpha.test:9281/">Alpha</a> · <a href="http://app.beta.test:9282/">Beta</a>
 <form method="post" action="/leave"><button>仅退出当前应用</button></form>
 <form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form>
@@ -59,69 +60,82 @@ func demoRoutes(server *sso.Server, transport *http.Client, password string) (ma
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"})
+	opts, err := sso.NewCenterOptions(
+		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
+		sso.CookieOptions{SecretKey: rand.Text()},
+	)
 	if err != nil {
 		return nil, err
 	}
-	opts := sso.DefaultHTTPOptions()
-	opts.Cookie.SecretKey = rand.Text()
-	opts.Sessions, opts.LoginPageURL = sessions, "/login"
-	opts.ReplayProtection, err = sso.NewReplayProtection(sso.ReplayProtectionOptions{Storage: sso.NewMemoryStorage()})
-	if err != nil {
-		return nil, err
+	opts.LoginPageURL, opts.LogoutOrigin = "/login", centerURL
+	opts.LogoutHTTPClient = transport
+	opts.LoadUser = func(_ context.Context, clientID, centerID string) (map[string]any, error) {
+		if centerID != "demo-1001" || (clientID != "alpha" && clientID != "beta") {
+			return nil, sso.ErrAuthorizationDenied
+		}
+		return map[string]any{"displayName": "Demo"}, nil
 	}
 
-	opts.LogoutOrigin, opts.LogoutHTTPClient = centerURL, transport
 	sites := map[string]*gin.Engine{}
 	for id, host := range map[string]string{"alpha": alphaHost, "beta": betaHost} {
-		callback := "http://" + host + "/sso/callback"
-		key := rand.Text()
-		notify := "http://" + host + "/sso/notify"
-		opts.Clients[id] = sso.Client{
-			IndependentCallbackURL: notify, BrowserLogout: true, LogoutRedirectURI: "http://" + host + "/done",
-			RequirePKCE: true, RedirectURIs: []string{callback}, SecretKey: key,
+		application := sso.Application{
+			Deployment:        sso.DeploymentHTTP,
+			ClientID:          id,
+			SecretKey:         rand.Text(),
+			CallbackURL:       "http://" + host + "/sso/callback",
+			LogoutCallbackURL: "http://" + host + "/sso/notify",
 		}
+		registration, err := application.Registration()
+		if err != nil {
+			return nil, err
+		}
+		registration.BrowserLogout, registration.LogoutRedirectURI = true, "http://"+host+"/done"
+		opts.Clients[application.ClientID] = registration
 
-		// Each site owns its session, state and replay data. 各站点自行保存会话、流程状态和防重放数据。
-		store := sso.NewMemoryStorage()
-		local, err := sso.NewSessionBackend(sso.SessionBackendOptions{Storage: store, Namespace: id})
-		if err != nil {
-			return nil, err
-		}
-		replay, err := sso.NewReplayProtection(sso.ReplayProtectionOptions{Storage: store})
-		if err != nil {
-			return nil, err
-		}
-		client := sso.DefaultClientConfig()
-		client.ClientID, client.ServerURL, client.SecretKey = id, centerURL, key
-		client.RegisterCallback, client.LogoutCallbackURL = true, notify
-		client.ReplayProtection, client.HTTPClient = replay, transport
-		cfg := sso.DeploymentConfig{
-			Deployment: sso.DeploymentHTTP, Cookie: sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()}, Sessions: local,
-			Client: client,
+		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
+			ServerURL:   centerURL,
+			Storage:     sso.NewMemoryStorage(),
+			Cookie:      sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()},
+			StateCookie: sso.CookieOptions{SecretKey: rand.Text()},
+			HTTPClient:  transport,
 			MapLoginID: func(_ context.Context, subject string) (string, error) {
 				if subject != "demo-1001" {
 					return "", sso.ErrUserIDEmpty
 				}
 				return id + "-1001", nil
 			},
-		}
-		browser, err := cfg.NewBrowserClient(sso.BrowserClientOptions{
-			PKCE: true, Storage: store, CallbackURL: callback, StateCookie: sso.CookieOptions{SecretKey: rand.Text()},
 		})
 		if err != nil {
 			return nil, err
 		}
 		app := localRouter(host)
-		app.GET("/", browser.SharedSessionHandler(func(c *gin.Context, loginID string) {
-			c.HTML(200, "home", gin.H{"App": id, "User": loginID})
-		}))
-		app.GET("/sso/callback", browser.CallbackHandler(nil))
-		app.POST("/sso/notify", browser.LogoutCallbackHandler())
-		app.POST("/leave", browser.ScopedLogoutHandler(sso.LogoutScopeApplication, "/signed-out"))
+		if err := browser.RegisterRoutes(app, sso.BrowserRoutes{
+			ApplicationLogout: "/leave", ApplicationReturnTo: "/signed-out",
+			BrowserLogout: "/browser-logout", AccountLogout: "/logout", LogoutReturnTo: "/done",
+		}); err != nil {
+			return nil, err
+		}
+		app.GET("/", browser.RequireLogin(), func(c *gin.Context) {
+			c.HTML(200, "home", gin.H{"App": id, "User": sso.CurrentLoginID(c)})
+		})
+		app.GET("/profile", browser.RequireLogin(), func(c *gin.Context) {
+			profile, err := browser.CurrentUser(c)
+			if err != nil {
+				switch {
+				case errors.Is(err, sso.ErrStorageUnavailable), errors.Is(err, sso.ErrAuthorizationPolicyUnavailable):
+					c.AbortWithStatus(http.StatusServiceUnavailable)
+				case errors.Is(err, sso.ErrSessionRevoked):
+					c.AbortWithStatus(http.StatusUnauthorized)
+				case errors.Is(err, sso.ErrAuthorizationDenied):
+					c.AbortWithStatus(http.StatusForbidden)
+				default:
+					c.AbortWithStatus(http.StatusBadGateway)
+				}
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"localId": sso.CurrentLoginID(c), "profile": profile})
+		})
 		app.GET("/signed-out", func(c *gin.Context) { c.String(200, "已退出当前应用，中心和其他应用仍保持登录。") })
-		app.POST("/browser-logout", browser.ScopedLogoutHandler(sso.LogoutScopeBrowser, "/done"))
-		app.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, "/done"))
 		app.GET("/done", func(c *gin.Context) { c.String(200, "已完成退出，重新访问应用可再次登录。") })
 		sites[host] = app
 	}
@@ -130,22 +144,20 @@ func demoRoutes(server *sso.Server, transport *http.Client, password string) (ma
 	if err != nil {
 		return nil, err
 	}
+	router := localRouter(centerHost)
+	page := func(c *gin.Context) {
+		c.HTML(200, "login", c.Query(opts.Params.Back))
+	}
 	// Replace this single demo account with the application's identity provider. 实际接入时由业务身份源替换单个演示账号。
-	login, err := center.LoginHandler(centerURL, func(_ context.Context, name, input string) (string, error) {
+	authenticate := func(_ context.Context, name, input string) (string, error) {
 		if name != "demo" || subtle.ConstantTimeCompare([]byte(input), []byte(password)) != 1 {
 			return "", nil
 		}
 		return "demo-1001", nil
-	})
-	if err != nil {
+	}
+	if err := center.RegisterWithLogin(router, centerURL, page, authenticate); err != nil {
 		return nil, err
 	}
-	router := localRouter(centerHost)
-	center.Register(router)
-	router.GET("/login", func(c *gin.Context) {
-		c.HTML(200, "login", c.Query("back"))
-	})
-	router.POST("/login", login)
 	sites[centerHost] = router
 	return sites, nil
 }

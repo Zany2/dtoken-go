@@ -6,6 +6,8 @@
 
 The base `sso.NewServer()` uses process-local in-memory storage. Use Redis when multiple SSO instances need to share clients and credentials. This adapter uses `GETDEL` for atomic Ticket and OAuth2 Code consumption and requires Redis 6.2 or later.
 
+For shared logout bindings and pattern-three revocation markers, all writers must use a Redis component with `CompareAndSwapBytes` and matching namespaces per data set. Allow `WATCH`, `UNWATCH`, `MULTI` and `EXEC` in addition to ordinary reads and writes. Failed conditional writes never fall back to unconditional replacement. See [logout reliability](../../LOGOUT_RELIABILITY.md).
+
 This module requires Go 1.25 or later; development through the repository's `go.work` requires Go 1.27 or later. See the [module migration guide](../../../docs/design/module-migration.md) for dependency paths and release versions.
 
 ## Constructor selection
@@ -83,6 +85,6 @@ Stop HTTP request handling before closing the server. With injected resources, c
 
 ## Verification
 
-The new [replica lifecycle suite](REPLICAS.md) uses independent Redis connections for one-time credential competition, shared nonces, key rotation, cross-replica browser callbacks in four modes, and reconnecting after failed account-logout delivery. Sources are ready but have not run.
+The [replica lifecycle suite](REPLICAS.md) uses independent connections for one-time credentials, shared nonces, key rotation, browser callbacks for four credential types, account logout recovery, conditional writes and concurrent binding cleanup. Execution is pending.
 
 Redis integration tests read `DTOKEN_REDIS_URL`; only tests requiring a live Redis instance are skipped when it is unset. Constructor and ownership tests can still run without Redis. Integration tests use a unique key prefix per run and clean up their records before closing the connection. See the [SSO testing guide](../../TESTING.md) for verification instructions.

@@ -26,7 +26,7 @@ type DeploymentConfig struct {
 	Client ClientConfig
 	// Sessions supplies the application's session backend, borrowed without ownership. Sessions 提供应用会话后端，仅借用且不接管所有权。
 	Sessions SessionBackend
-	// Cookie holds the shared token in pattern one or the host-only terminal token in patterns two and three. Cookie 在模式一承载共享令牌，在模式二、三承载本域终端令牌。
+	// Cookie holds the shared token in pattern one or a host-only token named by ClientID by default in patterns two and three. Cookie 在模式一承载共享令牌，模式二、三的本域终端 Cookie 默认按 ClientID 命名。
 	Cookie CookieOptions
 	// MapLoginID optionally maps a verified center subject to a local account in HTTP deployments. MapLoginID 可在 HTTP 部署中将已核实的中心主体映射为本地账号。
 	MapLoginID func(context.Context, string) (string, error)
@@ -34,16 +34,19 @@ type DeploymentConfig struct {
 
 // Validate checks visible wiring only; it cannot prove shared storage, cookies, or a remote center's capabilities. Validate 仅检查可见装配，无法证明存储或 Cookie 共享及远端中心能力。
 func (c DeploymentConfig) Validate() error {
-	client := NewClientApp(c.Client).config
+	return c.prepare()
+}
+
+// prepare normalizes and validates the private copy used by each entry point. prepare 在各入口的私有副本上补齐默认值并校验配置。
+func (c *DeploymentConfig) prepare() error {
+	c.Client = normalizeClientConfig(c.Client)
+	client := &c.Client
 	if c.MapLoginID != nil && c.Deployment != DeploymentHTTP {
 		return configError("Deployment.MapLoginID", "only HTTP deployments can map identities", nil)
 	}
 	if c.Deployment == DeploymentSharedStore || c.Deployment == DeploymentHTTP {
 		if c.Cookie.SecretKey == "" || c.Cookie.Domain != "" || c.Cookie.MaxAge < 0 || c.Cookie.SameSite == http.SameSiteStrictMode {
 			return configError("Deployment.Cookie", "requires a signed host-only cookie usable on cross-site returns", nil)
-		}
-		if err := validateCookieAttributes(normalizeCookieOptions(c.Cookie)); err != nil {
-			return err
 		}
 	}
 	switch c.Deployment {
@@ -53,9 +56,6 @@ func (c DeploymentConfig) Validate() error {
 		}
 		if c.Cookie.SecretKey == "" {
 			return configError("Deployment.Cookie.SecretKey", "a session cookie signing key is required", ErrSignSecretRequired)
-		}
-		if err := validateCookieAttributes(normalizeCookieOptions(c.Cookie)); err != nil {
-			return err
 		}
 		for _, path := range []string{client.Endpoints.Authorize, client.Endpoints.Logout} {
 			target, err := joinURL(client.ServerURL, path)
@@ -73,7 +73,7 @@ func (c DeploymentConfig) Validate() error {
 		if _, ok := c.Sessions.(CenterSessionResolver); !ok {
 			return configError("Deployment.Sessions", "shared-store requires CenterSessionResolver", nil)
 		}
-		if client.UseHTTPCheck || client.ExchangeService == nil && client.SharedStoreServer == nil {
+		if client.UseHTTPCheck || !client.usesLocalExchange() {
 			return configError("Deployment", "shared-store requires local exchange without UseHTTPCheck", nil)
 		}
 	case DeploymentHTTP:
@@ -95,15 +95,24 @@ func (c DeploymentConfig) Validate() error {
 	if c.Sessions == nil {
 		return configError("Deployment.Sessions", "a session backend is required", nil)
 	}
-	return client.Validate()
+
+	// Keep host-only cookies distinct from the parent-domain cookie even for non-ASCII client IDs. 使用摘要隔离本域和父域 Cookie 名称，兼容非 ASCII 应用标识。
+	if c.Deployment != DeploymentSharedCookie && c.Cookie.Name == "" {
+		c.Cookie.Name = "dtoken_sso_app_" + sessionDigest(client.ClientID)
+	}
+	c.Cookie = normalizeCookieOptions(c.Cookie)
+	if err := validateCookieAttributes(c.Cookie); err != nil {
+		return err
+	}
+	return client.validateNormalized()
 }
 
 // NewBrowserClient manages login and logout in all three deployments. NewBrowserClient 托管三种部署的登录与退出。
 func (c DeploymentConfig) NewBrowserClient(options BrowserClientOptions) (*BrowserClient, error) {
-	if err := c.Validate(); err != nil {
+	if err := c.prepare(); err != nil {
 		return nil, err
 	}
-	browser, err := NewBrowserClient(NewClientApp(c.Client), options)
+	browser, err := newBrowserClient(&ClientApp{config: c.Client}, options)
 	if err != nil {
 		return nil, err
 	}
@@ -111,10 +120,8 @@ func (c DeploymentConfig) NewBrowserClient(options BrowserClientOptions) (*Brows
 		if options.PKCE || !sharedCookieCovers(c.Cookie, options.CallbackURL) {
 			return nil, ErrBrowserConfig
 		}
-	}
-	if c.Deployment != DeploymentSharedCookie {
+	} else {
 		target, _ := url.Parse(options.CallbackURL)
-		c.Cookie = normalizeCookieOptions(c.Cookie)
 		if c.Cookie.Secure && target.Scheme != "https" || !browserCookiePathMatches(target.EscapedPath(), c.Cookie.Path) {
 			return nil, ErrBrowserConfig
 		}

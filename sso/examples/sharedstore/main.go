@@ -58,17 +58,14 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"})
+	opts, err := sso.NewCenterOptions(
+		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
+		sso.CookieOptions{SecretKey: rand.Text()},
+	)
 	if err != nil {
 		return nil, err
 	}
-	opts := sso.DefaultHTTPOptions()
-	opts.Cookie.SecretKey = rand.Text()
-	opts.Sessions, opts.LoginPageURL, opts.LogoutOrigin = sessions, "/login", centerURL
-	opts.ReplayProtection, err = sso.NewReplayProtection(sso.ReplayProtectionOptions{Storage: sso.NewMemoryStorage()})
-	if err != nil {
-		return nil, err
-	}
+	opts.LoginPageURL, opts.LogoutOrigin = "/login", centerURL
 
 	// The application-side server only reads registrations and consumes Tickets. 应用侧协议服务仅读取登记并消费 Ticket。
 	exchangeOptions := sso.DefaultExchangeOptions()
@@ -79,28 +76,40 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 	}
 	sites := map[string]*gin.Engine{}
 	for id, host := range map[string]string{"alpha": alphaHost, "beta": betaHost} {
-		callback := "http://" + host + "/sso/callback"
-		key := rand.Text()
-		opts.Clients[id] = sso.Client{SharedStore: true, RequirePKCE: true, RedirectURIs: []string{callback}, SecretKey: key}
-		cfg := sso.DeploymentConfig{
-			Deployment: sso.DeploymentSharedStore, Cookie: sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()}, Sessions: sessions,
-			Client: sso.ClientConfig{ExchangeService: exchange, ClientID: id, ServerURL: centerURL, CheckSign: true, SecretKey: key, ReplayProtection: opts.ReplayProtection},
+		application := sso.Application{
+			Deployment:  sso.DeploymentSharedStore,
+			ClientID:    id,
+			SecretKey:   rand.Text(),
+			CallbackURL: "http://" + host + "/sso/callback",
 		}
-		browser, err := cfg.NewBrowserClient(sso.BrowserClientOptions{
-			PKCE: true, Storage: sso.NewMemoryStorage(), CallbackURL: callback, StateCookie: sso.CookieOptions{SecretKey: rand.Text()},
+		registration, err := application.Registration()
+		if err != nil {
+			return nil, err
+		}
+		opts.Clients[application.ClientID] = registration
+
+		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
+			ServerURL:       centerURL,
+			Storage:         sso.NewMemoryStorage(),
+			Cookie:          sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()},
+			StateCookie:     sso.CookieOptions{SecretKey: rand.Text()},
+			Sessions:        opts.Sessions,
+			ExchangeService: exchange,
 		})
 		if err != nil {
 			return nil, err
 		}
 		app := localRouter(host)
-		app.GET("/", browser.SharedSessionHandler(func(c *gin.Context, loginID string) {
-			c.HTML(200, "home", gin.H{"App": id, "User": loginID})
-		}))
-		app.GET("/sso/callback", browser.CallbackHandler(nil))
-		app.POST("/leave", browser.ScopedLogoutHandler(sso.LogoutScopeApplication, "/signed-out"))
+		if err := browser.RegisterRoutes(app, sso.BrowserRoutes{
+			ApplicationLogout: "/leave", ApplicationReturnTo: "/signed-out",
+			BrowserLogout: "/browser-logout", AccountLogout: "/logout",
+		}); err != nil {
+			return nil, err
+		}
+		app.GET("/", browser.RequireLogin(), func(c *gin.Context) {
+			c.HTML(200, "home", gin.H{"App": id, "User": sso.CurrentLoginID(c)})
+		})
 		app.GET("/signed-out", func(c *gin.Context) { c.String(200, "已退出当前应用，中心和其他应用仍保持登录。") })
-		app.POST("/browser-logout", browser.ScopedLogoutHandler(sso.LogoutScopeBrowser, ""))
-		app.POST("/logout", browser.ScopedLogoutHandler(sso.LogoutScopeAccount, ""))
 		sites[host] = app
 	}
 
@@ -108,22 +117,20 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 	if err != nil {
 		return nil, err
 	}
+	router := localRouter(centerHost)
+	page := func(c *gin.Context) {
+		c.HTML(200, "login", c.Query(opts.Params.Back))
+	}
 	// Replace this single demo account with the application's identity provider. 实际接入时由业务身份源替换单个演示账号。
-	login, err := center.LoginHandler(centerURL, func(_ context.Context, name, input string) (string, error) {
+	authenticate := func(_ context.Context, name, input string) (string, error) {
 		if name != "demo" || subtle.ConstantTimeCompare([]byte(input), []byte(password)) != 1 {
 			return "", nil
 		}
 		return "demo-1001", nil
-	})
-	if err != nil {
+	}
+	if err := center.RegisterWithLogin(router, centerURL, page, authenticate); err != nil {
 		return nil, err
 	}
-	router := localRouter(centerHost)
-	center.Register(router)
-	router.GET("/login", func(c *gin.Context) {
-		c.HTML(200, "login", c.Query("back"))
-	})
-	router.POST("/login", login)
 	sites[centerHost] = router
 	return sites, nil
 }

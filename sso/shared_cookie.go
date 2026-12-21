@@ -169,7 +169,7 @@ func (b *BrowserClient) verifySharedReturn(r *http.Request, values url.Values, s
 }
 
 // validateSessions rejects competing center identity sources before client registration. validateSessions 在登记应用前拒绝冲突的中心身份来源。
-func (o HTTPOptions) validateSessions() error {
+func (o HTTPOptions) validateSessions(keys []string) error {
 	if o.LogoutOrigin != "" && (browserRequestOrigin(o.LogoutOrigin) == "" || o.Sessions == nil || !o.CheckSign || !o.EnableSLO || o.ReplayProtection == nil) {
 		return configError("LogoutOrigin", "requires a public origin, Sessions, signing, replay protection and SLO", ErrLogoutScopeUnsupported)
 	}
@@ -181,7 +181,8 @@ func (o HTTPOptions) validateSessions() error {
 			return configError("Cookie.SecretKey", "a session cookie signing key is required", ErrSignSecretRequired)
 		}
 	}
-	for _, client := range o.Clients {
+	for _, key := range keys {
+		client := o.Clients[key]
 		if client.IndependentCallbackURL != "" {
 			if _, ok := o.Sessions.(CenterSessionResolver); !ok || !o.CheckSign || !o.EnableSLO {
 				return configError("Sessions", "HTTP session exchange requires CenterSessionResolver, signing and SLO", nil)

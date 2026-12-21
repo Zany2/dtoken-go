@@ -26,7 +26,7 @@ const (
 // ErrLogoutScopeUnsupported prevents silently widening the requested logout. ErrLogoutScopeUnsupported 表示不支持请求的退出范围，禁止自动扩大范围。
 var ErrLogoutScopeUnsupported = errors.New("unsupported SSO logout scope")
 
-// ErrLogoutTargetsChanged requires a fresh confirmation after new bindings appear during delivery. ErrLogoutTargetsChanged 表示投递期间出现新绑定，须重新确认。
+// ErrLogoutTargetsChanged reports a new or renewed binding after target selection. ErrLogoutTargetsChanged 表示选定注销目标后出现新增或更新的绑定。
 var ErrLogoutTargetsChanged = errors.New("SSO logout targets changed during delivery")
 
 // browserTargets rejects ambiguous account-only bindings before any delivery. browserTargets 在投递前拒绝无法定位浏览器的账号级绑定。
@@ -58,22 +58,40 @@ func (h *HTTPServer) browserTargets(ctx context.Context, session *SessionInfo) (
 	return targets, nil
 }
 
-// clearBrowserSessions keeps other logins and unrelated applications registered. clearBrowserSessions 保留其他中心登录和无关应用的登记。
-func (s *Server) clearBrowserSessions(ctx context.Context, loginID, link string) error {
-	s.clientSessionMu.Lock()
-	defer s.clientSessionMu.Unlock()
-	bindings, err := s.GetClientSessions(ctx, loginID)
-	if err != nil {
-		return err
+// checkLogoutTargets rejects new or renewed bindings without widening browser scope. checkLogoutTargets 拒绝新增或更新的绑定，不扩大浏览器退出范围。
+func checkLogoutTargets(bindings, targets []ClientSession, link string) error {
+	// Compare persisted snapshots by instant, independent of the decoder's time zone. 按实际时间比较登记快照，避免解码时区差异造成误判。
+	confirmed := make(map[ClientSession]struct{}, len(targets))
+	for _, target := range targets {
+		target.GrantExpiresAt = target.GrantExpiresAt.UTC()
+		confirmed[target] = struct{}{}
 	}
-	kept := slices.DeleteFunc(bindings, func(b ClientSession) bool { return b.CenterSessionID == link })
-	if len(kept) == len(bindings) {
-		return nil
+	for _, binding := range bindings {
+		if link != "" && binding.CenterSessionID != "" && binding.CenterSessionID != link {
+			continue
+		}
+		binding.GrantExpiresAt = binding.GrantExpiresAt.UTC()
+		if _, ok := confirmed[binding]; !ok {
+			return ErrLogoutTargetsChanged
+		}
 	}
-	if len(kept) == 0 {
-		return s.deleteClientSessionIndex(ctx, loginID)
-	}
-	return s.writeClientSessions(ctx, loginID, kept)
+	return nil
+}
+
+// clearLogoutTargets revalidates the delivered snapshot on every conditional write attempt. clearLogoutTargets 每次条件写入前复核已投递快照。
+func (s *Server) clearLogoutTargets(ctx context.Context, loginID, link string, targets []ClientSession) error {
+	return s.updateClientSessions(ctx, loginID, func(bindings []ClientSession) ([]ClientSession, bool, error) {
+		if err := checkLogoutTargets(bindings, targets, link); err != nil {
+			return nil, false, err
+		}
+		if link == "" {
+			return nil, true, nil
+		}
+
+		// Another replica may already have removed every selected binding. 其他副本可能已清理全部目标绑定。
+		kept := slices.DeleteFunc(bindings, func(b ClientSession) bool { return b.CenterSessionID == link })
+		return kept, len(kept) != len(bindings), nil
+	})
 }
 
 // browserLogoutKey isolates protocol invalidation from the account generation. browserLogoutKey 将浏览器凭证撤销与账号版本隔离。
@@ -163,6 +181,10 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 		return err
 	}
 	browser := result.Scope == LogoutScopeBrowser
+	link := ""
+	if browser {
+		link = session.CenterSessionID
+	}
 	if result.Scope != "" {
 		// Serialize the final check with this center's exchanges, never with network delivery. 仅在最终复查时与本中心的兑换互斥，网络投递期间不持锁。
 		h.clientSessionMu.Lock()
@@ -179,20 +201,8 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 		if err != nil {
 			return err
 		}
-		// Compare persisted snapshots by instant, independent of the decoder's time zone. 按实际时间比较登记快照，避免解码时区差异造成误判。
-		confirmed := make(map[ClientSession]struct{}, len(targets))
-		for _, target := range targets {
-			target.GrantExpiresAt = target.GrantExpiresAt.UTC()
-			confirmed[target] = struct{}{}
-		}
-		for _, binding := range bindings {
-			if browser && binding.CenterSessionID != "" && binding.CenterSessionID != session.CenterSessionID {
-				continue
-			}
-			binding.GrantExpiresAt = binding.GrantExpiresAt.UTC()
-			if _, ok := confirmed[binding]; !ok {
-				return ErrLogoutTargetsChanged
-			}
+		if err := checkLogoutTargets(bindings, targets, link); err != nil {
+			return err
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -229,10 +239,8 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 	}
 
 	result.Stage = "cleanup"
-	if browser {
-		err = h.server.clearBrowserSessions(ctx, session.LoginID, session.CenterSessionID)
-	} else if h.options.EnableSLO {
-		err = h.server.ClearClientSessions(ctx, session.LoginID)
+	if h.options.EnableSLO {
+		err = h.server.clearLogoutTargets(ctx, session.LoginID, link, targets)
 	}
 	if err != nil {
 		return err

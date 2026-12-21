@@ -221,6 +221,9 @@ func TestIndependentSessions(t *testing.T) {
 		}
 	}
 	reject(issue(fifth), ErrBrowserExchange)
+	if links, err := server.GetClientSessions(ctx, "alice"); err != nil || len(links) != 0 {
+		t.Fatalf("revoked login left a callback binding: %+v %v", links, err)
+	}
 }
 
 // TestIndependentGrantRevocation checks durable revocation before and after local creation. TestIndependentGrantRevocation 检查本地创建前后的持久撤销。

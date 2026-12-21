@@ -336,8 +336,11 @@ router.Use(gindt.RegisterDTokenContextMiddleware(context.Background(), options..
 | [examples/gin](examples/gin/) | Gin 中间件、登录校验和角色校验 |
 | [examples/sso_gin_server](examples/sso_gin_server/) | Gin SSO 统一登录中心示例 |
 | [examples/sso_gin_client](examples/sso_gin_client/) | Gin SSO 子系统接入示例 |
-| [examples/sso_server](examples/sso_server/) | 标准库 SSO 统一登录中心示例 |
-| [examples/sso_client](examples/sso_client/) | 标准库 SSO 子系统接入示例 |
+| [examples/sso_server](examples/sso_server/) | 基础 Gin SSO 登录中心示例 |
+| [examples/sso_client](examples/sso_client/) | 基础 Gin SSO 子应用示例 |
+| [sso/examples/sharedcookie](sso/examples/sharedcookie/README_zh.md) | 模式一，同主域名、同存储，子域共享 Cookie |
+| [sso/examples/sharedstore](sso/examples/sharedstore/README_zh.md) | 模式二，不同主域名、同存储，应用本地兑换 Ticket |
+| [sso/examples/independent](sso/examples/independent/README_zh.md) | 模式三，不同主域名、不同存储，通过 HTTP 兑换 Ticket、查询资料和接收注销通知 |
 | [examples/sso_deployment](examples/sso_deployment/README_zh.md) | 完整签名 SSO 中心与多子应用、Redis、PKCE、防重放及部署指南 |
 | [examples/echo](examples/echo/) | Echo 框架接入示例 |
 | [examples/fiber](examples/fiber/) | Fiber 框架接入示例 |

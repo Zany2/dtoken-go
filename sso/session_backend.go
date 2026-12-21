@@ -334,22 +334,50 @@ func (b *sessionBackend) RevokeGrant(ctx context.Context, grant SessionGrant) er
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := b.grantKey(grant)
-	var ttl time.Duration
-	if !grant.ExpiresAt.IsZero() {
-		ttl = time.Until(grant.ExpiresAt)
-		if ttl <= 0 {
-			return nil
+	store := b.options.Storage
+	conditional, ok := store.(bindingStorage)
+	// A fresh value lets other replicas detect an extension between their TTL read and write. 新值让其他副本能够识别读取期限后发生的延期。
+	marker := rand.Text()
+	for attempt := 0; attempt < bindingWriteAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		remaining, err := b.options.Storage.TTL(ctx, key)
+		var ttl time.Duration
+		var expected []byte
+		if !grant.ExpiresAt.IsZero() {
+			ttl = time.Until(grant.ExpiresAt)
+			if ttl <= 0 {
+				return nil
+			}
+			if ok {
+				var err error
+				expected, err = readBindingBytes(ctx, store, key)
+				if err != nil {
+					return err
+				}
+			}
+			remaining, err := store.TTL(ctx, key)
+			if err != nil {
+				return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+			}
+			if remaining == contract.TTLNoExpire || remaining >= ttl {
+				return ctx.Err()
+			}
+		}
+		// A permanent marker can always replace a shorter one. 永久标记可直接覆盖短期标记。
+		if !ok || grant.ExpiresAt.IsZero() {
+			if err := store.Set(ctx, key, marker, ttl); err != nil {
+				return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+			}
+			return ctx.Err()
+		}
+		written, err := conditional.CompareAndSwapBytes(ctx, key, expected, []byte(marker), ttl)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 		}
-		if remaining == contract.TTLNoExpire || remaining >= ttl {
+		if written {
 			return ctx.Err()
 		}
 	}
-	if err := b.options.Storage.Set(ctx, key, "1", ttl); err != nil {
-		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
-	}
-	return ctx.Err()
+	return fmt.Errorf("%w: grant revocation write conflict", ErrStorageUnavailable)
 }

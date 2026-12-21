@@ -3,6 +3,7 @@ package sso
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -59,15 +60,23 @@ func (p ParamNames) Validate() error {
 
 // Validate checks the six active center endpoints as distinct literal paths, not Gin patterns. Validate 将六个已启用中心端点检查为互异字面路径，不接受 Gin 模式。
 func (e Endpoints) Validate() error {
+	return e.validateCenter(false)
+}
+
+// validateCenter includes the optional receiver only when enabled. validateCenter 仅在启用消息接收时检查对应端点。
+func (e Endpoints) validateCenter(messages bool) error {
 	e = normalizeEndpoints(e)
 	seen := make(map[string]bool)
 	for _, endpoint := range []struct{ name, value string }{
 		{"Authorize", e.Authorize}, {"Token", e.Token}, {"Introspect", e.Introspect},
 		{"UserInfo", e.UserInfo}, {"Revoke", e.Revoke}, {"Logout", e.Logout},
+		{"Message", e.Message},
 	} {
-		decoded, err := url.PathUnescape(endpoint.value)
-		lower := strings.ToLower(endpoint.value)
-		if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasSuffix(decoded, "/") || path.Clean(decoded) != decoded || strings.ContainsAny(decoded, ":*{}\\?#") || hasConfigWhitespace(decoded) || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		if endpoint.name == "Message" && !messages {
+			continue
+		}
+		decoded, ok := literalRoutePath(endpoint.value)
+		if !ok {
 			return configError("Endpoints."+endpoint.name, "must be a clean absolute literal path without a trailing slash, query, fragment, or pattern", nil)
 		}
 		if seen[decoded] {
@@ -76,6 +85,16 @@ func (e Endpoints) Validate() error {
 		seen[decoded] = true
 	}
 	return nil
+}
+
+// literalRoutePath validates a public path and returns the decoded route Gin matches. literalRoutePath 校验公开路径并返回 Gin 匹配的解码路径。
+func literalRoutePath(raw string) (string, bool) {
+	decoded, err := url.PathUnescape(raw)
+	lower := strings.ToLower(raw)
+	if err != nil || !strings.HasPrefix(decoded, "/") || strings.HasSuffix(decoded, "/") || path.Clean(decoded) != decoded || strings.ContainsAny(decoded, ":*{}\\?#") || hasConfigWhitespace(decoded) || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return "", false
+	}
+	return decoded, true
 }
 
 // validConfigURL validates browser-facing HTTP(S) addresses without echoing parse errors. validConfigURL 校验面向浏览器的 HTTP(S) 地址，不回显解析错误。
@@ -92,6 +111,11 @@ func (c *Client) Validate() error {
 	if err := validateVerificationKey(c.SecretKey, c.VerificationKey, "Client.VerificationKey"); err != nil {
 		return err
 	}
+	if c.MessageURL != "" {
+		if err := c.validateMessageTarget(); err != nil {
+			return err
+		}
+	}
 	if c.BrowserLogout && c.IndependentCallbackURL == "" {
 		return configError("Client.BrowserLogout", "requires an independent callback", ErrLogoutScopeUnsupported)
 	}
@@ -103,8 +127,8 @@ func (c *Client) Validate() error {
 		if c.SharedCookie || c.SharedStore || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0 || !ticketOnly {
 			return configError("Client.IndependentCallbackURL", "requires a named HTTP Ticket client with registered redirects", ErrModeUnsupported)
 		}
-		if !trustedLogoutTarget(c, c.IndependentCallbackURL) {
-			return configError("Client.IndependentCallbackURL", "requires a trusted application callback", ErrInvalidCallbackURL)
+		if !trustedLogoutCallback(c, c.IndependentCallbackURL) {
+			return configError("Client.IndependentCallbackURL", "requires a trusted application callback without a query", ErrInvalidCallbackURL)
 		}
 	}
 	if c.SharedStore && (c.SharedCookie || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0 || !ticketOnly) {
@@ -121,6 +145,9 @@ func (c *Client) Validate() error {
 	for _, redirect := range c.RedirectURIs {
 		if !validConfigURL(redirect) {
 			return configError("Client.RedirectURIs", "must contain absolute HTTP(S) URLs without userinfo or fragments", ErrInvalidRedirectURI)
+		}
+		if (c.SharedCookie || c.SharedStore || c.IndependentCallbackURL != "") && strings.Contains(redirect, "?") {
+			return configError("Client.RedirectURIs", "managed browser callbacks must be query-free", ErrInvalidRedirectURI)
 		}
 	}
 	for _, origin := range c.AllowOrigins {
@@ -150,9 +177,15 @@ func validateCookieAttributes(cookie CookieOptions) error {
 	return nil
 }
 
+// sortedClientKeys keeps the first configuration error stable across validation passes. sortedClientKeys 确保各轮校验按固定顺序报告首个配置错误。
+func (o HTTPOptions) sortedClientKeys() []string {
+	return slices.Sorted(maps.Keys(o.Clients))
+}
+
 // Validate checks HTTP configuration before registration, preserving existing nonpositive default rules. Validate 在注册前检查 HTTP 配置，保留已有非正值默认规则。
 func (o HTTPOptions) Validate() error {
-	if err := o.validateSessions(); err != nil {
+	keys := o.sortedClientKeys()
+	if err := o.validateSessions(keys); err != nil {
 		return err
 	}
 	if o.ExchangeEnricher != nil && o.EnrichExchangeResult != nil {
@@ -164,7 +197,7 @@ func (o HTTPOptions) Validate() error {
 	if o.VerificationKey != "" && !o.CheckSign {
 		return configError("VerificationKey", "requires CheckSign", nil)
 	}
-	if err := o.Endpoints.Validate(); err != nil {
+	if err := o.validateMessages(); err != nil {
 		return err
 	}
 	if err := o.Params.Validate(); err != nil {
@@ -193,12 +226,6 @@ func (o HTTPOptions) Validate() error {
 		return err
 	}
 
-	// Sort keys for stable first-error reporting without depending on map iteration order. 对键排序，避免首个错误受映射遍历顺序影响。
-	keys := make([]string, 0, len(o.Clients))
-	for key := range o.Clients {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
 	ids := make(map[string]bool)
 	anonymousSigned := o.SecretKey != ""
 	for _, key := range keys {
@@ -238,7 +265,11 @@ func (o HTTPOptions) Validate() error {
 
 // Validate checks client helper configuration locally without sending requests. Validate 在本地检查客户端辅助配置，不发送请求。
 func (c ClientConfig) Validate() error {
-	c = NewClientApp(c).config
+	return normalizeClientConfig(c).validateNormalized()
+}
+
+// validateNormalized checks the effective configuration used by the client. validateNormalized 校验客户端实际使用的配置。
+func (c ClientConfig) validateNormalized() error {
 	if err := validateVerificationKey(c.SecretKey, c.VerificationKey, "VerificationKey"); err != nil {
 		return err
 	}
@@ -251,30 +282,8 @@ func (c ClientConfig) Validate() error {
 	if !validSSOMode(c.Mode) {
 		return configError("Mode", "unsupported client mode", ErrModeUnsupported)
 	}
-	if c.ExchangeService != nil {
-		if c.SharedStoreServer != nil || c.UseHTTPCheck {
-			return configError("ExchangeService", "cannot combine with SharedStoreServer or UseHTTPCheck", nil)
-		}
-		if c.Mode != ModeTicket && c.Mode != ModeOAuth2 {
-			return configError("ExchangeService", "requires Ticket or OAuth2 code mode", ErrModeUnsupported)
-		}
-		if err := c.ExchangeService.initializationError(); err != nil {
-			return configError("ExchangeService", "local protocol service is not initialized", err)
-		}
-		if c.Params != c.ExchangeService.options.Params {
-			return configError("ExchangeService", "protocol parameter names must match", ErrInvalidRequest)
-		}
-	}
-	if c.SharedStoreServer != nil && !c.UseHTTPCheck {
-		if c.Mode != ModeTicket && c.Mode != ModeOAuth2 {
-			return configError("SharedStoreServer", "requires Ticket or OAuth2 code mode", ErrModeUnsupported)
-		}
-		if err := c.SharedStoreServer.initializationError(); err != nil {
-			return configError("SharedStoreServer", "local protocol service is not initialized", err)
-		}
-		if c.Params != c.SharedStoreServer.options.Params {
-			return configError("SharedStoreServer", "protocol parameter names must match", ErrInvalidRequest)
-		}
+	if err := c.validateLocalExchange(); err != nil {
+		return err
 	}
 	if err := c.Params.Validate(); err != nil {
 		return err
@@ -291,18 +300,56 @@ func (c ClientConfig) Validate() error {
 	if err := c.ReplayProtection.validateConfig(c.CheckSign, c.Params); err != nil {
 		return configError("ReplayProtection", "requires valid storage and signing", err)
 	}
-	if c.RegisterCallback && !validConfigURL(c.LogoutCallbackURL) {
-		return configError("LogoutCallbackURL", "callback registration requires an absolute HTTP(S) URL", ErrInvalidCallbackURL)
+	if c.RegisterCallback && (!validConfigURL(c.LogoutCallbackURL) || strings.Contains(c.LogoutCallbackURL, "?")) {
+		return configError("LogoutCallbackURL", "callback registration requires an absolute HTTP(S) URL without a query", ErrInvalidCallbackURL)
 	}
 	return nil
 }
 
-// NewClientAppChecked validates configuration before creating a client helper. NewClientAppChecked 在创建客户端辅助对象前校验配置。
+// validateLocalExchange checks only the selected exchange path without accessing storage. validateLocalExchange 仅检查实际选用的兑换路径，不访问存储。
+func (c ClientConfig) validateLocalExchange() error {
+	if c.ExchangeService != nil && (c.SharedStoreServer != nil || c.UseHTTPCheck) {
+		return configError("ExchangeService", "cannot combine with SharedStoreServer or UseHTTPCheck", nil)
+	}
+	if !c.usesLocalExchange() {
+		return nil
+	}
+
+	field, service := "ExchangeService", c.ExchangeService
+	if service == nil {
+		field = "SharedStoreServer"
+		if err := c.SharedStoreServer.initializationError(); err != nil {
+			return configError(field, "local protocol service is not initialized", err)
+		}
+		service = c.SharedStoreServer.exchangeCore(nil)
+	} else if err := service.initializationError(); err != nil {
+		return configError(field, "local protocol service is not initialized", err)
+	}
+	if c.Mode != ModeTicket && c.Mode != ModeOAuth2 {
+		return configError(field, "requires Ticket or OAuth2 code mode", ErrModeUnsupported)
+	}
+	// The message payload field belongs only to HTTP messaging. 消息负载字段仅用于 HTTP 消息通信。
+	exchangeParams := service.options.Params
+	exchangeParams.Message = c.Params.Message
+	if c.Params != exchangeParams {
+		return configError(field, "protocol parameter names must match", ErrInvalidRequest)
+	}
+	if service.options.CheckSign && !c.CheckSign {
+		return configError("CheckSign", "local exchange requires signed requests", ErrInvalidSign)
+	}
+	if service.options.ReplayProtection != nil && c.ReplayProtection == nil {
+		return configError("ReplayProtection", "local exchange requires signed request nonces", ErrReplayProtectionConfig)
+	}
+	return nil
+}
+
+// NewClientAppChecked returns a client only after validating its effective settings. NewClientAppChecked 校验生效配置后返回客户端。
 func NewClientAppChecked(config ClientConfig) (*ClientApp, error) {
-	if err := config.Validate(); err != nil {
+	app := NewClientApp(config)
+	if err := app.Validate(); err != nil {
 		return nil, err
 	}
-	return NewClientApp(config), nil
+	return app, nil
 }
 
 // NewHTTPServerChecked validates all local settings before registering clients; storage failures can still leave partial registrations. NewHTTPServerChecked 注册客户端前校验所有本地配置，存储故障仍可能留下部分注册。
@@ -339,5 +386,5 @@ func (c *ClientApp) Validate() error {
 	if c == nil {
 		return fmt.Errorf("%w: %w", ErrSSOConfig, ErrServerNotInitialized)
 	}
-	return c.config.Validate()
+	return c.config.validateNormalized()
 }

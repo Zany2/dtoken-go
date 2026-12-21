@@ -12,12 +12,14 @@
 | `TestRedisReplicasReplayAndRotation` | 同一签名授权请求落到两个中心，恰好一次签发；关闭原连接并重新构造中心后 nonce 仍存在；换密钥不能绕过重放，退役签名不占用新 nonce |
 | `TestRedisReplicasBrowserCallback` | 四种模式均在一个副本保存浏览器 state，然后关闭其连接；旧对象故障时拒绝返回身份；新副本从 Redis 恢复流程，八个并发回调恰好成功一次。Ticket／Code 包含 PKCE |
 | `TestRedisReplicasAccountLogoutRecovery` | 两个应用、两个账号、四种凭证；通知 Beta 暂时返回 503，中心及旧凭证先撤销，回调绑定保留；新中心连接重试完成通知和清理，Bob 不受影响，Alice 可重新签发 |
+| `TestRedisReplicasConditionalWrite` | 两个连接区分空值与缺失键，校验条件替换、有效期、过期快照删除失败和匹配删除 |
+| `TestRedisReplicasBindingIndex` | 两个中心并发登记八个应用，通知期间同地址重新登记，清理报告冲突并保留绑定，新一轮下线完成清理 |
 
 账号下线用例中的中心／应用会话是 Redis 中的应用自有标记，由实际 `CenterLogout` 和注销回调删除，用于验证组合顺序。完整 Auth 令牌和浏览器会话语义仍由[部署示例](../../../examples/sso_deployment/README_zh.md)的回归负责。故障通过关闭客户端连接和返回 503 模拟，不会主动停止 Redis，也不覆盖网络分区、持久化丢失或故障转移。
 
 ## 执行方式
 
-由使用者准备支持 GETDEL 的 Redis 6.2+，在仓库根目录执行：
+准备支持 `GETDEL` 的 Redis 6.2+，为测试连接开放 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 等条件写入所需命令。在仓库根目录执行以下命令。
 
 ```powershell
 $env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'

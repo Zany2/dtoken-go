@@ -204,6 +204,85 @@ func TestRegistrationConfiguration(t *testing.T) {
 	}
 }
 
+// TestSessionValidationOrder checks that both startup paths report the first client by key. TestSessionValidationOrder 检查两种启动入口均按键顺序报告首个客户端错误。
+func TestSessionValidationOrder(t *testing.T) {
+	server := NewServer()
+	defer server.Close()
+	opts := DefaultHTTPOptions()
+	opts.Sessions = deploymentTestBackend{}
+	opts.Cookie.SecretKey = "cookie-key"
+	opts.Cookie.SameSite = http.SameSiteStrictMode
+	opts.Clients["z"] = Client{SharedStore: true, RedirectURIs: []string{"https://store.example.com/callback"}}
+	opts.Clients["a"] = Client{SharedCookie: true, RedirectURIs: []string{"https://portal.example.com/callback"}}
+	for _, field := range []string{"Client.RedirectURIs", "Cookie.SameSite"} {
+		for _, err := range []error{opts.Validate(), NewHTTPServer(server, opts).InitializationError()} {
+			var detail *ConfigurationError
+			if !errors.As(err, &detail) || detail.Field != field {
+				t.Fatalf("want %s first, got %v", field, err)
+			}
+		}
+		opts.Clients["a"], opts.Clients["z"] = opts.Clients["z"], opts.Clients["a"]
+	}
+}
+
+// TestManagedRedirectConfiguration rejects callbacks that cannot be used by a managed browser. TestManagedRedirectConfiguration 拒绝托管浏览器无法使用的回调地址。
+func TestManagedRedirectConfiguration(t *testing.T) {
+	storage := &configurationStorage{MemoryStorage: NewMemoryStorage()}
+	server := NewServer(WithStorage(storage))
+	defer server.Close()
+	for _, suffix := range []string{"?", "?source=private-value"} {
+		redirect := "https://app.example.com/callback" + suffix
+		for _, client := range []Client{
+			{SharedCookie: true},
+			{SharedStore: true},
+			{IndependentCallbackURL: "https://app.example.com/notify"},
+		} {
+			client.ClientID, client.RedirectURIs = "app", []string{redirect}
+			err := server.RegisterClientChecked(&client)
+			if !errors.Is(err, ErrInvalidRedirectURI) || !errors.Is(err, ErrSSOConfig) || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("managed callback accepted or exposed: %v", err)
+			}
+		}
+		direct := Client{ClientID: "direct", RedirectURIs: []string{redirect}}
+		if err := direct.Validate(); err != nil {
+			t.Fatalf("direct client redirect: %v", err)
+		}
+	}
+	if storage.writes != 0 {
+		t.Fatal("invalid callbacks persisted")
+	}
+}
+
+// TestLogoutCallbackQuery keeps notification URLs separate from browser logout redirects. TestLogoutCallbackQuery 区分注销通知地址和浏览器退出落地页。
+func TestLogoutCallbackQuery(t *testing.T) {
+	server := NewServer()
+	defer server.Close()
+	client := Client{
+		ClientID: "app", RedirectURIs: []string{"https://app.example.com/callback"},
+		LogoutRedirectURI: "https://app.example.com/done?from=logout",
+	}
+	if err := server.RegisterClientChecked(&client); err != nil {
+		t.Fatalf("logout landing page rejected: %v", err)
+	}
+	for _, suffix := range []string{"?", "?source=private-value"} {
+		notify := "https://app.example.com/notify" + suffix
+		cfg := ClientConfig{ClientID: client.ClientID, ServerURL: "https://center.example.com", LogoutCallbackURL: notify}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("inactive callback rejected: %v", err)
+		}
+		cfg.RegisterCallback = true
+		client.IndependentCallbackURL = notify
+		for _, err := range []error{cfg.Validate(), server.RegisterClientChecked(&client)} {
+			if !errors.Is(err, ErrInvalidCallbackURL) || !errors.Is(err, ErrSSOConfig) || strings.Contains(err.Error(), "private-value") {
+				t.Fatalf("invalid notification accepted or exposed: %v", err)
+			}
+		}
+		if _, err := server.RegisterClientSession(context.Background(), "alice", client.ClientID, notify); !errors.Is(err, ErrInvalidCallbackURL) {
+			t.Fatalf("runtime registration: %v", err)
+		}
+	}
+}
+
 // TestClientConfigurationDiagnostics checks normalized defaults and bounded error reporting. TestClientConfigurationDiagnostics 检查默认值补齐及不回显敏感值的错误报告。
 func TestClientConfigurationDiagnostics(t *testing.T) {
 	base := ClientConfig{ClientID: "app", ServerURL: "https://center.example/gateway/%61pi"}

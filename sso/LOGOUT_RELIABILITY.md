@@ -65,7 +65,18 @@ Every attempt re-reads registration, rechecks callback permissions, selects the 
 
 Ordinary notifications skip removed clients (`skipped / unregistered`) and legacy bindings without a callback (`skipped / no_callback`). A skip leaves local revocation unconfirmed.
 
-Explicit browser and account logout require every selected target to acknowledge delivery. A removed client or missing callback during delivery results in `failed` with reason `unregistered` or `no_callback`, respectively. The center keeps the login and bindings. For out-of-order notifications on the same link, the built-in application backend preserves the longest revocation deadline, including permanent markers. Concurrent writes across replicas depend on storage consistency.
+Explicit browser and account logout require every selected target to acknowledge delivery. A removed client or missing callback during delivery results in `failed` with reason `unregistered` or `no_callback`, respectively. The center keeps the login and bindings.
+
+## Registration and cleanup across replicas
+
+Each registration gets a fresh `ClientSession.Revision`, even at the same callback URL within the same second. Older records remain readable. Explicit browser and account logout recheck notification targets before revocation. Logout with SLO enabled checks again at cleanup. A new or renewed binding in scope causes `ErrLogoutTargetsChanged` (HTTP 409) and leaves the current index intact. Browser logout removes only bindings for the selected center login and preserves other logins and their deadlines.
+
+A conflict at `validation` precedes center revocation. At `cleanup`, prior revocations have already taken effect, so a 409 alone cannot tell you whether the original session is active. Confirm that the new targets should also be logged out before starting a fresh operation. See [LogoutAccount](ACCOUNT_LOGOUT.md) for administrative progress reporting.
+
+- The same in-memory store object and the shared Redis adapter support conditional updates to a single key. Across processes, use the same Redis namespace and upgrade all writers. Allow `WATCH`, `UNWATCH`, `MULTI`, `EXEC` and ordinary read and write commands.
+- The center rechecks `MaxRegisteredClient` by distinct application when merging registrations. If another instance takes the last slot between validation and registration, a consumed credential stays consumed. In mode three the built-in application session backend uses conditional writes to keep the longest revocation lifetime, including permanent markers, across concurrent or out-of-order notifications.
+- Each index or revocation marker update makes at most 16 attempts including the first. Only value conflicts trigger a fresh read and recalculation. This never repeats network delivery, credential consumption or application hooks. Exhaustion returns `ErrStorageUnavailable`. Storage errors return immediately.
+- Custom stores can implement `CompareAndSwapBytes(ctx context.Context, key string, expected, next []byte, expiration time.Duration) (bool, error)`. Atomically replace a matching value and return `true, nil`, or return `false, nil` on conflict. A nil expected value requires an absent key and a nil replacement deletes the key. Ordinary stores use per-instance locks and sequential operations. Applications coordinate concurrent writes across those instances. Operations spanning multiple keys remain nontransactional.
 
 ## HTTP results and observation
 
@@ -91,7 +102,7 @@ Success retains `code:0` and `data.result:"ok"`; `data` now contains `LogoutResu
 
 This is best-effort center completion with `app-b` still unconfirmed. Consumers should decode into a struct or an object supporting nested data; clients decoding all of `data` into `map[string]string` must adjust.
 
-- `stage` is `notifications`, `center_logout`, `credentials`, `cleanup`, or `complete`. Reaching a later stage means preceding calls returned, not that a cross-storage transaction committed.
+- `stage` is `validation`, `notifications`, `center_logout`, `credentials`, `cleanup`, or `complete`. Explicit logout returns to `validation` after delivery to recheck the targets.
 - Per-target `status` is `delivered`, `failed`, `skipped`, or `canceled`, ordered by client ID.
 - `attempts` includes registration/configuration validation but excludes queue waits. `httpStatus` describes the final attempt's response and is omitted when there was none.
 - `notifications.complete` means no failed/canceled targets, permitting deliberate skips. It does not prove every local session has been revoked.

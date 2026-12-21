@@ -22,19 +22,19 @@ const (
 	AuthorizationIssue AuthorizationPhase = "issue"
 	// AuthorizationExchange checks a validated one-time credential before consumption. AuthorizationExchange 在消费前检查已校验的一次性凭证。
 	AuthorizationExchange AuthorizationPhase = "exchange"
-	// AuthorizationInspect checks an active credential during introspection or userinfo. AuthorizationInspect 在 introspect 或 userinfo 中检查有效凭证。
+	// AuthorizationInspect checks active credentials or access to a user profile. AuthorizationInspect 检查有效凭证或用户资料访问权限。
 	AuthorizationInspect AuthorizationPhase = "inspect"
 )
 
 // AuthorizationRequest contains validated identity and the maximum grant for this evaluation, without credential secrets. AuthorizationRequest 包含已校验身份及本次求值的最大授权范围，不包含凭证秘密。
 type AuthorizationRequest struct {
-	// Deployment identifies the managed deployment at issue and exchange. Deployment 标记签发和兑换时的托管部署方式。
+	// Deployment identifies the managed deployment at issue, exchange and profile access. Deployment 标记签发、兑换和访问用户资料时的托管部署方式。
 	Deployment Deployment
 	// Phase identifies issuance, exchange, or inspection. Phase 标识签发、兑换或检查阶段。
 	Phase AuthorizationPhase
 	// ClientID identifies the validated target application. ClientID 标识已校验的目标应用。
 	ClientID string
-	// LoginID comes from the center session or stored credential, never request parameters. LoginID 来自中心会话或存储凭证，不取自请求参数。
+	// LoginID comes from a verified session, stored credential or trusted center push. LoginID 来自已核实的会话、已保存的凭证或可信中心推送。
 	LoginID string
 	// Mode is the validated credential mode. Mode 是已校验的凭证模式。
 	Mode Mode

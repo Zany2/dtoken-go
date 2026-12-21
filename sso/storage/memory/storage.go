@@ -2,6 +2,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -126,6 +127,52 @@ func (s *Storage) SetIfAbsent(ctx context.Context, key string, value any, expira
 		next.expireAt = now.Add(expiration)
 	}
 	s.values[key] = next
+	return true, nil
+}
+
+// CompareAndSwapBytes replaces a matching byte value. Nil expected means absent and nil next deletes. CompareAndSwapBytes 匹配字节值后替换，expected 为 nil 表示键不存在，next 为 nil 表示删除。
+func (s *Storage) CompareAndSwapBytes(ctx context.Context, key string, expected, next []byte, expiration time.Duration) (bool, error) {
+	if err := s.ensureReady(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	now := time.Now()
+	s.cleanupExpired(now)
+	stored, exists := s.values[key]
+	if exists && !stored.expireAt.IsZero() && !now.Before(stored.expireAt) {
+		delete(s.values, key)
+		exists = false
+	}
+	if exists != (expected != nil) {
+		return false, nil
+	}
+	if exists {
+		switch value := stored.value.(type) {
+		case []byte:
+			if !bytes.Equal(value, expected) {
+				return false, nil
+			}
+		case string:
+			if value != string(expected) {
+				return false, nil
+			}
+		default:
+			return false, nil
+		}
+	}
+	if next == nil {
+		delete(s.values, key)
+		return true, nil
+	}
+	replacement := item{value: bytes.Clone(next)}
+	if expiration > 0 {
+		replacement.expireAt = now.Add(expiration)
+	}
+	s.values[key] = replacement
 	return true, nil
 }
 

@@ -16,6 +16,9 @@ Deployment patterns describe domains and authentication storage. Ticket, OAuth2 
 | Different parent domains, independent storage | HTTP exchange maps a local account. Signed logout blocks late callbacks. Out-of-order notifications preserve the longest revocation deadline. | [Independent storage](independent_test.go), [Gin flow](examples/independent/main_test.go) |
 | Mixed deployment | Two browsers on one account exercise application, browser and account logout. Missing acknowledgements or extended grants keep the center session active. | [Scoped logout](scoped_logout_test.go) |
 | Browser and external module | State cookies use the escaped callback path for both issue and deletion. The external consumer logs in and out through Gin. | [Browser](browser_test.go), [external consumer](../.github/scripts/testdata/sso-browser-consumer_test.go) |
+| Managed setup and Gin routes | Assemble each pattern, reject invalid startup options and avoid partial registration on route conflicts. | [Applications](application_test.go), [Gin routes](gin_routes_test.go) |
+| Messages and profiles | Distinguish center and local IDs, query and sync profiles per application, and distinguish expired sessions, policy denials and unavailable services. | [Messages and profiles](messages_test.go) |
+| Registration and logout under contention | Recheck capacity at write time, preserve renewals and other browsers, and keep the longest revocation lifetime. | [Bindings](client_sessions_test.go), [account logout](account_logout_test.go) |
 
 Run from the repository root. The first two commands include the three Gin examples inside the module. The last uses a temporary module and requires Bash and a race-enabled Go environment.
 
@@ -26,6 +29,20 @@ bash .github/scripts/check-sso-consumer.sh
 ```
 
 This review was static. The commands above are pending execution. Check cross-domain redirects, cookie scope and two-browser isolation in real browsers. Multi-process Redis checks run separately.
+
+## Focused managed integration checks
+
+Run from the repository root. The first command selects configuration, routing, messaging and logout tests. The second drives the three Gin examples in process. The third compiles marked programs across the repository documentation. Use the commands above for full module coverage.
+
+```bash
+go test ./sso -run '^Test(ApplicationStartup|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
+go test ./sso/examples/... -run '^Test(SharedSites|SharedStoreSites|IndependentSites)$' -count=1
+go run ./.github/scripts/check-docs
+```
+
+The [pattern-three flow](examples/independent/main_test.go) uses two independent cookie jars. Sign in to Alpha and Beta with the same account in both browsers. Browser logout should leave the other browser active. Sign in again and confirm account logout. Both browsers should now require authentication. Record real browser SameSite and proxy behavior separately in the [release checklist](RELEASE_CHECKLIST.md).
+
+`./sso/...` includes the three examples inside the SSO module. The Redis adapter and the five SSO examples under the repository's top-level `examples/` directory have separate `go.mod` files and need explicit checks.
 
 ## Release integration checks
 
@@ -218,7 +235,7 @@ If signing is enabled, set the same `SecretKey` on both Server and Client and se
 
 ## Redis Mode Verification
 
-The live Redis [replica lifecycle suite](storage/redis/REPLICAS.md) adds four flows: concurrent PKCE redemption, authorization replay and key rotation, browser-state recovery across connections, and cross-center recovery after partial account logout. Set `DTOKEN_REDIS_URL` explicitly; the CI Redis step enables race detection for the SSO Redis module. The suite starts no example processes and has not run in this batch.
+The live Redis [replica lifecycle suite](storage/redis/REPLICAS.md) covers six flows including concurrent PKCE redemption, authorization replay and key rotation, cross-connection browser state recovery, recovery after partial account logout, conditional writes and concurrent binding cleanup. Set `DTOKEN_REDIS_URL` explicitly and allow `WATCH`, `UNWATCH`, `MULTI`, `EXEC` and ordinary reads and writes. The CI Redis step enables race detection. Execution is pending.
 
 Production deployments should use Redis storage:
 

@@ -119,16 +119,7 @@ func (h *ExchangeService) checkClientSessionLimit(ctx context.Context, loginID, 
 		if err != nil {
 			return err
 		}
-		clients := make(map[string]struct{})
-		for _, session := range sessions {
-			if session.ClientID == clientID {
-				return nil
-			}
-			clients[session.ClientID] = struct{}{}
-		}
-		if len(clients) >= limit {
-			return ErrClientSessionLimit
-		}
+		return checkBindingLimit(sessions, clientID, limit)
 	}
 	return nil
 }
@@ -351,11 +342,17 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 
 	// Bind only the identity returned by successful consumption. 仅登记成功消费凭证后返回的身份。
 	if registerCallback {
-		if _, err := h.server.registerClientSession(ctx, result.LoginID, clientID, callbackURL, grant); err != nil {
+		// A logout during enrichment must not leave a new callback binding. 补充钩子执行期间已注销的登录不得留下新的回调绑定。
+		if grant != nil && grant.Independent && h.options.EnrichExchangeResult != nil {
+			if err := checkCenterGrant(ctx, h.httpCenters, grant, clientID, result.LoginID); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := h.server.registerClientSession(ctx, result.LoginID, clientID, callbackURL, grant, h.options.MaxRegisteredClient); err != nil {
 			return nil, err
 		}
 
-		// The center may have logged out while the enrichment hook was running. 补充钩子执行期间中心可能已经退出。
+		// Recheck after registration in case another replica revoked the login during the write. 登记后复查，避免写入期间其他副本已撤销登录。
 		if grant != nil && grant.Independent {
 			if err := checkCenterGrant(ctx, h.httpCenters, grant, clientID, result.LoginID); err != nil {
 				return nil, err

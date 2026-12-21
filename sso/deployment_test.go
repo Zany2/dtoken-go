@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -51,6 +53,45 @@ func TestDeploymentConfig(t *testing.T) {
 			if err := cfg.Validate(); err != nil {
 				t.Fatal(err)
 			}
+			// Both entry points complete omitted defaults without modifying the caller. 两个入口均应补齐默认值，且不修改调用方配置。
+			cfg.Client.Mode, cfg.Client.Params, cfg.Client.Endpoints = "", ParamNames{}, Endpoints{}
+			if err := cfg.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			options := BrowserClientOptions{
+				CallbackURL: "https://app.example.com/callback", Storage: NewMemoryStorage(),
+				StateCookie: CookieOptions{SecretKey: "state-key"},
+			}
+			browser, err := cfg.NewBrowserClient(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			effective := browser.app.Config()
+			if effective.Mode != ModeTicket || effective.Params != DefaultParamNames() || effective.Endpoints != DefaultEndpoints() || browser.shared.Cookie.Path != "/" {
+				t.Fatal("browser did not use normalized configuration")
+			}
+			if cfg.Client.Mode != "" || cfg.Client.Params != (ParamNames{}) || cfg.Client.Endpoints != (Endpoints{}) || cfg.Cookie.Path != "" || cfg.Cookie.Name != "" {
+				t.Fatal("caller configuration changed")
+			}
+			name := browser.shared.Cookie.Name
+			if (name == DefaultCookieOptions().Name) != (mode == DeploymentSharedCookie) {
+				t.Fatal("only shared-cookie deployments should reuse the center cookie name")
+			}
+			if mode != DeploymentSharedCookie {
+				other := cfg
+				other.Client.ClientID += "-other"
+				second, err := other.NewBrowserClient(options)
+				if err != nil || second.shared.Cookie.Name == name {
+					t.Fatalf("terminal cookie names must differ by application: %v", err)
+				}
+			}
+			custom := cfg
+			custom.Cookie.Name = "custom_session"
+			named, err := custom.NewBrowserClient(options)
+			if err != nil || named.shared.Cookie.Name != custom.Cookie.Name {
+				t.Fatalf("explicit cookie name lost: %v", err)
+			}
+
 			missing := cfg
 			missing.Sessions = nil
 			if err := missing.Validate(); !errors.Is(err, ErrSSOConfig) {
@@ -78,6 +119,45 @@ func TestDeploymentConfig(t *testing.T) {
 	}
 	if err := (DeploymentConfig{}).Validate(); !errors.Is(err, ErrModeUnsupported) {
 		t.Fatalf("zero deployment: %v", err)
+	}
+}
+
+// TestTerminalLogoutCookiePath distinguishes a misrouted logout from a repeated logout. TestTerminalLogoutCookiePath 区分退出路径配置错误与重复退出。
+func TestTerminalLogoutCookiePath(t *testing.T) {
+	const origin = "https://app.example.com"
+	_, app, _ := directExchangeTestClient(t, ModeTicket, false)
+	for _, mode := range []Deployment{DeploymentSharedStore, DeploymentHTTP} {
+		cfg := DeploymentConfig{
+			Deployment: mode, Client: app.Config(),
+			Sessions: testSessionBackend(t, NewMemoryStorage(), "app"),
+			Cookie:   CookieOptions{SecretKey: "cookie-key", Path: "/app"},
+		}
+		if mode == DeploymentSharedStore {
+			cfg.Client.RegisterCallback = false
+		} else {
+			cfg.Client.ExchangeService = nil
+		}
+		browser, err := cfg.NewBrowserClient(BrowserClientOptions{
+			CallbackURL: origin + "/app/callback", Storage: NewMemoryStorage(),
+			StateCookie: CookieOptions{SecretKey: "state-key"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		logout := ginTestHandler(browser.ScopedLogoutHandler(LogoutScopeApplication, "/"))
+		for _, path := range []string{"/logout", "/application/logout", "/app/logout"} {
+			r := httptest.NewRequest(http.MethodPost, origin+path, nil)
+			r.Header.Set("Origin", origin)
+			w := httptest.NewRecorder()
+			logout(w, r)
+			if path == "/app/logout" {
+				if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" {
+					t.Fatalf("%s repeated logout: %d", mode, w.Code)
+				}
+			} else if w.Code != http.StatusInternalServerError || w.Header().Get("Location") != "" || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("%s invalid logout route %s: %d", mode, path, w.Code)
+			}
+		}
 	}
 }
 

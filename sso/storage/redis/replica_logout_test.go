@@ -2,6 +2,8 @@ package redis
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -9,7 +11,99 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/sso"
+	"github.com/gin-gonic/gin"
 )
+
+// TestRedisReplicasConditionalWrite checks value matching, expiry and deletion across two connections. TestRedisReplicasConditionalWrite 通过两个连接检查原值匹配、有效期与删除。
+func TestRedisReplicasConditionalWrite(t *testing.T) {
+	f := newReplicaFixture(t)
+	ctx := context.Background()
+	left, right := f.store(t), f.store(t)
+	key := f.prefix + "conditional"
+	empty, next := []byte{}, []byte("new")
+	if ok, err := left.CompareAndSwapBytes(ctx, key, nil, empty, 0); err != nil || !ok {
+		t.Fatalf("create empty value: %v %v", ok, err)
+	}
+	if ok, err := right.CompareAndSwapBytes(ctx, key, nil, next, 0); err != nil || ok {
+		t.Fatalf("existing key treated as absent: %v %v", ok, err)
+	}
+	if ok, err := right.CompareAndSwapBytes(ctx, key, empty, next, time.Hour); err != nil || !ok {
+		t.Fatalf("replace empty value: %v %v", ok, err)
+	}
+	if ok, err := left.CompareAndSwapBytes(ctx, key, empty, nil, 0); err != nil || ok {
+		t.Fatalf("stale deletion: %v %v", ok, err)
+	}
+	if ttl, err := left.TTL(ctx, key); err != nil || ttl < 59*time.Minute || ttl > time.Hour {
+		t.Fatalf("replacement lifetime: %v %v", ttl, err)
+	}
+	if ok, err := left.CompareAndSwapBytes(ctx, key, next, nil, 0); err != nil || !ok {
+		t.Fatalf("delete: %v %v", ok, err)
+	}
+	if value, err := right.Get(ctx, key); err != nil || value != nil {
+		t.Fatalf("value after deletion: %v %v", value, err)
+	}
+}
+
+// TestRedisReplicasBindingIndex merges concurrent registrations and retains a renewal during delivery. TestRedisReplicasBindingIndex 合并并发登记，并保留投递期间更新的绑定。
+func TestRedisReplicasBindingIndex(t *testing.T) {
+	f := newReplicaFixture(t)
+	ctx := context.Background()
+	transport := &replicaLogoutTransport{handlers: make(map[string]http.Handler)}
+	left, center := f.center(t, f.store(t), transport)
+	right, _ := f.center(t, f.store(t), transport)
+	const count = 8
+	for i := range count {
+		id := fmt.Sprintf("app%d", i)
+		if err := left.RegisterClientChecked(replicaRegistration(id)); err != nil {
+			t.Fatal(err)
+		}
+		transport.handlers[id+".example"] = ginTestHandler(func(c *gin.Context) {
+			if id == "app0" {
+				if _, err := right.RegisterClientSession(ctx, "alice", id, c.Request.URL.String()); err != nil {
+					t.Error(err)
+					c.Status(http.StatusInternalServerError)
+					return
+				}
+			}
+			c.Status(http.StatusOK)
+		})
+	}
+	start := make(chan struct{})
+	results := make(chan error, count)
+	for i := range count {
+		go func() {
+			<-start
+			id := fmt.Sprintf("app%d", i)
+			replica := []*sso.Server{left, right}[i%2]
+			_, err := replica.RegisterClientSession(ctx, "alice", id, "https://"+id+".example/notify")
+			results <- err
+		}()
+	}
+	close(start)
+	for range count {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if bindings, err := right.GetClientSessions(ctx, "alice"); err != nil || len(bindings) != count {
+		t.Fatalf("merged registrations: %d %v", len(bindings), err)
+	}
+	request := httptest.NewRequest("POST", "/trusted-logout", nil)
+	result, err := center.LogoutAccount(request, "alice")
+	if !errors.Is(err, sso.ErrLogoutTargetsChanged) || result.Stage != "cleanup" || result.BindingsCleared {
+		t.Fatalf("unexpected logout progress: %+v %v", result, err)
+	}
+	if bindings, err := right.GetClientSessions(ctx, "alice"); err != nil || len(bindings) != count {
+		t.Fatalf("bindings after renewal: %d %v", len(bindings), err)
+	}
+	transport.handlers["app0.example"] = ginTestHandler(func(c *gin.Context) { c.Status(http.StatusOK) })
+	if result, err := center.LogoutAccount(request, "alice"); err != nil || !result.Complete || !result.BindingsCleared {
+		t.Fatalf("fresh logout: %+v %v", result, err)
+	}
+	if bindings, err := right.GetClientSessions(ctx, "alice"); err != nil || len(bindings) != 0 {
+		t.Fatalf("bindings after cleanup: %d %v", len(bindings), err)
+	}
+}
 
 // replicaLogoutTransport makes one target temporarily unavailable while retaining real callback handlers. replicaLogoutTransport 暂时令一个目标不可用，其他请求仍由实际回调处理器处理。
 type replicaLogoutTransport struct {

@@ -140,11 +140,13 @@ func (c *Config) Clone() *Config {
 
 // Client defines an SSO client application registered by the login center. Client 定义统一登录中心注册的 SSO 子应用客户端。
 type Client struct {
+	// MessageURL pins the optional center-to-application message endpoint. MessageURL 固定可选的中心到应用消息端点。
+	MessageURL string `json:"messageUrl,omitempty"`
 	// BrowserLogout declares support for signed, login-specific notifications at IndependentCallbackURL. BrowserLogout 声明独立应用支持按中心登录关联处理签名注销通知。
 	BrowserLogout bool `json:"browserLogout,omitempty"`
 	// LogoutRedirectURI pins the optional application landing page after confirmed logout. LogoutRedirectURI 固定确认退出后可选的应用落地页。
 	LogoutRedirectURI string `json:"logoutRedirectUri,omitempty"`
-	// IndependentCallbackURL selects HTTP session exchange and pins the signed logout endpoint. IndependentCallbackURL 启用独立会话 HTTP 兑换并固定签名注销回调地址。
+	// IndependentCallbackURL selects HTTP session exchange and pins the query-free logout endpoint. IndependentCallbackURL 启用独立会话 HTTP 兑换并固定不含查询串的注销回调地址。
 	IndependentCallbackURL string `json:"independentCallbackUrl,omitempty"`
 	// SharedStore requires a session-bound Ticket and local exchange. SharedStore 要求关联中心会话的 Ticket 和本地兑换。
 	SharedStore bool `json:"sharedStore,omitempty"`
@@ -294,6 +296,8 @@ type OAuth2Code struct {
 
 // ClientSession stores one client login binding for single logout. ClientSession 存储用于单点注销的客户端登录绑定。
 type ClientSession struct {
+	// Revision distinguishes registrations with identical timestamps and callback data. Revision 区分时间戳与回调数据相同的多次登记。
+	Revision string `json:"revision,omitempty"`
 	// BrowserLogout snapshots the capability at registration to protect older bindings. BrowserLogout 保存登记时的能力，防止将旧绑定当作支持按浏览器注销。
 	BrowserLogout bool `json:"browserLogout,omitempty"`
 	// CenterSessionID scopes independent logout to one center login. CenterSessionID 将独立应用注销限定在一次中心登录。
@@ -1036,11 +1040,11 @@ func (s *Server) GetOAuth2CodeTTL(ctx context.Context, codeValue string) (int64,
 
 // RegisterClientSession records a client login binding for single logout. RegisterClientSession 记录用于单点注销的客户端登录绑定。
 func (s *Server) RegisterClientSession(ctx context.Context, loginID, clientID, logoutCallbackURL string) (*ClientSession, error) {
-	return s.registerClientSession(ctx, loginID, clientID, logoutCallbackURL, nil)
+	return s.registerClientSession(ctx, loginID, clientID, logoutCallbackURL, nil, 0)
 }
 
 // registerClientSession binds an independent application only after a verified exchange. registerClientSession 仅在核实兑换后绑定独立应用。
-func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, logoutCallbackURL string, grant *SessionGrant) (*ClientSession, error) {
+func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, logoutCallbackURL string, grant *SessionGrant, limit int) (*ClientSession, error) {
 	if loginID == "" {
 		return nil, ErrUserIDEmpty
 	}
@@ -1061,12 +1065,9 @@ func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, l
 		return nil, ErrInvalidCallbackURL
 	}
 
-	// Serialize the index read-modify-write sequence within one server instance. 在单个 Server 实例内串行化索引读改写流程。
-	s.clientSessionMu.Lock()
-	defer s.clientSessionMu.Unlock()
-
 	now := time.Now().Unix()
 	session := &ClientSession{
+		Revision:          rand.Text(),
 		LoginID:           loginID,
 		ClientID:          clientID,
 		LogoutCallbackURL: logoutCallbackURL,
@@ -1078,7 +1079,7 @@ func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, l
 		session.CenterSessionID = grant.CenterSessionID
 		session.GrantExpiresAt = grant.ExpiresAt
 	}
-	if err := s.saveClientSession(ctx, session); err != nil {
+	if err := s.saveClientSession(ctx, session, limit); err != nil {
 		return nil, err
 	}
 	return session, nil
@@ -1086,28 +1087,28 @@ func (s *Server) registerClientSession(ctx context.Context, loginID, clientID, l
 
 // GetClientSessions returns recorded client sessions for login id. GetClientSessions 返回指定登录主体的客户端会话记录。
 func (s *Server) GetClientSessions(ctx context.Context, loginID string) ([]ClientSession, error) {
+	sessions, _, err := s.readClientSessions(ctx, loginID)
+	return sessions, err
+}
+
+// readClientSessions retains the stored bytes for conditional updates while filtering expired grants. readClientSessions 过滤过期授权并保留原始字节供条件更新。
+func (s *Server) readClientSessions(ctx context.Context, loginID string) ([]ClientSession, []byte, error) {
 	if loginID == "" {
-		return nil, ErrUserIDEmpty
+		return nil, nil, ErrUserIDEmpty
 	}
-	data, err := s.storage.Get(ctx, s.getClientSessionIndexKey(loginID))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
+	rawData, err := readBindingBytes(ctx, s.storage, s.getClientSessionIndexKey(loginID))
+	if err != nil || rawData == nil {
+		return nil, nil, err
 	}
-	if data == nil {
-		return nil, nil
-	}
-	rawData, err := toBytes(data)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrTypeConvert, err)
-	}
+	// A codec may reuse its input, while conditional writes need the original stored bytes. 编解码器可能复用输入缓冲区，条件写入需要保留原始字节。
 	var sessions []ClientSession
-	if err = s.serializer.Decode(rawData, &sessions); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
+	if err = s.serializer.Decode(slices.Clone(rawData), &sessions); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
 	}
 	now := time.Now()
 	return slices.DeleteFunc(sessions, func(session ClientSession) bool {
 		return !session.GrantExpiresAt.IsZero() && !now.Before(session.GrantExpiresAt)
-	}), nil
+	}), rawData, nil
 }
 
 // ClearClientSessions removes recorded client sessions for login id. ClearClientSessions 删除指定登录主体的客户端会话记录。
@@ -1268,36 +1269,33 @@ func (s *Server) saveOAuth2Code(ctx context.Context, code *OAuth2Code) error {
 	return nil
 }
 
-// saveClientSession serializes and stores a client session in the login index; its lock protects one process, while concurrent cross-instance registrations require storage-level atomic merging. saveClientSession 序列化客户端会话并写入登录索引，锁仅保护单进程，跨实例并发注册需要存储层原子合并支持。
-func (s *Server) saveClientSession(ctx context.Context, session *ClientSession) error {
-	sessions, err := s.GetClientSessions(ctx, session.LoginID)
+// writeClientSessions writes the index under the local lock for ordinary storage. writeClientSessions 在本地锁内向普通存储写入索引。
+func (s *Server) writeClientSessions(ctx context.Context, loginID string, sessions []ClientSession) error {
+	if len(sessions) == 0 {
+		return s.deleteClientSessionIndex(ctx, loginID)
+	}
+	data, ttl, err := s.encodeClientSessions(sessions)
 	if err != nil {
 		return err
 	}
-	replaced := false
-	for i := range sessions {
-		if sessions[i].ClientID == session.ClientID && sessions[i].CenterSessionID == session.CenterSessionID {
-			session.CreateTime = sessions[i].CreateTime
-			// A shorter reissue must not release an earlier terminal from logout. 较短的再次授权不得缩短旧终端的注销保护期。
-			if old := sessions[i].GrantExpiresAt; old.IsZero() || !session.GrantExpiresAt.IsZero() && old.After(session.GrantExpiresAt) {
-				session.GrantExpiresAt = old
-			}
-			sessions[i] = *session
-			replaced = true
-			break
-		}
+	if err := s.storage.Set(ctx, s.getClientSessionIndexKey(loginID), data, ttl); err != nil {
+		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 	}
-	if !replaced {
-		sessions = append(sessions, *session)
-	}
-	return s.writeClientSessions(ctx, session.LoginID, sessions)
+	return nil
 }
 
-// writeClientSessions saves a nonempty index until its last bounded grant expires. writeClientSessions 按最晚授权期限保存非空登记索引。
-func (s *Server) writeClientSessions(ctx context.Context, loginID string, sessions []ClientSession) error {
+// encodeClientSessions retains the index until its last grant expires. encodeClientSessions 将索引保留到最后一个授权过期。
+func (s *Server) encodeClientSessions(sessions []ClientSession) ([]byte, time.Duration, error) {
+	if len(sessions) == 0 {
+		return nil, 0, nil
+	}
 	encodeData, err := s.serializer.Encode(sessions)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrSerializeFailed, err)
+		return nil, 0, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
+	}
+	// Nil is reserved for deleting an empty index. nil 仅用于删除空索引。
+	if encodeData == nil {
+		return nil, 0, fmt.Errorf("%w: missing client session index data", ErrSerializeFailed)
 	}
 	var latest time.Time
 	for _, binding := range sessions {
@@ -1313,13 +1311,10 @@ func (s *Server) writeClientSessions(ctx context.Context, loginID string, sessio
 	if !latest.IsZero() {
 		ttl = time.Until(latest)
 		if ttl <= 0 {
-			return ErrSessionRevoked
+			return nil, 0, ErrSessionRevoked
 		}
 	}
-	if err = s.storage.Set(ctx, s.getClientSessionIndexKey(loginID), encodeData, ttl); err != nil {
-		return fmt.Errorf("%w: %v", ErrStorageUnavailable, err)
-	}
-	return nil
+	return encodeData, ttl, nil
 }
 
 // deleteClientSessionIndex removes all client session records for a login id. deleteClientSessionIndex 删除指定登录主体的全部客户端会话记录。
@@ -1639,10 +1634,15 @@ func (s *Server) isValidLogoutCallbackURL(client *Client, callbackURL string) bo
 	if client == nil || callbackURL == "" || client.IndependentCallbackURL != "" && client.IndependentCallbackURL != callbackURL {
 		return false
 	}
-	return trustedLogoutTarget(client, callbackURL)
+	return trustedLogoutCallback(client, callbackURL)
 }
 
-// trustedLogoutTarget restricts notifications to registered application origins. trustedLogoutTarget 将通知限制在已登记的应用来源。
+// trustedLogoutCallback excludes query parameters because only the POST body is signed. trustedLogoutCallback 排除查询参数，因为通知只对 POST 表单签名。
+func trustedLogoutCallback(client *Client, callbackURL string) bool {
+	return !strings.Contains(callbackURL, "?") && trustedLogoutTarget(client, callbackURL)
+}
+
+// trustedLogoutTarget restricts notifications and logout redirects to registered application origins. trustedLogoutTarget 将通知和退出跳转限制在已登记的应用来源。
 func trustedLogoutTarget(client *Client, callbackURL string) bool {
 	callback, err := url.Parse(callbackURL)
 	if err != nil || !validConfigURL(callbackURL) {

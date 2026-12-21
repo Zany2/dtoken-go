@@ -99,9 +99,13 @@ func TestCancellationReviewCenterLogoutStages(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			store := &accountCancelStorage{MemoryStorage: NewMemoryStorage(), stage: stage, cancel: cancel}
+			store := &accountCancelStorage{Storage: NewMemoryStorage(), stage: stage, cancel: cancel}
 			s := NewServer(WithStorage(store))
 			defer s.Close()
+			// Exercise a real index deletion without contacting an application. 使用无需通知的历史绑定触发实际的索引删除。
+			if err := s.saveClientSession(ctx, &ClientSession{LoginID: "alice", ClientID: "legacy"}, 0); err != nil {
+				t.Fatal(err)
+			}
 			var result LogoutResult
 			observations := 0
 			h := NewHTTPServer(s, HTTPOptions{

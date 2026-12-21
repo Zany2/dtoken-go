@@ -71,16 +71,19 @@ type BrowserClient struct {
 
 // NewBrowserClient validates integration settings without taking ownership of storage. NewBrowserClient 校验接入配置，不接管存储生命周期。
 func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserClient, error) {
-	if app == nil || options.Storage == nil || app.config.ClientID == "" || options.StateCookie.SecretKey == "" || options.StateCookie.MaxAge < 0 || options.SessionMaxAge < 0 {
+	if app == nil {
 		return nil, ErrBrowserConfig
 	}
-	if !distinctParamNames(app.config.Params) {
-		return nil, ErrBrowserConfig
+	if err := app.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBrowserConfig, err)
 	}
-	switch app.config.Mode {
-	case ModeTicket, ModeOAuth2, ModeSharedToken, ModeRemoteSession:
-	default:
-		return nil, ErrModeUnsupported
+	return newBrowserClient(app, options)
+}
+
+// newBrowserClient binds browser state to a validated client. newBrowserClient 将浏览器状态绑定到已校验的客户端。
+func newBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserClient, error) {
+	if options.Storage == nil || options.StateCookie.SecretKey == "" || options.StateCookie.MaxAge < 0 || options.SessionMaxAge < 0 {
+		return nil, ErrBrowserConfig
 	}
 	if options.PKCE && app.config.Mode != ModeTicket && app.config.Mode != ModeOAuth2 {
 		return nil, ErrModeUnsupported
@@ -89,7 +92,7 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 	if err != nil || !validConfigURL(options.CallbackURL) || callback.RawQuery != "" || callback.ForceQuery {
 		return nil, ErrBrowserConfig
 	}
-	if options.StateCookie.Domain != "" {
+	if options.StateCookie.Domain != "" || options.StateCookie.Secure && callback.Scheme != "https" {
 		return nil, ErrBrowserConfig
 	}
 	if options.StateCookie.Name == "" {
@@ -108,14 +111,10 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 	if options.StateCookie.SameSite == 0 {
 		options.StateCookie.SameSite = http.SameSiteLaxMode
 	}
-	if options.StateCookie.SameSite < http.SameSiteDefaultMode || options.StateCookie.SameSite > http.SameSiteNoneMode || options.StateCookie.SameSite == http.SameSiteStrictMode || (options.StateCookie.SameSite == http.SameSiteNoneMode && !options.StateCookie.Secure) {
+	if options.StateCookie.SameSite == http.SameSiteStrictMode || validateCookieAttributes(options.StateCookie) != nil {
 		return nil, ErrBrowserConfig
 	}
-	if (strings.HasPrefix(options.StateCookie.Name, "__Host-") && (!options.StateCookie.Secure || options.StateCookie.Path != "/")) || (strings.HasPrefix(options.StateCookie.Name, "__Secure-") && !options.StateCookie.Secure) {
-		return nil, ErrBrowserConfig
-	}
-	probe := &http.Cookie{Name: options.StateCookie.Name + "_" + rand.Text(), Path: options.StateCookie.Path}
-	if err := probe.Valid(); err != nil || !strings.HasPrefix(options.StateCookie.Path, "/") || !browserCookiePathMatches(callback.EscapedPath(), options.StateCookie.Path) {
+	if !browserCookiePathMatches(callback.EscapedPath(), options.StateCookie.Path) {
 		return nil, ErrBrowserConfig
 	}
 	if options.SessionMaxAge == 0 {
@@ -126,10 +125,6 @@ func NewBrowserClient(app *ClientApp, options BrowserClientOptions) (*BrowserCli
 		options.KeyPrefix = "dtoken:sso:browser:" + hex.EncodeToString(digest[:]) + ":"
 	}
 
-	// Validate signing and parameter wiring before storing any browser state. 保存任何浏览器状态前验证签名与参数配置。
-	if err := app.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBrowserConfig, err)
-	}
 	return &BrowserClient{app: app, options: options, origin: normalizedHTTPOrigin(callback)}, nil
 }
 
@@ -442,6 +437,9 @@ func browserWriteError(c *gin.Context, err error) {
 		status, message = http.StatusRequestEntityTooLarge, ErrRequestTooLarge.Error()
 	case errors.Is(err, ErrBrowserExchange):
 		status, message = http.StatusBadGateway, "sso exchange failed; restart login"
+	case errors.Is(err, ErrStorageUnavailable), errors.Is(err, ErrAuthorizationPolicyUnavailable):
+		// Backend failures take precedence over a wrapped session error. 后端故障优先于其包装的会话错误。
+		status = statusFromError(err)
 	case errors.Is(err, ErrSharedSession), errors.Is(err, ErrSessionRevoked):
 		status, message = http.StatusUnauthorized, ErrSharedSession.Error()
 	case errors.Is(err, ErrInvalidLoginState):

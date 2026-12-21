@@ -198,6 +198,27 @@ func TestBrowserFailureLifecycle(t *testing.T) {
 	}
 }
 
+// TestBrowserErrorPriority checks public classifications for nested failures. TestBrowserErrorPriority 检查嵌套错误的公开分类。
+func TestBrowserErrorPriority(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{ErrSessionRevoked, 401},
+		{ErrRequestTooLarge, 413},
+		{errors.Join(ErrStorageUnavailable, ErrSessionRevoked), 500},
+		{errors.Join(ErrAuthorizationPolicyUnavailable, ErrSharedSession), 503},
+		{errors.Join(ErrBrowserExchange, ErrStorageUnavailable, ErrSessionRevoked), 502},
+	} {
+		w := httptest.NewRecorder()
+		c := ginTestContext(w, nil)
+		browserWriteError(c, errors.Join(tc.err, errors.New("private failure")))
+		if w.Code != tc.status || !c.IsAborted() || strings.Contains(w.Body.String(), "private failure") {
+			t.Fatalf("browser failure %v: got %d, want %d", tc.err, w.Code, tc.status)
+		}
+	}
+}
+
 // TestBrowserInputAndDeadlines checks configuration, safe navigation, malformed callbacks, and session caps. TestBrowserInputAndDeadlines 检查配置、安全跳转、错误回调及会话上限。
 func TestBrowserInputAndDeadlines(t *testing.T) {
 	b := newBrowserTestClient(t, nil, nil)
@@ -214,6 +235,10 @@ func TestBrowserInputAndDeadlines(t *testing.T) {
 		func(o *BrowserClientOptions) { o.StateCookie.Path = "/other" },
 		func(o *BrowserClientOptions) { o.StateCookie.Name = "bad name" },
 		func(o *BrowserClientOptions) { o.StateCookie.SameSite = http.SameSiteStrictMode },
+		func(o *BrowserClientOptions) {
+			o.CallbackURL = "http://app.example/sso/callback"
+			o.StateCookie.Secure = true
+		},
 		func(o *BrowserClientOptions) { o.StateCookie.MaxAge = -time.Second },
 		func(o *BrowserClientOptions) { o.SessionMaxAge = -time.Second },
 		func(o *BrowserClientOptions) { o.CallbackURL = "//app.example/callback" },

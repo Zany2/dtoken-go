@@ -33,9 +33,11 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 		return nil, configError("LoginPageURL", "requires a same-origin login page", nil)
 	}
 	cookie := h.options.Cookie
-	if (cookie.Secure && authorize.Scheme != "https") || !browserCookiePathMatches(authorize.EscapedPath(), cookie.Path) ||
+	logout, err := joinURL(centerURL, h.options.Endpoints.Logout)
+	if err != nil || (cookie.Secure && authorize.Scheme != "https") ||
+		!browserCookiePathMatches(authorize.EscapedPath(), cookie.Path) || !browserCookiePathMatches(logout.EscapedPath(), cookie.Path) ||
 		(cookie.Domain != "" && !sharedCookieCovers(cookie, authorize.String())) {
-		return nil, configError("LoginHandler.Cookie", "must cover the center authorization endpoint", nil)
+		return nil, configError("LoginHandler.Cookie", "must cover the center authorization and logout endpoints", nil)
 	}
 
 	return func(c *gin.Context) {
@@ -173,8 +175,7 @@ func (b *BrowserClient) SharedSessionHandler(next func(*gin.Context, string)) gi
 			browserWriteError(c, ErrMethodNotAllowed)
 			return
 		}
-		cookie := normalizeCookieOptions(b.shared.Cookie)
-		if !browserCookiePathMatches(r.URL.EscapedPath(), cookie.Path) {
+		if !browserCookiePathMatches(r.URL.EscapedPath(), b.shared.Cookie.Path) {
 			browserWriteError(c, ErrBrowserConfig)
 			return
 		}

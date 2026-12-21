@@ -70,7 +70,11 @@ func (h *HTTPServer) LogoutAccount(r *http.Request, loginID string) (result *Acc
 
 	if h.options.EnableSLO {
 		result.Stage = "notifications"
-		result.Notifications, err = h.NotifyLogoutClients(r, loginID)
+		targets, readErr := h.server.GetClientSessions(ctx, loginID)
+		if readErr != nil {
+			return result, readErr
+		}
+		result.Notifications, err = h.notifyBindings(r, targets, "")
 		if err != nil {
 			return result, err
 		}
@@ -80,7 +84,7 @@ func (h *HTTPServer) LogoutAccount(r *http.Request, loginID string) (result *Acc
 
 		// Preserve every binding on notification failure, regardless of browser best-effort policy, so callers can retry. 无论浏览器尽力策略如何，通知失败都保留全部绑定，供调用方重试。
 		result.Stage = "cleanup"
-		if err = h.server.ClearClientSessions(ctx, loginID); err != nil {
+		if err = h.server.clearLogoutTargets(ctx, loginID, "", targets); err != nil {
 			return result, errors.Join(err, ctx.Err())
 		}
 		result.BindingsCleared = true
