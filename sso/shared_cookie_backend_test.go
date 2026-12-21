@@ -80,6 +80,10 @@ func TestSharedCookiePlainToken(t *testing.T) {
 		store.reads != 1 || store.ttlReads != 0 || store.writes != 2 {
 		t.Fatalf("expected one GET and no renewal: %v", err)
 	}
+	store.reads = 0
+	if id, err := browser.ResolveLoginID(r); err != nil || id != subject || store.reads != 1 || store.ttlReads != 0 || store.writes != 2 {
+		t.Fatalf("expected a single identity read without renewal: %v", err)
+	}
 	if err := sessions.Revoke(ctx, SessionRevoke{Scope: RevokeSessionAccount, LoginID: subject}); !errors.Is(err, ErrLogoutScopeUnsupported) {
 		t.Fatalf("account logout: %v", err)
 	}

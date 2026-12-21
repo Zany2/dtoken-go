@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 
+	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/sso"
 	"github.com/gin-gonic/gin"
 )
@@ -55,15 +56,34 @@ func localRouter(host string) *gin.Engine {
 	return router
 }
 
+// demoAuth creates three independent engines with separate stores. demoAuth 为三个站点分别创建独立存储和引擎。
+func demoAuth() (map[string]*dtoken.Auth, error) {
+	sites := make(map[string]*dtoken.Auth)
+	for _, id := range []string{"center", "alpha", "beta"} {
+		auth, err := dtoken.NewBuilder().AuthType(id).Storage(sso.NewMemoryStorage()).
+			AutoRenew(false).IsConcurrent(true).MaxLoginCount(-1).IsPrintBanner(false).BuildInstance()
+		if err != nil {
+			closeDemoAuth(sites)
+			return nil, err
+		}
+		sites[id] = auth
+	}
+	return sites, nil
+}
+
+// closeDemoAuth releases each site's own engine. closeDemoAuth 释放各站点持有的引擎。
+func closeDemoAuth(sites map[string]*dtoken.Auth) {
+	for _, auth := range sites {
+		auth.Close()
+	}
+}
+
 // demoRoutes connects isolated sites using HTTP only. demoRoutes 仅通过 HTTP 连接存储隔离的各站点。
-func demoRoutes(server *sso.Server, transport *http.Client, password string) (map[string]*gin.Engine, error) {
+func demoRoutes(server *sso.Server, auths map[string]*dtoken.Auth, transport *http.Client, password string) (map[string]*gin.Engine, error) {
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	opts, err := sso.NewCenterOptions(
-		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
-		sso.CookieOptions{SecretKey: rand.Text()},
-	)
+	opts, err := sso.NewIndependentAuthOptions(auths["center"], sso.CookieOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -92,10 +112,15 @@ func demoRoutes(server *sso.Server, transport *http.Client, password string) (ma
 		registration.BrowserLogout, registration.LogoutRedirectURI = true, "http://"+host+"/done"
 		opts.Clients[application.ClientID] = registration
 
+		sessions, err := sso.NewIndependentAuthBackend(auths[id], id)
+		if err != nil {
+			return nil, err
+		}
 		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
 			ServerURL:   centerURL,
-			Storage:     sso.NewMemoryStorage(),
-			Cookie:      sso.CookieOptions{Name: "local_" + id, SecretKey: rand.Text()},
+			Storage:     auths[id].Storage(),
+			Sessions:    sessions,
+			Cookie:      sso.CookieOptions{Name: "local_" + id},
 			StateCookie: sso.CookieOptions{SecretKey: rand.Text()},
 			HTTPClient:  transport,
 			MapLoginID: func(_ context.Context, subject string) (string, error) {
@@ -166,7 +191,12 @@ func demoRoutes(server *sso.Server, transport *http.Client, password string) (ma
 func main() {
 	server := sso.NewServer(sso.WithStorage(sso.NewMemoryStorage()))
 	defer server.Close()
-	sites, err := demoRoutes(server, nil, os.Getenv("SSO_DEMO_PASSWORD"))
+	auths, err := demoAuth()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer closeDemoAuth(auths)
+	sites, err := demoRoutes(server, auths, nil, os.Getenv("SSO_DEMO_PASSWORD"))
 	if err != nil {
 		log.Fatal(err)
 	}

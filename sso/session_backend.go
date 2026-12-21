@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Zany2/dtoken-go/contract"
+	"github.com/google/uuid"
 )
 
 // ErrSessionRevoked indicates that a concurrent logout invalidated the account during login. ErrSessionRevoked 表示登录过程中并发注销使账号版本失效。
@@ -30,8 +31,9 @@ type SessionBackendOptions struct {
 
 // sessionBackend keeps local authentication separate from protocol credentials. sessionBackend 将本地认证会话与协议凭证分开管理。
 type sessionBackend struct {
-	options SessionBackendOptions
-	mu      sync.Mutex // Serialize local generation initialization and grant marker updates. 实例内串行初始化账号版本和更新撤销标记。
+	options           SessionBackendOptions
+	independentCenter bool       // Restrict raw UUIDs to the dedicated HTTP center. 仅独立部署的模式三中心使用原始 UUID。
+	mu                sync.Mutex // Serialize local generation initialization and grant marker updates. 实例内串行初始化账号版本和更新撤销标记。
 }
 
 // sessionRecord excludes the bearer token through SessionInfo's JSON tag. sessionRecord 通过 SessionInfo 的 JSON 标签排除私有令牌。
@@ -76,6 +78,9 @@ func (b *sessionBackend) key(kind, id string) string {
 
 // prefix separates session records and account versions. prefix 区分会话与账号版本记录。
 func (b *sessionBackend) prefix(kind string) string {
+	if b.independentCenter {
+		return "dtoken:sso:http:center:v1:" + b.options.Namespace + ":" + kind + ":"
+	}
 	return "dtoken:sso:session:" + b.options.Namespace + ":" + kind + ":"
 }
 
@@ -135,6 +140,30 @@ func (b *sessionBackend) generation(ctx context.Context, loginID string, create 
 	return version, nil
 }
 
+// loginCleanupContext keeps request values but bounds cleanup independently of browser cancellation. loginCleanupContext 保留请求上下文值，为清理设置独立于浏览器取消的超时。
+func loginCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+}
+
+// discardUnpublishedSession removes only the newly issued token. Storage TTL remains the fallback. discardUnpublishedSession 仅清理本次新签发的令牌，失败时由存储 TTL 兜底。
+func discardUnpublishedSession(ctx context.Context, sessions SessionBackend, token string) {
+	cleanup, cancel := loginCleanupContext(ctx)
+	defer cancel()
+	_ = sessions.Revoke(cleanup, SessionRevoke{Scope: RevokeSessionToken, Token: token})
+}
+
+// checkSessionWrite handles cancellation or expiry after a successful write, before Create returns a token. checkSessionWrite 处理写入成功后、Create 返回令牌前的取消或过期。
+func checkSessionWrite(ctx context.Context, sessions SessionBackend, token string, deadline time.Time) error {
+	err := ctx.Err()
+	if err == nil && !time.Now().Before(deadline) {
+		err = ErrRequestExpired
+	}
+	if err != nil {
+		discardUnpublishedSession(ctx, sessions, token)
+	}
+	return err
+}
+
 // Create issues a new terminal token for a verified login or a trusted application grant. Create 为已认证的登录或可信的应用授权签发新终端令牌。
 func (b *sessionBackend) Create(ctx context.Context, request SessionCreate) (*SessionInfo, error) {
 	if err := ctx.Err(); err != nil {
@@ -147,11 +176,15 @@ func (b *sessionBackend) Create(ctx context.Context, request SessionCreate) (*Se
 		return nil, ErrInvalidRequest
 	}
 
-	info := SessionInfo{LoginID: request.LoginID, Namespace: b.options.Namespace, DeviceID: rand.Text(), ExpiresAt: request.ExpiresAt}
+	info := SessionInfo{LoginID: request.LoginID, Namespace: b.options.Namespace, ExpiresAt: request.ExpiresAt}
+	if !b.independentCenter {
+		info.DeviceID = rand.Text()
+	}
+
 	// Center logins have no grant, while child sessions must name the authorized application. 中心登录不带授权，子会话必须指定获授权的应用。
 	if request.Grant != nil {
 		grant := *request.Grant
-		if request.ClientID == "" || grant.ClientID != request.ClientID || grant.CenterID == "" || grant.CenterSessionID == "" ||
+		if b.independentCenter || request.ClientID == "" || grant.ClientID != request.ClientID || grant.CenterID == "" || grant.CenterSessionID == "" ||
 			!utf8.ValidString(grant.CenterID) || !utf8.ValidString(grant.CenterSessionID) {
 			return nil, ErrInvalidRequest
 		}
@@ -190,15 +223,28 @@ func (b *sessionBackend) Create(ctx context.Context, request SessionCreate) (*Se
 	if ttl <= 0 {
 		return nil, ErrRequestExpired
 	}
-	info.Token = rand.Text()
+	if b.independentCenter {
+		token, err := uuid.NewRandom()
+		if err != nil {
+			return nil, fmt.Errorf("generate center UUID: %w", err)
+		}
+		info.Token = token.String()
+	} else {
+		info.Token = rand.Text()
+	}
 	if err := b.options.Storage.Set(ctx, b.key("token", info.Token), string(data), ttl); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+
+	// A signed logout may arrive during the local write. Do not return the revoked terminal. 本地写入期间可能收到签名注销通知，不能返回已撤销的终端。
+	if info.Grant != nil && info.Grant.Independent {
+		if err := b.checkGrant(ctx, info.Grant); err != nil {
+			discardUnpublishedSession(ctx, b, info.Token)
+			return nil, err
+		}
 	}
-	if !time.Now().Before(deadline) {
-		return nil, ErrRequestExpired
+	if err := checkSessionWrite(ctx, b, info.Token, deadline); err != nil {
+		return nil, err
 	}
 	if info.Grant == nil {
 		info.CenterSessionID = sessionDigest(info.Token)
@@ -211,7 +257,7 @@ func (b *sessionBackend) Resolve(ctx context.Context, token string) (*SessionInf
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if token == "" {
+	if token == "" || b.independentCenter && !validSharedToken(token) {
 		return nil, nil
 	}
 	info, err := b.resolveSession(ctx, sessionDigest(token))

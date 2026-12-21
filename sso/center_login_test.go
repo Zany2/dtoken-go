@@ -28,6 +28,13 @@ func TestCenterLoginHandler(t *testing.T) {
 	opts.SecretKey = "request-key"
 	opts.ReplayProtection = newReplayTestProtection(t, nil)
 	opts.Clients["alpha"] = Client{SharedCookie: true, AllowOrigins: []string{appOrigin}}
+	allowed := true
+	opts.AuthorizationPolicy = func(_ context.Context, request AuthorizationRequest) (AuthorizationDecision, error) {
+		if request.Phase != AuthorizationIssue || request.Deployment != DeploymentSharedCookie || request.ClientID != "alpha" || request.LoginID != "subject-42" {
+			t.Fatal("unexpected shared-cookie authorization")
+		}
+		return AuthorizationDecision{Allowed: allowed}, nil
+	}
 	opts.RequestLimits.MaxBodyBytes = 1024
 	opts.Params.Name, opts.Params.Password, opts.Params.Back = "username", "password", "return"
 	h, err := NewHTTPServerChecked(server, opts)
@@ -54,7 +61,7 @@ func TestCenterLoginHandler(t *testing.T) {
 	}
 
 	makeBack := func(redirect string) string {
-		query := url.Values{"client": {"alpha"}, "redirect": {redirect}, "deployment": {"shared-cookie"}}
+		query := url.Values{"client": {"alpha"}, "redirect": {redirect}, "deployment": {"shared-cookie"}, opts.Params.SharedCookieMiss: {"1"}}
 		query = opts.ReplayProtection.stamp(query, opts.Params, ActionAuthorize)
 		return opts.Endpoints.Authorize + "?" + NewSignerWithParams(opts.SecretKey, opts.Params).AttachSign(query).Encode()
 	}
@@ -118,9 +125,12 @@ func TestCenterLoginHandler(t *testing.T) {
 	store.fail = "set"
 	submit(login, body, 503, nil)
 	store.fail = ""
+	allowed = false
+	submit(login, form(makeBack(appOrigin+"/denied")), 403, nil)
+	allowed = true
 	w := submit(login, body, 303, nil)
 	cookies := w.Result().Cookies()
-	if w.Header().Get("Location") != back || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure {
+	if w.Header().Get("Location") != appOrigin+"/orders?page=2" || len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure {
 		t.Fatal("missing signed session or original target")
 	}
 	// Both tabs share the browser's cookie jar but keep different authorization requests. 两个标签页共享浏览器 Cookie，各自保留原授权请求。
@@ -141,26 +151,30 @@ func TestCenterLoginHandler(t *testing.T) {
 		t.Fatalf("unverified identity: %v", err)
 	}
 	before := calls
+	allowed = false
+	submit(login, form(makeBack(appOrigin+"/denied")), 403, withCookie)
+	allowed = true
+	submit(login, form(makeBack(appOrigin+"/orders?page=2")), 409, withCookie)
 	existing := submit(login, form(secondBack), 303, withCookie)
-	if len(existing.Result().Cookies()) != 0 || calls != before || existing.Header().Get("Location") != secondBack {
+	if len(existing.Result().Cookies()) != 0 || calls != before || existing.Header().Get("Location") != appOrigin+"/products" {
 		t.Fatal("second tab recreated the session or lost its authorization request")
 	}
 
-	// The first form can create only one login, but the original authorization must still succeed. 首次表单仅能创建一个会话，原授权仍须正常完成。
+	// Direct login consumes authorization for both the form and the original GET. 直跳完成后，登录表单和原授权 GET 都不能重复使用。
 	submit(login, body, 401, nil)
+	submit(login, form(secondBack), 401, withCookie)
 	authorized := httptest.NewRecorder()
 	ginTestHandler(h.HandleAuthorize)(authorized, r)
-	if authorized.Code != http.StatusFound || authorized.Header().Get("Location") != appOrigin+"/orders?page=2" {
-		t.Fatalf("login consumed the authorization: %d", authorized.Code)
+	if authorized.Code != http.StatusUnauthorized || authorized.Header().Get("Location") != "" {
+		t.Fatalf("authorization replay returned %d", authorized.Code)
 	}
-	before = calls
-	submit(login, body, 401, nil)
 	if calls != before {
 		t.Fatal("consumed authorization reached authentication")
 	}
 
 	// Another request can finish authorization while the password check is in progress. 密码校验期间另一个请求可能已完成授权。
-	other, err := url.Parse(secondBack)
+	raceBack := makeBack(appOrigin + "/other")
+	other, err := url.Parse(raceBack)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,12 +187,61 @@ func TestCenterLoginHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	submit(interleaved, form(secondBack), 401, nil)
+	submit(interleaved, form(raceBack), 401, nil)
 
 	store.fail = "get"
 	submit(login, form(makeBack(appOrigin+"/orders")), 500, withCookie)
 	if calls != before {
 		t.Fatal("storage failure triggered authentication")
+	}
+}
+
+// TestCanceledLoginRetry checks that a canceled session write releases the form marker without consuming authorization. TestCanceledLoginRetry 验证会话写入后取消会释放表单标记并保留原授权。
+func TestCanceledLoginRetry(t *testing.T) {
+	const origin = "https://login.example.com"
+	const target = "https://alpha.example.com/orders"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &sessionWriteStore{MemoryStorage: NewMemoryStorage(), afterWrite: cancel}
+	opts, err := NewCenterOptions(SessionBackendOptions{Storage: store}, CookieOptions{Domain: "example.com", Secure: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.LoginPageURL = "/login"
+	opts.Clients["alpha"] = Client{SharedCookie: true, SecretKey: "alpha-key", AllowOrigins: []string{"https://alpha.example.com"}}
+	server := NewServer()
+	defer server.Close()
+	center, err := NewHTTPServerChecked(server, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := center.LoginHandler(origin, func(context.Context, string, string) (string, error) { return "alice", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := opts.Params
+	query := url.Values{p.Client: {"alpha"}, p.Deployment: {string(DeploymentSharedCookie)}, p.Redirect: {target}}
+	query = opts.ReplayProtection.stamp(query, p, ActionAuthorize)
+	back := opts.Endpoints.Authorize + "?" + NewSignerWithParams("alpha-key", p).AttachSign(query).Encode()
+	form := url.Values{p.Back: {back}, p.Name: {"alice"}, p.Password: {"password"}}
+	submit := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, origin+"/login", strings.NewReader(form.Encode())).WithContext(ctx)
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		ginTestHandler(login)(w, r)
+		return w
+	}
+	failed := submit(ctx)
+	if ctx.Err() == nil || failed.Code != 503 || len(failed.Result().Cookies()) != 0 || failed.Header().Get("Location") != "" {
+		t.Fatalf("unexpected canceled login response: %d", failed.Code)
+	}
+	retry := submit(context.Background())
+	if retry.Code != 303 || retry.Header().Get("Location") != target || len(retry.Result().Cookies()) != 1 {
+		t.Fatalf("login retry failed: %d", retry.Code)
+	}
+	if duplicate := submit(context.Background()); duplicate.Code != 401 {
+		t.Fatalf("reused authorization returned %d", duplicate.Code)
 	}
 }
 

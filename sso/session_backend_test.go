@@ -23,6 +23,118 @@ func testSessionBackend(t *testing.T, storage contract.Storage, namespace string
 	return backend
 }
 
+// sessionWriteStore runs a one-shot hook after a write and records the cleanup deadline. sessionWriteStore 在写入后执行一次回调并记录清理期限。
+type sessionWriteStore struct {
+	*MemoryStorage
+	afterWrite func()
+	key        string
+	bounded    bool
+}
+
+// Set triggers the hook only once the session is visible. Set 在会话写入成功后触发回调。
+func (s *sessionWriteStore) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	if err := s.MemoryStorage.Set(ctx, key, value, ttl); err != nil {
+		return err
+	}
+	if hook := s.afterWrite; hook != nil && strings.Contains(key, ":token:") {
+		s.key, s.afterWrite = key, nil
+		hook()
+	}
+	return nil
+}
+
+// Delete records whether cleanup has its own timeout. Delete 记录清理是否有独立超时。
+func (s *sessionWriteStore) Delete(ctx context.Context, keys ...string) error {
+	_, s.bounded = ctx.Deadline()
+	return s.MemoryStorage.Delete(ctx, keys...)
+}
+
+// TestCanceledSessionWrite verifies cleanup even when Create cannot return the stored token. TestCanceledSessionWrite 验证创建会话后无法返回令牌时仍能清理记录。
+func TestCanceledSessionWrite(t *testing.T) {
+	for name, create := range map[string]func(SessionBackendOptions) (SessionBackend, error){
+		"shared-cookie": NewSharedCookieBackend,
+		"shared-store":  NewSharedStoreBackend,
+		"signed":        NewSessionBackend,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store := &sessionWriteStore{MemoryStorage: NewMemoryStorage(), afterWrite: cancel}
+			backend, err := create(SessionBackendOptions{Storage: store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := backend.Create(ctx, SessionCreate{LoginID: "alice"})
+			if info != nil || !errors.Is(err, context.Canceled) {
+				t.Fatalf("unexpected creation result after cancellation: %v", err)
+			}
+			if store.key == "" || !store.bounded || store.Exists(context.Background(), store.key) {
+				t.Fatal("canceled login left an unpublished token or used unbounded cleanup")
+			}
+		})
+	}
+}
+
+// TestSignedGrantRevokedDuringWrite checks a notification arriving before Create returns. TestSignedGrantRevokedDuringWrite 验证创建签名会话期间收到注销通知时清理新记录。
+func TestSignedGrantRevokedDuringWrite(t *testing.T) {
+	ctx := t.Context()
+	store := &sessionWriteStore{MemoryStorage: NewMemoryStorage()}
+	local := testSessionBackend(t, store, "app")
+	grant := SessionGrant{Independent: true, ClientID: "alpha", CenterID: "alice", CenterSessionID: "first", ExpiresAt: time.Now().Add(time.Hour)}
+	store.afterWrite = func() {
+		if err := local.(GrantRevoker).RevokeGrant(ctx, grant); err != nil {
+			t.Fatal(err)
+		}
+	}
+	info, err := local.Create(ctx, SessionCreate{LoginID: "42", ClientID: grant.ClientID, Grant: &grant})
+	if info != nil || !errors.Is(err, ErrSessionRevoked) || !strings.Contains(store.key, ":token:") || store.Exists(ctx, store.key) {
+		t.Fatalf("unpublished signed terminal survived logout: %v", err)
+	}
+}
+
+// TestSharedStoreFailedReplacement keeps the previous browser login when the new center login disappears. TestSharedStoreFailedReplacement 验证新中心登录失效时保留浏览器原有登录。
+func TestSharedStoreFailedReplacement(t *testing.T) {
+	ctx := t.Context()
+	store := &sessionWriteStore{MemoryStorage: NewMemoryStorage()}
+	sessions := testSessionBackend(t, store, "company")
+	create := func(req SessionCreate) *SessionInfo {
+		t.Helper()
+		info, err := sessions.Create(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	first := create(SessionCreate{LoginID: "alice"})
+	second := create(SessionCreate{LoginID: "alice"})
+	grant := SessionGrant{ClientID: "alpha", CenterID: "alice", CenterSessionID: first.CenterSessionID}
+	previous := create(SessionCreate{LoginID: "alice", ClientID: "alpha", Grant: &grant})
+	cookie := CookieOptions{Name: "site", SecretKey: "test-key", MaxAge: time.Hour}
+	browser := &BrowserClient{
+		app:    &ClientApp{config: ClientConfig{ClientID: "alpha"}, centers: sessions},
+		shared: &DeploymentConfig{Deployment: DeploymentSharedStore, Sessions: sessions, Cookie: cookie},
+	}
+	r := httptest.NewRequest(http.MethodGet, "https://alpha.test/callback", nil)
+	r.AddCookie(sharedTestCookie(cookie, previous.Token))
+	w := httptest.NewRecorder()
+	store.afterWrite = func() {
+		if err := sessions.Revoke(ctx, SessionRevoke{Scope: RevokeSessionToken, Token: second.Token}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant.CenterSessionID = second.CenterSessionID
+	result := &BrowserLoginResult{ExpiresAt: second.ExpiresAt, Identity: TicketExchangeResult{LoginID: "alice", Grant: &grant}}
+	if err := browser.establishTerminal(ginTestContext(w, r), result); !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("expected revoked center login: %v", err)
+	}
+	if len(w.Result().Cookies()) != 0 || !strings.Contains(store.key, ":token:") || store.Exists(ctx, store.key) {
+		t.Fatal("failed replacement left a cookie or an unpublished session")
+	}
+	if current, err := browser.ResolveSession(r); err != nil || current == nil || current.Token != previous.Token {
+		t.Fatalf("failed replacement lost the previous session: %v", err)
+	}
+}
+
 // TestSessionBackendLifecycle exercises both storage paths and independent account generations. TestSessionBackendLifecycle 覆盖两种存储路径和独立的账号版本。
 func TestSessionBackendLifecycle(t *testing.T) {
 	for name, store := range map[string]contract.Storage{

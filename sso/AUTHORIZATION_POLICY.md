@@ -73,7 +73,7 @@ Issuance evaluation precedes `AuthorizationExtra` and credential generation. Den
 
 `EnrichExchangeResult` runs after policy and consumption, sees the reduced grant, and still cannot change identity or scopes. Its failure leaves the credential consumed. Exchange-stage callback registration occurs only on success; authorization-stage bindings are not removed on later policy failure.
 
-`CheckCredentialActive` runs before inspection policy. A false result returns inactive without policy evaluation; lookup errors remain errors. Policies should only evaluate permissions, not recursively invoke the same HTTP exchange flow or mutate credentials/callback bindings. Exchanges registering logout callbacks retain the existing registration mutex during policy evaluation.
+`CheckCredentialActive` runs before inspection policy. A false result returns inactive without policy evaluation. Lookup errors remain errors. Exchanges registering logout callbacks hold the current account's registration lock during policy evaluation. Keep policies limited to permission checks and avoid recursive exchanges or changes to credentials and callback bindings. Different accounts may evaluate policy concurrently.
 
 ## Remote authentication and logout
 

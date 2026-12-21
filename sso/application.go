@@ -30,6 +30,20 @@ func NewSharedStoreCenterOptions(sessions SessionBackendOptions, cookie CookieOp
 	return newCenterOptions(sessions.Storage, backend, cookie)
 }
 
+// NewIndependentCenterOptions uses a host-only UUID and preserves account logout for HTTP applications. NewIndependentCenterOptions 为模式三中心使用本域 UUID 并保留账号注销能力。
+func NewIndependentCenterOptions(sessions SessionBackendOptions, cookie CookieOptions) (HTTPOptions, error) {
+	if err := sessions.prepare(); err != nil {
+		return HTTPOptions{}, err
+	}
+	opts, err := newCenterOptions(sessions.Storage, &sessionBackend{options: sessions, independentCenter: true}, cookie)
+	if err != nil {
+		return HTTPOptions{}, err
+	}
+	// Retry one transient notification failure while the user is still confirming logout. 用户确认注销时允许一次临时通知失败重试。
+	opts.LogoutCallbackMaxAttempts = 2
+	return opts, nil
+}
+
 // newCenterOptions shares replay protection and validation across center backends. newCenterOptions 为不同中心后端统一配置防重放并校验配置。
 func newCenterOptions(store contract.Storage, backend SessionBackend, cookie CookieOptions) (HTTPOptions, error) {
 	replay, err := NewReplayProtection(ReplayProtectionOptions{Storage: store})
@@ -111,7 +125,7 @@ type ApplicationOptions struct {
 	ServerURL string
 	// Storage holds replay data, browser state in patterns two and three and default local HTTP sessions. Storage 保存防重放数据、模式二和三的浏览器状态以及模式三默认本地会话。
 	Storage contract.Storage
-	// Cookie configures the session cookie, named by ClientID by default in patterns two and three. Cookie 配置会话 Cookie，模式二、三默认按 ClientID 命名。
+	// Cookie selects a local UUID in pattern three when both Sessions and SecretKey are omitted. Cookie 在模式三省略 Sessions 和 SecretKey 时使用本域 UUID。
 	Cookie CookieOptions
 	// StateCookie signs pending browser login state in patterns two and three. StateCookie 签名模式二和三待完成的浏览器登录状态。
 	StateCookie CookieOptions
@@ -150,7 +164,12 @@ func (a Application) NewBrowserClient(options ApplicationOptions) (*BrowserClien
 	if a.Deployment == DeploymentHTTP {
 		client.RegisterCallback, client.LogoutCallbackURL = true, registration.IndependentCallbackURL
 		if options.Sessions == nil {
-			options.Sessions, err = NewSessionBackend(SessionBackendOptions{Storage: options.Storage, Namespace: a.ClientID})
+			local := SessionBackendOptions{Storage: options.Storage, Namespace: a.ClientID}
+			if options.Cookie.SecretKey == "" {
+				options.Sessions, err = NewIndependentBackend(local, a.ClientID)
+			} else {
+				options.Sessions, err = NewSessionBackend(local)
+			}
 			if err != nil {
 				return nil, err
 			}

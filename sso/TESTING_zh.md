@@ -9,6 +9,7 @@
 | 场景 | 预期结果 | 回归用例 |
 | --- | --- | --- |
 | 中心登录与会话 | 验证身份后创建会话，读取不续期。后端返回不一致的令牌时停止登录跳转 | [中心登录](center_login_test.go)、[会话后端](session_backend_test.go)、[Cookie 解析](shared_cookie_test.go) |
+| 复用 DToken Auth | 拒绝授权时保留已有终端，模式二只读共享登录，模式三验证本地账号映射、授权期限、在途注销和实际引擎下线 | [模式一](shared_cookie_auth_test.go)、[模式二与三](auth_deployments_test.go) |
 | 同主域名、同存储 | 直跳原页面并保留查询串，两个子域复用中心 Cookie，无需临时 Cookie、回调或 Ticket，一次 GET 读取纯文本 LoginID，注销只影响当前浏览器 | [轻量后端](shared_cookie_backend_test.go)、[共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
 | 不同主域名、同存储 | 本地兑换一次性 Ticket，本域 UUID Cookie，一次 GET 鉴权、并发登记和按浏览器注销，注销后待兑换票据失效 | [轻量后端](shared_store_backend_test.go)、[共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
 | 不同主域名、不同存储 | HTTP 兑换后映射本地账号，签名注销阻止迟到的回调，乱序通知保留最长撤销期限 | [独立存储](independent_test.go)、[Gin 流程](examples/independent/main_test.go) |

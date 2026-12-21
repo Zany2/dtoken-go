@@ -132,7 +132,7 @@ func TestProfileDeployments(t *testing.T) {
 			}
 			terminal := login
 			grant := &SessionGrant{ClientID: app.ClientID, CenterID: "alice", CenterSessionID: login.CenterSessionID, Independent: mode == DeploymentHTTP}
-			if mode != DeploymentSharedCookie {
+			if mode != DeploymentSharedCookie && !tc.lightweightStore {
 				subject := "alice"
 				if mode == DeploymentHTTP {
 					subject = "mapped-local-account"

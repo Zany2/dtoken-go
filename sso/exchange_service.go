@@ -5,8 +5,9 @@ import (
 	"errors"
 	"net/url"
 	"slices"
-	"sync"
 	"time"
+
+	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
 // ExchangeEnricher adds trusted session metadata without changing identity or scopes. ExchangeEnricher 补充可信会话元数据，不改变身份或授权范围。
@@ -45,11 +46,11 @@ func DefaultExchangeOptions() ExchangeOptions {
 
 // ExchangeService validates and consumes one-time credentials without HTTP or resource ownership. ExchangeService 无需 HTTP 即可校验并消费一次性凭证，不拥有外部资源。
 type ExchangeService struct {
-	httpCenters     CenterSessionResolver // Only the signed HTTP endpoint can accept independent grants. 仅签名 HTTP 端点接受独立会话授权。
-	centers         CenterSessionResolver // Bound only to a local exchange instance. 仅绑定到本地兑换实例。
+	httpCenters     SessionBackend // Only the signed HTTP endpoint can accept independent grants. 仅签名 HTTP 端点接受独立会话授权。
+	centers         SessionBackend // Bound only to a local exchange instance. 仅绑定到本地兑换实例。
 	server          *Server
 	options         ExchangeOptions
-	clientSessionMu *sync.Mutex
+	clientSessionMu *utils.KeyedMutex
 }
 
 // NewExchangeService validates options without registering clients or closing borrowed dependencies. NewExchangeService 校验配置，不注册客户端或关闭借用依赖。
@@ -74,7 +75,7 @@ func NewExchangeService(server *Server, options ExchangeOptions) (*ExchangeServi
 	if err := options.ReplayProtection.validateConfig(options.CheckSign, options.Params); err != nil {
 		return nil, err
 	}
-	return &ExchangeService{server: server, options: options, clientSessionMu: &sync.Mutex{}}, nil
+	return &ExchangeService{server: server, options: options, clientSessionMu: &utils.KeyedMutex{}}, nil
 }
 
 // initializationError rejects nil and zero-value exchange services. initializationError 拒绝 nil 和零值兑换服务。
@@ -245,8 +246,6 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 	}
 	if registerCallback {
 		// Check callback ownership and capacity before consuming a one-time credential. 消费一次性凭证前检查回调归属和登记容量。
-		h.clientSessionMu.Lock()
-		defer h.clientSessionMu.Unlock()
 		client, err := h.server.getClient(ctx, clientID)
 		if err != nil {
 			return nil, err
@@ -257,6 +256,9 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		if !h.server.isValidLogoutCallbackURL(client, callbackURL) {
 			return nil, ErrInvalidCallbackURL
 		}
+		// Keep the last slot reserved locally without blocking other accounts. 本地按账号保留最后一个名额，避免阻塞其他账号。
+		unlock := h.clientSessionMu.Lock(authorization.LoginID)
+		defer unlock()
 		if err := h.checkClientSessionLimit(ctx, authorization.LoginID, clientID); err != nil {
 			return nil, err
 		}
@@ -271,6 +273,7 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 
 	var result *TicketExchangeResult
 	var grant *SessionGrant
+	var sharedToken string
 	if mode == ModeOAuth2 {
 		code, err := h.server.ConsumeOAuth2CodeWithVerifier(
 			ctx,
@@ -285,11 +288,11 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		}
 		result = OAuth2CodeResult(code)
 	} else {
-		var remote CenterSessionResolver
+		var remote SessionBackend
 		if registerCallback {
 			remote = h.httpCenters
 		}
-		ticket, err := h.server.consumeTicket(
+		record, err := h.server.consumeTicket(
 			ctx,
 			ticketValue,
 			values.Get(params.Client),
@@ -301,7 +304,19 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		if err != nil {
 			return nil, err
 		}
+		ticket := &record.Credential
 		grant = ticket.Grant
+		if sharedTokenMode(h.centers) == DeploymentSharedStore {
+			if sharedStoreClient(h.centers) != clientID {
+				return nil, ErrInvalidTicket
+			}
+			sharedToken, err = record.openSharedToken()
+			if err != nil {
+				return nil, err
+			}
+		} else if len(record.SealedToken) != 0 {
+			return nil, ErrModeUnsupported
+		}
 		result = TicketResult(ticket)
 	}
 
@@ -311,6 +326,8 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 			return nil, ErrAuthorizationDecision
 		}
 		result.Scopes = grantedScopes
+	} else if registerCallback && result.LoginID != authorization.LoginID {
+		return nil, ErrClientMismatch
 	}
 
 	// Allow application-owned session metadata without changing the credential's authorization. 允许应用补充自己管理的会话信息，但不能改变凭证授权。
@@ -339,6 +356,12 @@ func (h *ExchangeService) exchangeCredential(ctx context.Context, values url.Val
 		result.TokenValue = ""
 	}
 	result.Grant = grant
+	if sharedToken != "" {
+		// Only the managed local callback receives the UUID, after all enrichment hooks. 仅由托管本地回调在补充钩子执行完毕后接收 UUID。
+		local := *result
+		local.TokenValue = sharedToken
+		result = &local
+	}
 
 	// Bind only the identity returned by successful consumption. 仅登记成功消费凭证后返回的身份。
 	if registerCallback {

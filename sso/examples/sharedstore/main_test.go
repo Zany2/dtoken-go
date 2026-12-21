@@ -23,7 +23,12 @@ func TestSharedStoreSites(t *testing.T) {
 	defer server.Close()
 	peer := sso.NewServer(sso.WithStorage(protocol))
 	defer peer.Close()
-	sites, err := demoRoutes(server, peer, "test-password")
+	auth, err := demoAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer auth.Close()
+	sites, err := demoRoutes(server, peer, auth, "test-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,19 +91,18 @@ func TestSharedStoreSites(t *testing.T) {
 	if len(signedIn.Cookies()) != 1 || !signedIn.Cookies()[0].HttpOnly || signedIn.Cookies()[0].Domain != "" || !uuid.MatchString(signedIn.Cookies()[0].Value) {
 		t.Fatal("expected one host-only center cookie")
 	}
-	tokens := map[string]bool{signedIn.Cookies()[0].Value: true}
-	resume := next(signedIn, centerHost, "/sso/authorize")
-	if resume != authorize {
-		t.Fatal("original authorization changed")
+	token := signedIn.Cookies()[0].Value
+	if id, err := auth.GetLoginID(t.Context(), token); err != nil || id != "demo-1001" {
+		t.Fatalf("missing center engine login: %v", err)
 	}
-	callback := next(request(resume, nil, 302), alphaHost, "/sso/callback")
+	callback := next(signedIn, alphaHost, "/sso/callback")
 	if duplicate := request(centerURL+"/login", form, 401); len(duplicate.Cookies()) != 0 || duplicate.Header.Get("Location") != "" {
 		t.Fatal("a consumed authorization allowed another login submission")
 	}
 	complete := func(callback, host, id, target string) {
 		t.Helper()
 		u, err := url.Parse(callback)
-		if err != nil || len(u.Query()) != 2 || u.Query().Get("ticket") == "" || u.Query().Get("back") == "" {
+		if err != nil || strings.Contains(callback, token) || len(u.Query()) != 2 || u.Query().Get("ticket") == "" || u.Query().Get("back") == "" {
 			t.Fatal("expected Ticket and state")
 		}
 		done := request(callback, nil, 303)
@@ -107,10 +111,9 @@ func TestSharedStoreSites(t *testing.T) {
 		}
 		for _, cookie := range done.Cookies() {
 			if cookie.Name == "local_"+id && cookie.Domain == "" && cookie.HttpOnly && cookie.MaxAge > 0 {
-				if !uuid.MatchString(cookie.Value) || tokens[cookie.Value] {
-					t.Fatal("expected a fresh application UUID distinct from the center and other applications")
+				if cookie.Value != token {
+					t.Fatal("application did not reuse the center UUID")
 				}
-				tokens[cookie.Value] = true
 				return
 			}
 		}
@@ -132,6 +135,9 @@ func TestSharedStoreSites(t *testing.T) {
 	}
 
 	next(request("http://"+alphaHost+"/leave", url.Values{}, 303), alphaHost, "/signed-out")
+	if tokens, err := auth.GetTokenValueListByLoginID(t.Context(), "demo-1001", false); err != nil || len(tokens) != 1 || tokens[0] != token {
+		t.Fatalf("application login or logout changed the shared terminal: %v", err)
+	}
 	request(beta, nil, 200)
 	visit(alpha, alphaHost, "alpha")
 
@@ -144,7 +150,7 @@ func TestSharedStoreSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket := lateURL.Query().Get("ticket")
-	if got, err := server.ValidateTicket(context.Background(), ticket); err != nil || got == nil || got.Ticket != ticket || !strings.HasPrefix(ticket, "st1.") {
+	if got, err := server.ValidateTicket(context.Background(), ticket); err != nil || got == nil || got.Ticket != ticket || !strings.HasPrefix(ticket, "st2.") {
 		t.Fatalf("missing pending ticket: %v", err)
 	}
 	visit(alpha, alphaHost, "alpha")
@@ -159,6 +165,9 @@ func TestSharedStoreSites(t *testing.T) {
 	request(alpha, nil, 200)
 	request(beta, nil, 200)
 	out := request(centerURL+"/sso/logout?"+html.UnescapeString(query), url.Values{}, 200)
+	if auth.IsLogin(t.Context(), token) {
+		t.Fatal("browser logout left the shared engine login active")
+	}
 	if len(out.Cookies()) != 1 || out.Cookies()[0].MaxAge >= 0 {
 		t.Fatal("missing logout cookie removal")
 	}

@@ -222,7 +222,7 @@ func (o HTTPOptions) Validate() error {
 	if err := validateVerificationKey(cookie.SecretKey, cookie.VerificationKey, "Cookie.VerificationKey"); err != nil {
 		return err
 	}
-	if o.LoginIDResolver == nil && cookie.SecretKey == "" && !usesSharedTokens(o.Sessions) {
+	if o.LoginIDResolver == nil && cookie.SecretKey == "" && !usesUUIDCookie(o.Sessions) {
 		return configError("LoginIDResolver", "provide a resolver or a signed center cookie key", ErrSignSecretRequired)
 	}
 	if err := validateCookieAttributes(cookie); err != nil {

@@ -20,7 +20,7 @@ var ErrSharedLoginLoop = errors.New("repeated SSO redirect, check shared cookie 
 // ResolveSessionCookie resolves an opaque or signed token using its configured backend. ResolveSessionCookie 按会话后端读取随机令牌或签名令牌并查询当前会话。
 func ResolveSessionCookie(r *http.Request, cookie CookieOptions, sessions SessionBackend) (*SessionInfo, error) {
 	cookie = normalizeCookieOptions(cookie)
-	raw := usesSharedTokens(sessions)
+	raw := usesUUIDCookie(sessions)
 	if sessions == nil || !raw && cookie.SecretKey == "" {
 		return nil, ErrSSOConfig
 	}
@@ -228,8 +228,8 @@ func validateSharedTokenCookie(cookie CookieOptions, mode Deployment) error {
 	if mode == DeploymentSharedCookie && cookie.Domain == "" {
 		return configError("Cookie.Domain", "shared cookies require a parent domain", nil)
 	}
-	if mode == DeploymentSharedStore && (cookie.Domain != "" || cookie.SameSite == http.SameSiteStrictMode) {
-		return configError("Cookie", "shared-store requires a host-only cookie usable across sites", nil)
+	if mode != DeploymentSharedCookie && (cookie.Domain != "" || cookie.SameSite == http.SameSiteStrictMode) {
+		return configError("Cookie", "cross-site login requires a host-only cookie usable across sites", nil)
 	}
 	return nil
 }
@@ -243,15 +243,28 @@ func (o HTTPOptions) validateSessions(keys []string) error {
 		if o.LoginIDResolver != nil || o.CenterLogout != nil {
 			return configError("Sessions", "cannot combine with LoginIDResolver or CenterLogout", nil)
 		}
-		if backend, ok := o.Sessions.(*uuidSessionBackend); ok {
-			if backend.clientID != "" {
-				return configError("Sessions", "an application backend cannot serve center logins", nil)
+		if usesUUIDCookie(o.Sessions) {
+			mode := sharedTokenMode(o.Sessions)
+			if mode == "" {
+				mode = DeploymentHTTP
 			}
-			if err := validateSharedTokenCookie(o.Cookie, backend.deployment); err != nil {
+			switch backend := o.Sessions.(type) {
+			case *independentBackend:
+				return configError("Sessions", "an application backend cannot serve center logins", nil)
+			case *authBackend:
+				if backend.clientID != "" {
+					return configError("Sessions", "an application backend cannot serve center logins", nil)
+				}
+			case *uuidSessionBackend:
+				if backend.clientID != "" {
+					return configError("Sessions", "an application backend cannot serve center logins", nil)
+				}
+			}
+			if err := validateSharedTokenCookie(o.Cookie, mode); err != nil {
 				return err
 			}
 			if o.AllowAnonymousClient || !o.CheckSign || o.ReplayProtection == nil {
-				return configError("Sessions", "shared browser tokens require named clients, signing and replay protection", nil)
+				return configError("Sessions", "UUID cookies require named clients, signing and replay protection", nil)
 			}
 		} else if o.Cookie.SecretKey == "" {
 			return configError("Cookie.SecretKey", "a session cookie signing key is required", ErrSignSecretRequired)
@@ -260,10 +273,10 @@ func (o HTTPOptions) validateSessions(keys []string) error {
 	for _, key := range keys {
 		client := o.Clients[key]
 		if !acceptsSessionClient(o.Sessions, &client) {
-			return configError("Sessions", "UUID sessions require matching deployments and PKCE for shared-store clients", ErrModeUnsupported)
+			return configError("Sessions", "UUID sessions require matching deployments and PKCE for Ticket clients", ErrModeUnsupported)
 		}
 		if client.IndependentCallbackURL != "" {
-			if _, ok := o.Sessions.(CenterSessionResolver); !ok || !o.CheckSign || !o.EnableSLO {
+			if !canResolveCenter(o.Sessions) || !o.CheckSign || !o.EnableSLO {
 				return configError("Sessions", "HTTP session exchange requires CenterSessionResolver, signing and SLO", nil)
 			}
 		}

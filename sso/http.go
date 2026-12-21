@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/Zany2/dtoken-go/internal/utils"
 	"github.com/gin-gonic/gin"
 )
 
@@ -26,7 +26,7 @@ type CenterLogoutFunc func(r *http.Request, loginID string) error
 // ExchangeResultFunc enriches a consumed credential's result without changing its identity or scopes. ExchangeResultFunc 补充已消费凭证的返回信息，不得改变身份或授权范围。
 type ExchangeResultFunc func(r *http.Request, clientID string, result *TicketExchangeResult) error
 
-// AuthorizationExtraFunc resolves trusted metadata to bind to issued credentials. AuthorizationExtraFunc 解析要绑定到签发凭证的可信元数据。
+// AuthorizationExtraFunc reads authorization metadata. Direct login presents a GET without the login form. AuthorizationExtraFunc 读取授权元数据，登录直跳时接收不含登录表单的 GET 请求。
 type AuthorizationExtraFunc func(r *http.Request, clientID, loginID string) (map[string]any, error)
 
 // CredentialActiveFunc checks application state for an otherwise active credential; treat metadata as read-only and return errors for lookup failures. CredentialActiveFunc 检查凭证有效时的应用状态；元数据应只读，查询故障应返回错误。
@@ -87,9 +87,9 @@ func DefaultHTTPOptions() HTTPOptions {
 type HTTPServer struct {
 	server          *Server
 	options         HTTPOptions
-	initErr         error         // initErr preserves constructor registration failures. initErr 保存构造期间的注册错误。
-	clientSessionMu sync.Mutex    // clientSessionMu serializes session-limit checks and registrations. clientSessionMu 串行化会话上限检查和注册。
-	logoutSlots     chan struct{} // logoutSlots bounds deliveries across concurrent requests. logoutSlots 限制并发请求之间的通知总数。
+	initErr         error            // initErr preserves constructor registration failures. initErr 保存构造期间的注册错误。
+	clientSessionMu utils.KeyedMutex // Order registration and final logout checks per account. 按账号串行登记与退出最终复查。
+	logoutSlots     chan struct{}    // logoutSlots bounds deliveries across concurrent requests. logoutSlots 限制并发请求之间的通知总数。
 }
 
 // NewHTTPServer creates a standalone HTTP SSO handler that retains client registration failures and returns HTTP 500 for them. NewHTTPServer 创建独立 HTTP SSO 处理器，保留客户端注册错误并据此返回 HTTP 500。
@@ -251,6 +251,48 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		h.redirectToLogin(c)
 		return
 	}
+	h.finishAuthorization(c, r, values, session, nil)
+}
+
+// finishAuthorization checks GET and direct login returns before publishing a new session cookie. finishAuthorization 统一校验授权 GET 与登录直跳，通过后才写入新会话 Cookie。
+func (h *HTTPServer) finishAuthorization(c *gin.Context, r *http.Request, values url.Values, session *SessionInfo, publish func() bool) {
+	// Register fresh engine logins only after policy approval and before issuing a Ticket. 仅在授权通过后、签发票据前登记本次引擎登录。
+	backend, engineLogin := h.options.Sessions.(*authBackend)
+	registered := false
+	startLogin := func() bool {
+		if !engineLogin || publish == nil {
+			return true
+		}
+		if err := backend.login(r.Context(), session); err != nil {
+			if errors.Is(err, ErrAuthorizationDenied) {
+				writeTextError(c, http.StatusForbidden, "login denied")
+			} else {
+				writeTextError(c, http.StatusServiceUnavailable, "cannot create center session, restart login")
+			}
+			return false
+		}
+		registered = true
+		return true
+	}
+	defer func() {
+		if registered {
+			discardUnpublishedSession(r.Context(), backend, session.Token)
+		}
+	}()
+
+	// Return from a form with 303 so the browser never resubmits the password to the application. 表单提交后用 303 返回，避免浏览器向应用重发密码。
+	redirect := func(target string) {
+		if publish != nil && !publish() {
+			return
+		}
+		registered = false
+		status := http.StatusFound
+		if c.Request.Method == http.MethodPost {
+			status = http.StatusSeeOther
+		}
+		c.Redirect(status, target)
+	}
+
 	loginID := session.LoginID
 
 	params := h.options.ServerOptions.Params
@@ -284,7 +326,10 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 			h.writeHTTPError(c, statusFromError(err), err)
 			return
 		}
-		c.Redirect(http.StatusFound, redirectURI)
+		if !startLogin() {
+			return
+		}
+		redirect(redirectURI)
 		return
 	}
 	if !h.server.isValidRedirectURI(client, redirectURI) {
@@ -339,6 +384,17 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		h.writeHTTPError(c, status, err)
 		return
 	}
+	if publish == nil && grant != nil && grant.Independent && h.options.LogoutOrigin != "" {
+		target, err := h.retryLogoutURL(r, client, grant)
+		if err != nil {
+			h.writeHTTPError(c, statusFromError(err), err)
+			return
+		}
+		if target != "" {
+			redirect(target)
+			return
+		}
+	}
 	scopes, err = h.evaluateAuthorization(r.Context(), AuthorizationRequest{
 		Phase: AuthorizationIssue, ClientID: clientID, LoginID: loginID, Mode: mode, Scopes: scopes,
 		Deployment: Deployment(values.Get(params.Deployment)),
@@ -351,8 +407,14 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		h.writeHTTPError(c, statusFromError(err), err)
 		return
 	}
+	if !startLogin() {
+		return
+	}
 	var extra map[string]any
 	if h.options.AuthorizationExtra != nil {
+		if registered {
+			r.AddCookie(&http.Cookie{Name: h.options.Cookie.Name, Value: session.Token})
+		}
 		extra, err = h.options.AuthorizationExtra(r, clientID, loginID)
 		if err != nil {
 			h.writeHTTPError(c, statusFromError(err), err)
@@ -368,7 +430,11 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 	credentialValue := ""
 	switch mode {
 	case ModeTicket:
-		ticket, issueErr := h.server.generateTicket(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions, grant, usesSharedTokens(h.options.Sessions))
+		var sharedToken string
+		if client.SharedStore && usesSharedTokens(h.options.Sessions) {
+			sharedToken = session.Token
+		}
+		ticket, issueErr := h.server.generateTicket(r.Context(), clientID, loginID, redirectURI, scopes, extra, issueOptions, grant, sharedToken)
 		if issueErr != nil {
 			err = issueErr
 			break
@@ -432,13 +498,13 @@ func (h *HTTPServer) HandleAuthorize(c *gin.Context) {
 		query.Set(params.Back, state)
 	}
 	target.RawQuery = query.Encode()
-	c.Redirect(http.StatusFound, target.String())
+	redirect(target.String())
 }
 
 // registerClientSession enforces the HTTP server's per-account client-session limit. registerClientSession 执行 HTTP 服务端的账号客户端会话上限。
 func (h *HTTPServer) registerClientSession(ctx context.Context, loginID, clientID, callbackURL string) (*ClientSession, error) {
-	h.clientSessionMu.Lock()
-	defer h.clientSessionMu.Unlock()
+	unlock := h.clientSessionMu.Lock(loginID)
+	defer unlock()
 
 	if err := h.checkClientSessionLimit(ctx, loginID, clientID); err != nil {
 		return nil, err
@@ -682,8 +748,11 @@ func (h *HTTPServer) loadCredentialInfo(r *http.Request, values url.Values) (*Cr
 			if ticket.Grant.Independent != independent {
 				return inactiveCredential(), nil
 			}
-			centers, ok := h.options.Sessions.(CenterSessionResolver)
-			if !ok {
+			centers := h.options.Sessions
+			if !acceptsSessionClient(centers, client) {
+				return inactiveCredential(), nil
+			}
+			if !canResolveCenter(centers) {
 				return nil, ErrSSOConfig
 			}
 			if err := checkCenterGrant(r.Context(), centers, ticket.Grant, clientID, ticket.LoginID); err != nil {
@@ -844,7 +913,7 @@ func (h *HTTPServer) HandleLogout(c *gin.Context) {
 		h.writeHTTPError(c, status, err)
 		return
 	}
-	if usesSharedTokens(h.options.Sessions) || h.options.LogoutOrigin != "" || r.Form.Has(h.options.Params.LogoutScope) {
+	if usesUUIDCookie(h.options.Sessions) || h.options.LogoutOrigin != "" || r.Form.Has(h.options.Params.LogoutScope) {
 		h.handleScopedLogout(c)
 		return
 	}

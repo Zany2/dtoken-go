@@ -61,9 +61,11 @@ func (h *HTTPServer) currentUser(ctx context.Context, client *Client, data json.
 	if json.Unmarshal(data, &query) != nil || query.CenterID == "" || query.CenterSessionID == "" {
 		return nil, ErrInvalidRequest
 	}
+	if !acceptsSessionClient(h.options.Sessions, client) {
+		return nil, ErrModeUnsupported
+	}
 	grant := &SessionGrant{ClientID: client.ClientID, CenterID: query.CenterID, CenterSessionID: query.CenterSessionID}
-	centers, _ := h.options.Sessions.(CenterSessionResolver)
-	if err := checkCenterGrant(ctx, centers, grant, client.ClientID, query.CenterID); err != nil {
+	if err := checkCenterGrant(ctx, h.options.Sessions, grant, client.ClientID, query.CenterID); err != nil {
 		// Only a direct identity mismatch is a denial. Keep wrapped backend failures intact. 仅将直接的身份不匹配视为拒绝，保留包装后的后端故障。
 		if err == ErrSharedSession {
 			return nil, ErrAuthorizationDenied

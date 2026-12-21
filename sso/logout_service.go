@@ -15,7 +15,7 @@ import (
 type LogoutScope string
 
 const (
-	// LogoutScopeApplication revokes only the current application terminal. LogoutScopeApplication 仅撤销当前应用终端。
+	// LogoutScopeApplication clears the host cookie in lightweight pattern two and revokes the local terminal for full sessions. LogoutScopeApplication 在轻量模式二清除本域 Cookie，在完整会话模式撤销当前应用终端。
 	LogoutScopeApplication LogoutScope = "application"
 	// LogoutScopeBrowser revokes one center login and all its linked terminals. LogoutScopeBrowser 撤销一次中心登录及其全部关联终端。
 	LogoutScopeBrowser LogoutScope = "browser"
@@ -130,6 +130,36 @@ func (s *Server) checkTicketLogout(ctx context.Context, ticket *Ticket) error {
 	return nil
 }
 
+// logoutRetryKey isolates incomplete logout from Ticket revocation and other applications. logoutRetryKey 将未完成退出与 Ticket 撤销及其他应用隔离。
+func (s *Server) logoutRetryKey(loginID, link, clientID string) string {
+	return s.browserLogoutKey(loginID, link) + ":retry:" + sessionDigest(clientID)
+}
+
+// recordLogoutRetry preserves the confirmed scope even if a delivered acknowledgement was lost. recordLogoutRetry 在回执丢失时也保留用户已确认的退出范围。
+func (h *HTTPServer) recordLogoutRetry(ctx context.Context, targets []ClientSession, result *LogoutResult) {
+	if result.Scope == "" || result.CenterRevoked || result.Notifications == nil {
+		return
+	}
+	cleanup, cancel := loginCleanupContext(ctx)
+	defer cancel()
+	for i, target := range targets {
+		if target.CenterSessionID == "" || result.Notifications.Clients[i].Attempts == 0 {
+			continue
+		}
+		var ttl time.Duration
+		if !target.GrantExpiresAt.IsZero() {
+			ttl = time.Until(target.GrantExpiresAt)
+			if ttl <= 0 {
+				continue
+			}
+		}
+		key := h.server.logoutRetryKey(target.LoginID, target.CenterSessionID, target.ClientID)
+		if err := h.server.storage.Set(cleanup, key, string(result.Scope), ttl); err != nil {
+			result.Cause = errors.Join(result.Cause, fmt.Errorf("%w: %w", ErrStorageUnavailable, err))
+		}
+	}
+}
+
 // finishLogout coordinates notifications and revocation after authenticating the browser. finishLogout 在确认浏览器身份后协调通知与撤销。
 func (h *HTTPServer) finishLogout(c *gin.Context, session *SessionInfo, scope LogoutScope, redirect string) {
 	r := c.Request
@@ -155,12 +185,14 @@ func (h *HTTPServer) finishLogout(c *gin.Context, session *SessionInfo, scope Lo
 		// Explicit scopes require acknowledgement. Keep the previous best-effort policy on the legacy endpoint. 显式范围须收到确认，原入口保留既有尽力策略。
 		if err != nil && (scope != "" || !h.options.LogoutCallbackBestEffort || r.Context().Err() != nil) {
 			result.Cause = err
+			h.recordLogoutRetry(r.Context(), targets, &result)
 			h.writeLogoutResult(c, result)
 			return
 		}
 	}
 	if err := h.revokeLogout(r, session, targets, &result); err != nil {
 		result.Cause = err
+		h.recordLogoutRetry(r.Context(), targets, &result)
 		h.writeLogoutResult(c, result)
 		return
 	}
@@ -181,8 +213,8 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 		return err
 	}
 	browser := result.Scope == LogoutScopeBrowser
-	// UUID backends revoke the shared token or the indexed browser terminals directly. UUID 后端直接撤销共享令牌或浏览器索引内的应用令牌。
-	if backend, ok := h.options.Sessions.(*uuidSessionBackend); ok {
+	// UUID backends revoke one shared token per browser login. UUID 后端按浏览器登录撤销共享令牌。
+	if mode := sharedTokenMode(h.options.Sessions); mode != "" {
 		if !browser {
 			return ErrLogoutScopeUnsupported
 		}
@@ -191,7 +223,7 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 			return err
 		}
 		result.CenterRevoked = true
-		if backend.deployment == DeploymentSharedStore {
+		if mode == DeploymentSharedStore {
 			result.Stage = "credentials"
 			return h.server.revokeBrowserTickets(ctx, session)
 		}
@@ -203,8 +235,8 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 	}
 	if result.Scope != "" {
 		// Serialize the final check with this center's exchanges, never with network delivery. 仅在最终复查时与本中心的兑换互斥，网络投递期间不持锁。
-		h.clientSessionMu.Lock()
-		defer h.clientSessionMu.Unlock()
+		unlock := h.clientSessionMu.Lock(session.LoginID)
+		defer unlock()
 		result.Stage = "validation"
 		current, err := h.centerSession(r)
 		if err != nil {
@@ -256,6 +288,15 @@ func (h *HTTPServer) revokeLogout(r *http.Request, session *SessionInfo, targets
 
 	result.Stage = "cleanup"
 	if h.options.EnableSLO {
+		// Only unbounded custom grants lack automatic retry key expiry. 仅无期限的自定义授权需要主动清理不会过期的重试键。
+		for _, target := range targets {
+			if result.Scope != "" && target.CenterSessionID != "" && target.GrantExpiresAt.IsZero() {
+				key := h.server.logoutRetryKey(target.LoginID, target.CenterSessionID, target.ClientID)
+				if err := h.server.storage.Delete(ctx, key); err != nil {
+					return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+				}
+			}
+		}
 		err = h.server.clearLogoutTargets(ctx, session.LoginID, link, targets)
 	}
 	if err != nil {

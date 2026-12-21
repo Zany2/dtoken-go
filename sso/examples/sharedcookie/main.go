@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 
+	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/sso"
 	"github.com/gin-gonic/gin"
 )
@@ -51,16 +52,17 @@ func localRouter(host string) *gin.Engine {
 	return router
 }
 
-// demoRoutes uses one in-process store for the three sites. demoRoutes 让三个站点使用同一进程内的存储。
-func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, error) {
+// demoAuth keeps the engine lifetime aligned with the shared browser cookie. demoAuth 为共享浏览器 Cookie 配置固定有效期的认证引擎。
+func demoAuth() (*dtoken.Auth, error) {
+	return dtoken.NewBuilder().AuthType("demo").AutoRenew(false).IsPrintBanner(false).BuildInstance()
+}
+
+// demoRoutes shares one Auth across the three sites. demoRoutes 让三个站点共用同一个 Auth。
+func demoRoutes(server *sso.Server, auth *dtoken.Auth, password string) (map[string]*gin.Engine, error) {
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	store := sso.NewMemoryStorage()
-	opts, err := sso.NewCenterOptions(
-		sso.SessionBackendOptions{Storage: store, Namespace: "demo"},
-		sso.CookieOptions{Domain: "example.test"},
-	)
+	opts, err := sso.NewSharedCookieAuthOptions(auth, sso.CookieOptions{Domain: "example.test"})
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +84,7 @@ func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, er
 
 		browser, err := application.NewBrowserClient(sso.ApplicationOptions{
 			ServerURL: centerURL,
-			Storage:   store,
+			Storage:   auth.Storage(),
 			Cookie:    opts.Cookie,
 			Sessions:  opts.Sessions,
 		})
@@ -127,7 +129,12 @@ func demoRoutes(server *sso.Server, password string) (map[string]*gin.Engine, er
 func main() {
 	server := sso.NewServer()
 	defer server.Close()
-	sites, err := demoRoutes(server, os.Getenv("SSO_DEMO_PASSWORD"))
+	auth, err := demoAuth()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auth.Close()
+	sites, err := demoRoutes(server, auth, os.Getenv("SSO_DEMO_PASSWORD"))
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 
+	dtoken "github.com/Zany2/dtoken-go"
 	"github.com/Zany2/dtoken-go/sso"
 	"github.com/gin-gonic/gin"
 )
@@ -33,7 +34,7 @@ var pages = template.Must(template.New("pages").Parse(`
 {{define "home"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{{.App}}</title>
 <h1>{{.App}}</h1><p>当前用户 {{.User}}</p>
 <a href="http://app.alpha.test:9181/">Alpha</a> · <a href="http://app.beta.test:9182/">Beta</a>
-<form method="post" action="/leave"><button>仅退出当前应用</button></form>
+<form method="post" action="/leave"><button>清除本域登录 Cookie</button></form>
 <form method="post" action="/browser-logout"><button>退出当前浏览器的所有应用</button></form></html>{{end}}`))
 
 // localRouter serves only the configured demo host. localRouter 只接受配置的示例主机。
@@ -52,15 +53,17 @@ func localRouter(host string) *gin.Engine {
 	return router
 }
 
+// demoAuth shares a fixed-lifetime login across the center and both applications. demoAuth 让中心和两个应用共享固定有效期的登录。
+func demoAuth() (*dtoken.Auth, error) {
+	return dtoken.NewBuilder().AuthType("demo").AutoRenew(false).IsPrintBanner(false).BuildInstance()
+}
+
 // demoRoutes shares authentication and protocol records while keeping each site's cookies private. demoRoutes 共享认证与协议数据，各站点独立保管 Cookie。
-func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engine, error) {
+func demoRoutes(server, peer *sso.Server, auth *dtoken.Auth, password string) (map[string]*gin.Engine, error) {
 	if password == "" {
 		return nil, errors.New("set SSO_DEMO_PASSWORD for the demo account")
 	}
-	opts, err := sso.NewSharedStoreCenterOptions(
-		sso.SessionBackendOptions{Storage: sso.NewMemoryStorage(), Namespace: "demo"},
-		sso.CookieOptions{},
-	)
+	opts, err := sso.NewSharedStoreAuthOptions(auth, sso.CookieOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +111,9 @@ func demoRoutes(server, peer *sso.Server, password string) (map[string]*gin.Engi
 		app.GET("/", browser.RequireLogin(), func(c *gin.Context) {
 			c.HTML(200, "home", gin.H{"App": id, "User": sso.CurrentLoginID(c)})
 		})
-		app.GET("/signed-out", func(c *gin.Context) { c.String(200, "已退出当前应用，中心和其他应用仍保持登录。") })
+		app.GET("/signed-out", func(c *gin.Context) {
+			c.String(200, "已清除本域 Cookie。共享会话仍然有效，重新访问将自动登录。")
+		})
 		sites[host] = app
 	}
 
@@ -141,7 +146,12 @@ func main() {
 	defer server.Close()
 	peer := sso.NewServer(sso.WithStorage(protocol))
 	defer peer.Close()
-	sites, err := demoRoutes(server, peer, os.Getenv("SSO_DEMO_PASSWORD"))
+	auth, err := demoAuth()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer auth.Close()
+	sites, err := demoRoutes(server, peer, auth, os.Getenv("SSO_DEMO_PASSWORD"))
 	if err != nil {
 		log.Fatal(err)
 	}

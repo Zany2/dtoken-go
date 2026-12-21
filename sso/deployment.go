@@ -41,19 +41,34 @@ func (c DeploymentConfig) Validate() error {
 func (c *DeploymentConfig) prepare() error {
 	c.Client = normalizeClientConfig(c.Client)
 	client := &c.Client
-	backend, raw := c.Sessions.(*uuidSessionBackend)
+	raw := usesUUIDCookie(c.Sessions)
 	if raw {
-		if backend.deployment != c.Deployment {
+		if mode := sharedTokenMode(c.Sessions); mode != "" {
+			if mode != c.Deployment {
+				return configError("Deployment.Sessions", "UUID backend does not match deployment", ErrModeUnsupported)
+			}
+			if mode == DeploymentSharedStore {
+				switch backend := c.Sessions.(type) {
+				case *uuidSessionBackend:
+					c.Sessions = backend.forClient(client.ClientID)
+				case *authBackend:
+					view := *backend
+					view.clientID = client.ClientID
+					c.Sessions = &view
+				}
+			}
+		} else if backend, ok := c.Sessions.(*independentBackend); ok {
+			if c.Deployment != DeploymentHTTP || backend.clientID != client.ClientID {
+				return configError("Deployment.Sessions", "independent backend requires its registered HTTP application", ErrModeUnsupported)
+			}
+		} else {
 			return configError("Deployment.Sessions", "UUID backend does not match deployment", ErrModeUnsupported)
 		}
 		if err := validateSharedTokenCookie(c.Cookie, c.Deployment); err != nil {
 			return err
 		}
 		if !client.CheckSign || client.ReplayProtection == nil {
-			return configError("Deployment.Client", "shared browser tokens require signing and replay protection", nil)
-		}
-		if c.Deployment == DeploymentSharedStore {
-			c.Sessions = backend.forClient(client.ClientID)
+			return configError("Deployment.Client", "UUID cookies require signing and replay protection for protocol requests", nil)
 		}
 	}
 	if c.MapLoginID != nil && c.Deployment != DeploymentHTTP {
@@ -85,7 +100,7 @@ func (c *DeploymentConfig) prepare() error {
 		if client.ClientID == ClientAnonymous || client.RegisterCallback {
 			return configError("Deployment.Client", "shared-store requires a named application without logout callbacks", nil)
 		}
-		if _, ok := c.Sessions.(CenterSessionResolver); !ok {
+		if !canResolveCenter(c.Sessions) {
 			return configError("Deployment.Sessions", "shared-store requires CenterSessionResolver", nil)
 		}
 		if client.UseHTTPCheck || !client.usesLocalExchange() {
@@ -145,8 +160,8 @@ func (c DeploymentConfig) NewBrowserClient(options BrowserClientOptions) (*Brows
 		return &BrowserClient{app: app, shared: &c, origin: origin}, nil
 	}
 
-	if usesSharedTokens(c.Sessions) && !options.PKCE {
-		return nil, configError("BrowserClientOptions.PKCE", "shared-store UUID sessions require PKCE", ErrPKCERequired)
+	if usesUUIDCookie(c.Sessions) && !options.PKCE {
+		return nil, configError("BrowserClientOptions.PKCE", "cross-site UUID sessions require PKCE", ErrPKCERequired)
 	}
 	browser, err := newBrowserClient(app, options)
 	if err != nil {
@@ -159,7 +174,7 @@ func (c DeploymentConfig) NewBrowserClient(options BrowserClientOptions) (*Brows
 	c.Cookie.Secure = target.Scheme == "https"
 	c.Cookie.HTTPOnly = true
 	if c.Deployment == DeploymentSharedStore {
-		browser.app.centers = c.Sessions.(CenterSessionResolver)
+		browser.app.centers = c.Sessions
 	}
 	browser.options.KeyPrefix += string(c.Deployment) + ":"
 	browser.shared = &c

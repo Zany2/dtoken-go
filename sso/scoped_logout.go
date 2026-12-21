@@ -4,6 +4,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -16,6 +17,49 @@ const (
 // logoutLink binds the signed request to the initiating login without transmitting its identifier. logoutLink 将签名请求绑定到发起登录，不传输关联标识。
 func logoutLink(clientID string, scope LogoutScope, subject, link string) url.Values {
 	return url.Values{"purpose": {"sso.logout.link.v1"}, "client": {clientID}, "scope": {string(scope)}, "subject": {subject}, "link": {link}}
+}
+
+// logoutStart binds navigation to one center login without exposing its identity. logoutStart 将确认页导航绑定至一次中心登录，不暴露身份。
+func logoutStart(p ParamNames, secret, clientID string, scope LogoutScope, subject, link string) url.Values {
+	return url.Values{
+		p.Client: {clientID}, p.LogoutScope: {string(scope)},
+		p.Back: {NewSigner(secret).Sign(logoutLink(clientID, scope, subject, link))},
+	}
+}
+
+// retryLogoutURL offers a fresh confirmation instead of issuing a Ticket for an already revoked grant. retryLogoutURL 为已撤销的授权重新提供退出确认，避免签发无法使用的 Ticket。
+func (h *HTTPServer) retryLogoutURL(r *http.Request, client *Client, grant *SessionGrant) (string, error) {
+	key := h.server.logoutRetryKey(grant.CenterID, grant.CenterSessionID, grant.ClientID)
+	raw, err := readBindingBytes(r.Context(), h.server.storage, key)
+	if err != nil || raw == nil {
+		return "", err
+	}
+	scope := LogoutScope(raw)
+	if scope != LogoutScopeBrowser && scope != LogoutScopeAccount {
+		return "", ErrSerializeFailed
+	}
+	secret, err := h.signingSecret(client)
+	if err != nil {
+		return "", err
+	}
+	p := h.options.Params
+	values := logoutStart(p, secret, grant.ClientID, scope, grant.CenterID, grant.CenterSessionID)
+	if client.LogoutRedirectURI != "" {
+		values.Set(p.Redirect, client.LogoutRedirectURI)
+	}
+	values = h.options.ReplayProtection.stamp(values, p, actionScopedLogout)
+	values = NewSignerWithParams(secret, p).AttachSign(values)
+
+	// Preserve the center mount prefix, including a validated login form return. 保留中心挂载前缀，登录表单使用已经校验的回跳路径。
+	path := r.URL.EscapedPath()
+	if r.Method == http.MethodPost {
+		path, _, _ = strings.Cut(r.PostForm.Get(p.Back), "?")
+	}
+	prefix, ok := strings.CutSuffix(path, h.options.Endpoints.Authorize)
+	if !ok || !validBrowserReturnTo(prefix+h.options.Endpoints.Logout) {
+		return "", ErrInvalidRequest
+	}
+	return h.options.LogoutOrigin + prefix + h.options.Endpoints.Logout + "?" + values.Encode(), nil
 }
 
 // ScopedLogoutHandler handles same-origin application POSTs with an explicit scope and optional registered return path. ScopedLogoutHandler 处理指定退出范围及可选登记返回路径的应用同源 POST。
@@ -66,10 +110,7 @@ func (b *BrowserClient) ScopedLogoutHandler(scope LogoutScope, returnTo string) 
 			return
 		}
 		p := cfg.Params
-		values := url.Values{
-			p.Client: {cfg.ClientID}, p.LogoutScope: {string(scope)},
-			p.Back: {NewSigner(cfg.SecretKey).Sign(logoutLink(cfg.ClientID, scope, subject, link))},
-		}
+		values := logoutStart(p, cfg.SecretKey, cfg.ClientID, scope, subject, link)
 		if returnTo != "" {
 			values.Set(p.Redirect, b.origin+returnTo)
 		}

@@ -75,7 +75,7 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 			return
 		}
 
-		// Recheck the original authorization without consuming its nonce before the redirect. 恢复原授权请求前先校验，随机值留给授权端点消费。
+		// Check the original authorization before authentication and reserve its nonce for issuance. 认证前校验原授权请求，授权时再消费随机值。
 		back := form.Get(p.Back)
 		values, err := h.validateLoginReturn(r.Context(), back, authorize.EscapedPath())
 		if err != nil {
@@ -91,7 +91,39 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 			browserWriteError(c, err)
 			return
 		}
+
+		deployment := Deployment(values.Get(p.Deployment))
+		direct := deployment == DeploymentSharedCookie || deployment == DeploymentHTTP || usesSharedTokens(h.options.Sessions)
+		authorization := r
+		if direct && deployment != DeploymentSharedCookie && h.options.AuthorizationExtra != nil {
+			// Give the hook the authorization URL without the password form. 仅向授权钩子提供授权地址，隔离登录密码表单。
+			authorization, err = http.NewRequestWithContext(r.Context(), http.MethodGet, authorize.Scheme+"://"+authorize.Host+back, nil)
+			if err != nil {
+				browserWriteError(c, ErrInvalidRequest)
+				return
+			}
+			authorization.RequestURI, authorization.RemoteAddr, authorization.TLS = back, r.RemoteAddr, r.TLS
+
+			// Preserve business headers, excluding form metadata and login credentials. 保留业务请求头，排除表单元数据与登录凭据。
+			authorization.Header = r.Header.Clone()
+			for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization", "Content-Type", "Content-Length", "Content-Encoding", "Transfer-Encoding", "Expect"} {
+				authorization.Header.Del(name)
+			}
+		}
 		if current != nil {
+			if direct {
+				if authorization != r {
+					// Reuse only the verified center cookie, including its original deadline. 仅复用已验证的中心 Cookie，并保留原截止时间。
+					verified, err := r.Cookie(cookie.Name)
+					if err != nil {
+						browserWriteError(c, ErrSharedSession)
+						return
+					}
+					authorization.AddCookie(verified)
+				}
+				h.finishAuthorization(c, authorization, values, current, nil)
+				return
+			}
 			c.Redirect(http.StatusSeeOther, back)
 			return
 		}
@@ -106,6 +138,19 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 			return
 		}
 
+		// Engine login can replace other terminals. Claim the authorization nonce and check policy before changing them. 引擎登录可能顶替其他终端，先占用授权随机值并通过策略校验。
+		if backend, ok := h.options.Sessions.(*authBackend); ok {
+			session, err := newSharedBrowserSession(SessionCreate{LoginID: id}, backend.namespace, min(cookie.MaxAge, backend.maxAge))
+			if err != nil {
+				writeTextError(c, http.StatusServiceUnavailable, "cannot prepare center session")
+				return
+			}
+			h.finishAuthorization(c, authorization, values, session, func() bool {
+				return h.writeCenterCookie(c, session.Token, session.ExpiresAt)
+			})
+			return
+		}
+
 		// A rejected password leaves the form available for retry. 密码错误时保留表单的重试机会。
 		replay := h.options.ReplayProtection
 		loginKey, err := replay.claimLogin(r.Context(), values, p)
@@ -117,31 +162,74 @@ func (h *HTTPServer) LoginHandler(centerURL string, authenticate CenterLoginFunc
 		// Only the verified subject can become a center session. 仅为业务验证通过的主体创建中心会话。
 		deadline := time.Now().Add(cookie.MaxAge)
 		session, err := h.options.Sessions.Create(r.Context(), SessionCreate{LoginID: id, ExpiresAt: deadline})
+
+		// Only this Create call owns an unpublished token. Reused logins never enter this block. 仅清理本次创建且尚未下发的令牌，复用会话不会进入此处。
+		published := false
+		if session != nil && session.Token != "" {
+			defer func(token string) {
+				if !published {
+					discardUnpublishedSession(r.Context(), h.options.Sessions, token)
+				}
+			}(session.Token)
+		}
+
 		if err != nil && session == nil && replay != nil {
 			// Permit retry after a failed write without releasing the authorization nonce. 会话写入失败时允许重试，保留原授权随机值的占用状态。
-			_ = replay.storage.Delete(r.Context(), loginKey)
+			cleanup, cancel := loginCleanupContext(r.Context())
+			_ = replay.storage.Delete(cleanup, loginKey)
+			cancel()
 		}
+
 		if err != nil || r.Context().Err() != nil || session == nil || session.LoginID != id || session.Grant != nil || session.Token == "" || !utf8.ValidString(session.Token) {
 			writeTextError(c, http.StatusServiceUnavailable, "cannot create center session")
 			return
 		}
+
 		if limit := session.deadline(); !limit.IsZero() && limit.Before(deadline) {
 			deadline = limit
 		}
-		options := cookie
-		options.HTTPOnly = true
-		options.MaxAge = time.Until(deadline)
-		if options.MaxAge <= 0 {
-			writeTextError(c, http.StatusServiceUnavailable, "center session expired")
+
+		// Prepare one value for the authorization hook and the eventual browser response. 授权钩子和最终浏览器响应使用相同的 Cookie 值。
+		value := session.Token
+		if !usesUUIDCookie(h.options.Sessions) {
+			value = encodeLoginIDCookie(value, cookie.SecretKey, deadline)
+			if value == "" {
+				browserWriteError(c, ErrSSOConfig)
+				return
+			}
+		}
+		if authorization != r {
+			authorization.AddCookie(&http.Cookie{Name: cookie.Name, Value: value})
+		}
+		publish := func() bool {
+			published = h.writeCenterCookie(c, value, deadline)
+			return published
+		}
+		if direct {
+			h.finishAuthorization(c, authorization, values, session, publish)
 			return
 		}
-		if usesSharedTokens(h.options.Sessions) {
-			writeSessionCookie(c.Writer, options, session.Token, deadline)
-		} else {
-			setLoginCookieUntil(c.Writer, options, session.Token, deadline)
+		if publish() {
+			c.Redirect(http.StatusSeeOther, back)
 		}
-		c.Redirect(http.StatusSeeOther, back)
 	}, nil
+}
+
+// writeCenterCookie publishes a verified login within its original session deadline. writeCenterCookie 在原会话期限内下发已验证的中心登录。
+func (h *HTTPServer) writeCenterCookie(c *gin.Context, value string, deadline time.Time) bool {
+	if err := c.Request.Context().Err(); err != nil {
+		browserWriteError(c, err)
+		return false
+	}
+	cookie := h.options.Cookie
+	cookie.HTTPOnly = true
+	cookie.MaxAge = time.Until(deadline)
+	if cookie.MaxAge <= 0 {
+		writeTextError(c, http.StatusServiceUnavailable, "center session expired")
+		return false
+	}
+	writeSessionCookie(c.Writer, cookie, value, deadline)
+	return true
 }
 
 // validateLoginReturn restricts form navigation to the configured authorization route and a registered application. validateLoginReturn 将表单回跳限制在配置的授权路径和已登记应用。

@@ -10,7 +10,7 @@ Use checked constructors when assembling an application so configuration failure
 
 ## Managed application setup
 
-These three pattern-three snippets form one Go file for the repository's documentation compiler. In deployment each site calls its own mounting function and checks the returned error before starting Gin. Load matching application settings and a shared signing key from trusted configuration. Use separate keys for the center cookie, application cookie and login state cookie.
+These three pattern-three snippets form one Go file for the repository's documentation compiler. In deployment each site calls its own mounting function and checks the returned error before starting Gin. Load matching application settings and a shared signing key from trusted configuration. Use a separate signing key for the temporary state cookie. Each site issues its own UUID session cookie.
 
 <!-- dtoken-compile: sso-managed -->
 ```go
@@ -42,10 +42,10 @@ func orders(signingKey string) sso.Application {
 ```go
 // mountCenter registers the application and the center's Gin routes. mountCenter 登记应用并挂载中心 Gin 路由。
 func mountCenter(router *gin.Engine, server *sso.Server, centerStore contract.Storage,
-	signingKey, centerCookieKey string, loginPage gin.HandlerFunc, authenticate sso.CenterLoginFunc) error {
-	opts, err := sso.NewCenterOptions(
+	signingKey string, loginPage gin.HandlerFunc, authenticate sso.CenterLoginFunc) error {
+	opts, err := sso.NewIndependentCenterOptions(
 		sso.SessionBackendOptions{Storage: centerStore, Namespace: "company"},
-		sso.CookieOptions{SecretKey: centerCookieKey, Secure: true},
+		sso.CookieOptions{Secure: true},
 	)
 	if err != nil {
 		return err
@@ -75,11 +75,11 @@ The `loginPage` handler reads the `back` query value and escapes it using an HTM
 <!-- dtoken-compile: sso-managed -->
 ```go
 // mountOrders attaches the independent application to its own Gin engine. mountOrders 在独立应用自己的 Gin 引擎上挂载路由。
-func mountOrders(router *gin.Engine, appStore contract.Storage, signingKey, appCookieKey, stateKey string) error {
+func mountOrders(router *gin.Engine, appStore contract.Storage, signingKey, stateKey string) error {
 	browser, err := orders(signingKey).NewBrowserClient(sso.ApplicationOptions{
 		ServerURL:   centerURL,
 		Storage:     appStore,
-		Cookie:      sso.CookieOptions{SecretKey: appCookieKey, Secure: true},
+		Cookie:      sso.CookieOptions{Secure: true},
 		StateCookie: sso.CookieOptions{SecretKey: stateKey, Secure: true},
 	})
 	if err != nil {
@@ -111,9 +111,11 @@ The [runnable pattern-three example](examples/independent/README.md) includes a 
 | `DeploymentSharedStore` | Share center sessions, supply an `ExchangeService` backed by shared protocol storage and use a host-only cookie. Omit the logout callback. Configure replay protection separately on the exchange service. | [Pattern two](examples/sharedstore/main.go) |
 | `DeploymentHTTP` | Supply a same-origin logout callback and a host-only cookie. Local sessions default to the `ClientID` namespace. You may supply a custom `Sessions` backend implementing `GrantRevoker`. | [Pattern three](examples/independent/main.go) |
 
-For standalone pattern one, set `Cookie.Domain` in `NewCenterOptions` and leave `Cookie.SecretKey` and `Cookie.VerificationKey` empty. Reuse `opts.Sessions` or call `NewSharedCookieBackend` with the same storage and namespace. Keep `Application.SecretKey` for protocol signatures. Set `LogoutOrigin` at the center and mount only `BrowserLogout` for logout. Mixed deployments need cookie signing keys and `NewSessionBackend`.
+For standalone pattern one, set `Cookie.Domain` and leave `Cookie.SecretKey` and `Cookie.VerificationKey` empty. Pass a dedicated Auth with automatic renewal disabled to `NewSharedCookieAuthOptions`. Use `opts.Sessions` and `opts.Cookie` in the application. Lightweight cross-language deployments use `NewCenterOptions` and `NewSharedCookieBackend`. Keep `Application.SecretKey` for protocol signatures. Set `LogoutOrigin` at the center and mount only `BrowserLogout` for logout. Mixed deployments need cookie signing keys and `NewSessionBackend`.
 
-For standalone pattern two use `NewSharedStoreCenterOptions`. Applications reuse `opts.Sessions` or construct `NewSharedStoreBackend` with matching authentication storage and `Namespace`. Leave `Domain`, `SecretKey` and `VerificationKey` empty on both center and application session cookies. Use `Secure` in production. Keep `Application.SecretKey`, `StateCookie.SecretKey`, request signing and replay protection for local exchange. Mount only `ApplicationLogout` and `BrowserLogout` for logout. See [single-GET identity checks and migration](DEPLOYMENT_MODES.md#cross-language-lookups-for-lightweight-pattern-two).
+For pattern two with Auth, use `NewSharedStoreAuthOptions(auth, cookie)` and pass `opts.Sessions` to applications. For lightweight pattern two use `NewSharedStoreCenterOptions`. Applications reuse `opts.Sessions` or construct `NewSharedStoreBackend` with matching authentication storage and `Namespace`. Leave `Domain`, `SecretKey` and `VerificationKey` empty on both center and application session cookies. Use `Secure` in production. Keep `Application.SecretKey`, `StateCookie.SecretKey`, request signing and replay protection for local exchange. Mount only `ApplicationLogout` and `BrowserLogout` for logout. See [single-GET identity checks and migration](DEPLOYMENT_MODES.md#cross-language-lookups-for-lightweight-pattern-two).
+
+For pattern three use `NewIndependentAuthOptions(centerAuth, cookie)` at the center. Set `ApplicationOptions.Sessions` to the backend returned by `NewIndependentAuthBackend(localAuth, app.ClientID)`. Give the center and each application independent storage and a dedicated `AuthType`. All Auth integrations require `AutoRenew(false)`. Avoid manual renewal and reuse of old UUIDs. The caller closes each instance after draining requests.
 
 Pattern one uses the center's shared cookie name. In patterns two and three, an empty `Cookie.Name` defaults to `dtoken_sso_app_` followed by the hexadecimal SHA-256 digest of `ClientID`. Replicas of an application use the same name. After an upgrade, terminals that used the old default `dtoken_sso` must go through the login flow once more. Explicit names remain unchanged. In mixed deployments, choose distinct names for host-only and parent-domain cookies.
 
@@ -235,7 +237,7 @@ For [managed deployments](DEPLOYMENT_MODES.md), call `cfg.NewBrowserClient(optio
 - Six center routes (`Authorize`, `Token`, `Introspect`, `UserInfo`, `Revoke`, `Logout`) must be distinct, clean absolute literal paths. Root/trailing slashes, wildcards, method/host patterns, queries, fragments, controls, backslashes, encoded separators, and decoded duplicates are rejected. Ordinary escapes such as `/sso/%61uth` are allowed. With `HTTPOptions.Messages` or `LoadUser`, the same checks cover the [optional POST receiver](MESSAGES.md) at `Endpoints.Message`. Client paths belong to the application.
 - Parameter names are checked after default completion and must be distinct, nonempty, and free of whitespace/control characters. Custom routes and parameters must match on both sides. A gateway prefix in `ServerURL` is preserved.
 - Client IDs must be nonempty without whitespace/control characters. Modes must be implemented; scopes must be individual nonempty names without whitespace or commas. Redirects must be absolute HTTP(S) URLs without userinfo or fragments. Allowed origins may have no path or `/`, and no query. `RequirePKCE` requires at least one Ticket/Code mode; omitted modes retain the Ticket default. Empty redirect lists remain valid for direct core API use but do not authorize an arbitrary HTTP redirect.
-- Except with `NewSharedCookieBackend`, a center must supply `LoginIDResolver` or a signed center-cookie key (`Cookie.SecretKey`, falling back to `ServerOptions.SecretKey`). Cookie names/domains/paths, secure prefixes, and `SameSite=None` with `Secure` are checked. A custom resolver does not disable checks on configured cookie attributes.
+- Except with the built-in UUID cookie backends, a center must supply `LoginIDResolver` or a signed center-cookie key (`Cookie.SecretKey`, falling back to `ServerOptions.SecretKey`). Cookie names/domains/paths, secure prefixes, and `SameSite=None` with `Secure` are checked. A custom resolver does not disable checks on configured cookie attributes.
 - Signing requires a key for each inline client, either independent or fallback. When anonymous access and signing are both enabled, supply the fallback or an explicit inline anonymous client with its own key. Anonymous allow-list URLs are checked when anonymous access is enabled. Existing clients in external storage cannot be enumerated by static validation; request-time client/key checks still apply. An existing stored anonymous key alone does not satisfy this static rule.
 - Client `ServerURL` must be absolute HTTP(S), without userinfo, query, fragment, or path whitespace/backslashes. Replay protection requires signing and a valid replay component.
 - Logout notifications sign only the POST form. The registered `IndependentCallbackURL` and the active `LogoutCallbackURL` with `RegisterCallback` enabled must be absolute HTTP(S) URLs without a query or trailing `?`. The browser landing page `LogoutRedirectURI` may still contain query parameters.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"html"
 	"io"
 	"net/http"
@@ -18,7 +19,12 @@ import (
 func TestSharedSites(t *testing.T) {
 	server := sso.NewServer()
 	defer server.Close()
-	sites, err := demoRoutes(server, "test-password")
+	engineAuth, err := demoAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engineAuth.Close()
+	sites, err := demoRoutes(server, engineAuth, "test-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,15 +95,18 @@ func TestSharedSites(t *testing.T) {
 		t.Fatal("expected one shared session cookie")
 	}
 	token := signedIn.Cookies()[0].Value
+	ctx := context.Background()
+	if id, err := engineAuth.GetLoginID(ctx, token); err != nil || id != "demo-1001" {
+		t.Fatalf("engine login ID = %q, error = %v", id, err)
+	}
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(token) {
 		t.Fatal("expected a canonical lowercase UUID v4 cookie")
 	}
-	resume := next(signedIn, centerHost, "/sso/authorize")
-	if resume != authorize {
-		t.Fatal("original authorization changed")
-	}
-	if restored := next(request(resume, nil, 302), alphaHost, "/"); restored != alpha {
+	if restored := next(signedIn, alphaHost, "/"); restored != alpha {
 		t.Fatal("lost original page or query")
+	}
+	if replay := request(centerURL+"/login", form, 401); len(replay.Cookies()) != 0 || replay.Header.Get("Location") != "" {
+		t.Fatal("consumed authorization was reused")
 	}
 	request("http://"+alphaHost+"/sso/callback", nil, 404)
 	for _, target := range []string{alpha, beta} {
@@ -121,7 +130,7 @@ func TestSharedSites(t *testing.T) {
 	if len(other.Cookies()) != 1 || other.Cookies()[0].Value == token {
 		t.Fatal("two browsers shared a token")
 	}
-	request(next(other, centerHost, "/sso/authorize"), nil, 302)
+	request(next(other, alphaHost, "/"), nil, 200)
 	request(beta, nil, 200)
 
 	jar = firstJar
@@ -138,6 +147,9 @@ func TestSharedSites(t *testing.T) {
 	out := request(centerURL+"/sso/logout?"+html.UnescapeString(query), url.Values{}, 200)
 	if len(out.Cookies()) != 1 || out.Cookies()[0].MaxAge >= 0 {
 		t.Fatal("missing logout cookie removal")
+	}
+	if engineAuth.IsLogin(ctx, token) || !engineAuth.IsLogin(ctx, other.Cookies()[0].Value) {
+		t.Fatal("logout did not remove exactly the confirmed browser from the engine")
 	}
 	for _, target := range []string{alpha, beta} {
 		next(request(target, nil, 302), centerHost, "/sso/authorize")
@@ -156,12 +168,22 @@ func TestSharedSites(t *testing.T) {
 	}
 	relogin := request(next(request(restart, nil, 302), centerHost, "/login"), nil, 200)
 	form.Set("back", relogin.Request.URL.Query().Get("back"))
-	resumed := next(request(centerURL+"/login", form, 303), centerHost, "/sso/authorize")
-	if restored := next(request(resumed, nil, 302), alphaHost, "/"); restored != alpha {
+	if restored := next(request(centerURL+"/login", form, 303), alphaHost, "/"); restored != alpha {
 		t.Fatal("automatic login lost the original page")
 	}
 	request(alpha, nil, 200)
 	request(beta, nil, 200)
+
+	// A disabled account cannot create a replacement session. 已封禁账号无法重新建立会话。
+	if err := engineAuth.Manager().Disable(ctx, "demo-1001", 0); err != nil {
+		t.Fatal(err)
+	}
+	blocked := next(request(beta, nil, 302), centerHost, "/sso/authorize")
+	blockedForm := request(next(request(blocked, nil, 302), centerHost, "/login"), nil, 200)
+	form.Set("back", blockedForm.Request.URL.Query().Get("back"))
+	if denied := request(centerURL+"/login", form, 403); len(denied.Cookies()) != 0 {
+		t.Fatal("disabled account received a session cookie")
+	}
 }
 
 // readPage reads the in-memory page for form and identity assertions. readPage 读取内存页面供表单和身份断言使用。

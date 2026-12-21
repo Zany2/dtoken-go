@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Zany2/dtoken-go/sso"
@@ -26,6 +27,7 @@ func TestIndependentSites(t *testing.T) {
 	defer server.Close()
 	var sites map[string]*gin.Engine
 	var profileFailure *http.Response
+	var alphaNotifications atomic.Int32
 	client := &http.Client{Transport: siteTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		site := sites[r.URL.Host]
@@ -37,10 +39,18 @@ func TestIndependentSites(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		site.ServeHTTP(w, r)
+		// Lose the first acknowledgement after the application has already persisted logout. 应用已完成撤销后模拟首次确认响应丢失。
+		if r.URL.Host == alphaHost && r.URL.Path == "/sso/notify" && w.Code == http.StatusOK && alphaNotifications.Add(1) == 1 {
+			return nil, io.ErrUnexpectedEOF
+		}
 		return w.Result(), nil
 	})}
-	var err error
-	sites, err = demoRoutes(server, client, "test-password")
+	auths, err := demoAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDemoAuth(auths)
+	sites, err = demoRoutes(server, auths, client, "test-password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +95,7 @@ func TestIndependentSites(t *testing.T) {
 		return u.String()
 	}
 
+	var centerToken string
 	alpha, beta := "http://"+alphaHost+"/?tab=orders", "http://"+betaHost+"/"
 	signIn := func() string {
 		t.Helper()
@@ -104,12 +115,16 @@ func TestIndependentSites(t *testing.T) {
 		if len(signedIn.Cookies()) != 1 || !signedIn.Cookies()[0].HttpOnly || signedIn.Cookies()[0].Domain != "" {
 			t.Fatal("expected one host-only center cookie")
 		}
-		resume := next(signedIn, centerHost, "/sso/authorize")
-		if resume != authorize {
-			t.Fatal("original authorization changed")
+		centerToken = signedIn.Cookies()[0].Value
+		if subject, err := auths["center"].GetLoginID(t.Context(), centerToken); err != nil || subject != "demo-1001" {
+			t.Fatalf("missing center engine login: %v", err)
 		}
-		return next(request(resume, nil, 302), alphaHost, "/sso/callback")
+		if len(centerToken) != 36 {
+			t.Fatal("expected a UUID center cookie")
+		}
+		return next(signedIn, alphaHost, "/sso/callback")
 	}
+	local := map[string]string{}
 	complete := func(callback, host, id, target string) {
 		t.Helper()
 		u, err := url.Parse(callback)
@@ -122,6 +137,13 @@ func TestIndependentSites(t *testing.T) {
 		}
 		for _, cookie := range done.Cookies() {
 			if cookie.Name == "local_"+id && cookie.Domain == "" && cookie.HttpOnly && cookie.MaxAge > 0 {
+				if len(cookie.Value) != 36 || cookie.Value == centerToken {
+					t.Fatal("expected an independent UUID for this host")
+				}
+				if subject, err := auths[id].GetLoginID(t.Context(), cookie.Value); err != nil || subject != id+"-1001" || auths[id].IsLogin(t.Context(), centerToken) {
+					t.Fatalf("expected isolated local engine identity: %v", err)
+				}
+				local[id] = cookie.Value
 				return
 			}
 		}
@@ -168,6 +190,9 @@ func TestIndependentSites(t *testing.T) {
 	profileFailure = nil
 
 	next(request("http://"+alphaHost+"/leave", url.Values{}, 303), alphaHost, "/signed-out")
+	if auths["alpha"].IsLogin(t.Context(), local["alpha"]) || !auths["center"].IsLogin(t.Context(), centerToken) {
+		t.Fatal("application logout changed the wrong engine login")
+	}
 	request(beta, nil, 200)
 	visit(alpha, alphaHost, "alpha")
 
@@ -198,6 +223,7 @@ func TestIndependentSites(t *testing.T) {
 
 	// The same account has two independent center logins and four application sessions. 同一账号在两个浏览器分别登录中心，共有四个应用会话。
 	first := jar
+	firstTokens := map[string]string{"center": centerToken, "alpha": local["alpha"], "beta": local["beta"]}
 	second, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +234,14 @@ func TestIndependentSites(t *testing.T) {
 
 	jar = first
 	confirmLogout("browser-logout", "当前浏览器")
+	for id, token := range firstTokens {
+		if auths[id].IsLogin(t.Context(), token) {
+			t.Fatalf("browser logout left %s active", id)
+		}
+	}
+	if alphaNotifications.Load() != 2 {
+		t.Fatal("lost acknowledgement did not trigger one successful retry")
+	}
 	requireSignIn()
 	jar = second
 	request(alpha, nil, 200)
@@ -218,6 +252,11 @@ func TestIndependentSites(t *testing.T) {
 	complete(signIn(), alphaHost, "alpha", alpha)
 	visit(beta, betaHost, "beta")
 	confirmLogout("logout", "所有设备")
+	for id, subject := range map[string]string{"center": "demo-1001", "alpha": "alpha-1001", "beta": "beta-1001"} {
+		if tokens, err := auths[id].GetTokenValueListByLoginID(t.Context(), subject, true); err != nil || len(tokens) != 0 {
+			t.Fatalf("account logout left %s active: %v", id, err)
+		}
+	}
 	requireSignIn()
 	jar = second
 	requireSignIn()

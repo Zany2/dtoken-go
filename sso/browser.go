@@ -332,10 +332,14 @@ func (b *BrowserClient) CallbackHandler(login BrowserLoginFunc) gin.HandlerFunc 
 	}
 }
 
-// LogoutHandler requires same-origin POST. UUID sessions use confirmed browser logout for global requests. LogoutHandler 要求同源 POST，UUID 会话的全局退出须确认当前浏览器注销。
+// LogoutHandler requires same-origin POST and defaults managed global logout to browser scope except for full shared-store sessions. LogoutHandler 要求同源 POST，除完整共享存储会话外，托管全局退出默认确认当前浏览器范围。
 func (b *BrowserClient) LogoutHandler(logout BrowserLogoutFunc, global bool, returnTo string) gin.HandlerFunc {
-	if b != nil && b.shared != nil && global && logout == nil && (b.shared.Deployment == DeploymentSharedCookie || usesSharedTokens(b.shared.Sessions)) {
-		return b.ScopedLogoutHandler(LogoutScopeBrowser, returnTo)
+	if b != nil && b.shared != nil && global && logout == nil {
+		scope := LogoutScopeAccount
+		if b.shared.Deployment == DeploymentSharedCookie || b.shared.Deployment == DeploymentHTTP || usesUUIDCookie(b.shared.Sessions) {
+			scope = LogoutScopeBrowser
+		}
+		return b.ScopedLogoutHandler(scope, returnTo)
 	}
 	return func(c *gin.Context) {
 		w, r := c.Writer, c.Request
@@ -450,6 +454,8 @@ func browserWriteError(c *gin.Context, err error) {
 	case errors.Is(err, ErrStorageUnavailable), errors.Is(err, ErrAuthorizationPolicyUnavailable):
 		// Backend failures take precedence over a wrapped session error. 后端故障优先于其包装的会话错误。
 		status = statusFromError(err)
+	case errors.Is(err, ErrAuthorizationDenied):
+		status, message = http.StatusForbidden, ErrAuthorizationDenied.Error()
 	case errors.Is(err, ErrSharedSession), errors.Is(err, ErrSessionRevoked):
 		status, message = http.StatusUnauthorized, ErrSharedSession.Error()
 	case errors.Is(err, ErrInvalidLoginState):

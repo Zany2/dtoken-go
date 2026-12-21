@@ -118,7 +118,7 @@ type BrowserRoutes struct {
 	Login string
 	// LoginReturnTo is the fixed local landing page after explicit login, defaulting to /. LoginReturnTo 是主动登录后的固定本地落地页，默认值为 /。
 	LoginReturnTo string
-	// ApplicationLogout revokes the local terminal via POST in patterns two and three. ApplicationLogout 在模式二、三通过 POST 退出本地终端。
+	// ApplicationLogout handles local logout via POST. Lightweight pattern two only clears the host cookie. ApplicationLogout 通过 POST 处理本地退出，轻量模式二仅清除本域 Cookie。
 	ApplicationLogout string
 	// ApplicationReturnTo is the local landing page after terminal logout, defaulting to /. ApplicationReturnTo 是终端退出后的本地落地页，默认值为 /。
 	ApplicationReturnTo string

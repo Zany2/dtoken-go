@@ -10,7 +10,7 @@
 
 ## 托管应用初始化
 
-下面以模式三为例。三段代码可以合成一个 Go 文件，已标记供仓库文档编译工具检查。实际部署时，中心和应用分别调用自己的挂载函数，检查返回错误后再启动 Gin。两端从可信配置读取相同的应用登记信息和签名密钥，中心 Cookie、应用 Cookie 和登录状态 Cookie 分别使用独立密钥。
+下面以模式三为例。三段代码可以合成一个 Go 文件，已标记供仓库文档编译工具检查。实际部署时，中心和应用分别调用自己的挂载函数，检查返回错误后再启动 Gin。两端从可信配置读取相同的应用登记信息和签名密钥，临时登录状态 Cookie 用独立密钥。中心和应用分别签发本域 UUID 会话 Cookie。
 
 <!-- dtoken-compile: sso-managed -->
 ```go
@@ -42,10 +42,10 @@ func orders(signingKey string) sso.Application {
 ```go
 // mountCenter registers the application and the center's Gin routes. mountCenter 登记应用并挂载中心 Gin 路由。
 func mountCenter(router *gin.Engine, server *sso.Server, centerStore contract.Storage,
-	signingKey, centerCookieKey string, loginPage gin.HandlerFunc, authenticate sso.CenterLoginFunc) error {
-	opts, err := sso.NewCenterOptions(
+	signingKey string, loginPage gin.HandlerFunc, authenticate sso.CenterLoginFunc) error {
+	opts, err := sso.NewIndependentCenterOptions(
 		sso.SessionBackendOptions{Storage: centerStore, Namespace: "company"},
-		sso.CookieOptions{SecretKey: centerCookieKey, Secure: true},
+		sso.CookieOptions{Secure: true},
 	)
 	if err != nil {
 		return err
@@ -75,11 +75,11 @@ func mountCenter(router *gin.Engine, server *sso.Server, centerStore contract.St
 <!-- dtoken-compile: sso-managed -->
 ```go
 // mountOrders attaches the independent application to its own Gin engine. mountOrders 在独立应用自己的 Gin 引擎上挂载路由。
-func mountOrders(router *gin.Engine, appStore contract.Storage, signingKey, appCookieKey, stateKey string) error {
+func mountOrders(router *gin.Engine, appStore contract.Storage, signingKey, stateKey string) error {
 	browser, err := orders(signingKey).NewBrowserClient(sso.ApplicationOptions{
 		ServerURL:   centerURL,
 		Storage:     appStore,
-		Cookie:      sso.CookieOptions{SecretKey: appCookieKey, Secure: true},
+		Cookie:      sso.CookieOptions{Secure: true},
 		StateCookie: sso.CookieOptions{SecretKey: stateKey, Secure: true},
 	})
 	if err != nil {
@@ -111,9 +111,11 @@ func main() {}
 | `DeploymentSharedStore` | 共享中心会话，提供连接共享协议存储的 `ExchangeService` 和本域 Cookie，省略注销通知地址。兑换端单独配置防重放 | [模式二](examples/sharedstore/main.go) |
 | `DeploymentHTTP` | 提供同应用来源的注销通知地址和本域 Cookie。默认以 `ClientID` 为命名空间创建独立会话，也可传入支持 `GrantRevoker` 的 `Sessions` | [模式三](examples/independent/main.go) |
 
-纯模式一在 `NewCenterOptions` 设置 `Cookie.Domain`，留空 `Cookie.SecretKey` 和 `Cookie.VerificationKey`。应用可复用 `opts.Sessions` 或使用相同存储、命名空间调用 `NewSharedCookieBackend`。保留 `Application.SecretKey` 用于协议签名。中心设置 `LogoutOrigin`，应用只挂载 `BrowserLogout`。混合部署需配置 Cookie 签名密钥并使用 `NewSessionBackend`。
+纯模式一设置 `Cookie.Domain`，留空 `Cookie.SecretKey` 和 `Cookie.VerificationKey`。使用 `NewSharedCookieAuthOptions` 时传入专用、关闭自动续期的 Auth，应用使用 `opts.Sessions` 和 `opts.Cookie`。轻量跨语言方案使用 `NewCenterOptions` 和 `NewSharedCookieBackend`。保留 `Application.SecretKey` 用于协议签名。中心设置 `LogoutOrigin`，应用只挂载 `BrowserLogout`。混合部署需配置 Cookie 签名密钥并使用 `NewSessionBackend`。
 
-纯模式二用 `NewSharedStoreCenterOptions` 创建中心。应用可复用 `opts.Sessions` 或用相同的认证存储与 `Namespace` 创建 `NewSharedStoreBackend`。中心及应用的会话 Cookie 均留空 `Domain`、`SecretKey` 和 `VerificationKey`，生产环境启用 `Secure`。保留 `Application.SecretKey` 和 `StateCookie.SecretKey`，本地兑换必须启用签名和防重放。只配置 `ApplicationLogout` 和 `BrowserLogout`。见[模式二的一次 GET 与迁移说明](DEPLOYMENT_MODES_zh.md#轻量模式二的跨语言会话查询)。
+模式二复用引擎时用 `NewSharedStoreAuthOptions(auth, cookie)`，应用传入 `opts.Sessions`。轻量模式二用 `NewSharedStoreCenterOptions` 创建中心。应用可复用 `opts.Sessions` 或用相同的认证存储与 `Namespace` 创建 `NewSharedStoreBackend`。中心及应用的会话 Cookie 均留空 `Domain`、`SecretKey` 和 `VerificationKey`，生产环境启用 `Secure`。保留 `Application.SecretKey` 和 `StateCookie.SecretKey`，本地兑换必须启用签名和防重放。只配置 `ApplicationLogout` 和 `BrowserLogout`。见[模式二的一次 GET 与迁移说明](DEPLOYMENT_MODES_zh.md#轻量模式二的跨语言会话查询)。
+
+模式三中心用 `NewIndependentAuthOptions(centerAuth, cookie)`，应用用 `NewIndependentAuthBackend(localAuth, app.ClientID)` 创建 `ApplicationOptions.Sessions`。中心和每个应用各自使用专用的 `AuthType` 和独立存储。所有 Auth 接入均设置 `AutoRenew(false)`，不要手动续期或复用旧 UUID。调用方负责在排空请求后关闭实例。
 
 模式一沿用中心的共享 Cookie 名称。模式二、三省略 `Cookie.Name` 时，默认名称为 `dtoken_sso_app_` 加上 `ClientID` 的 SHA-256 十六进制摘要。同一应用的多个实例使用相同名称。升级后，原来使用默认名称 `dtoken_sso` 的本域终端需重新走一次登录流程。显式名称保持不变，混合部署时请确保本域和父域 Cookie 不重名。
 
@@ -235,7 +237,7 @@ func main() {}
 - 六个中心端点（`Authorize`、`Token`、`Introspect`、`UserInfo`、`Revoke`、`Logout`）必须是互异且规范的绝对字面路径。拒绝根路径、尾斜杠、通配符、方法或主机模式、查询串、片段、控制字符、反斜杠、编码后的分隔符及解码后重复路径，允许 `/sso/%61uth` 这类普通转义。配置 `HTTPOptions.Messages` 或 `LoadUser` 后，中心对 `Endpoints.Message` 执行同样的检查并挂载[可选 POST 接收端点](MESSAGES_zh.md)。客户端路由由应用挂载。
 - 参数名在补齐默认字段后必须互异、非空且不含空白或控制字符。客户端与中心的自定义路由、参数必须一致；`ServerURL` 中的网关前缀会保留。
 - 客户端 ID 非空且不含空白／控制字符；模式必须已实现；每个 scope 是不含空白、逗号的独立非空名称。回调地址必须是无用户信息、无片段的 HTTP(S) 绝对 URL；允许来源只能没有路径或为 `/`，且不能有查询串。`RequirePKCE` 至少需要 Ticket／Code 模式之一；省略模式时仍采用 Ticket。直接使用核心 API 时允许空回调列表，但这不代表允许任意 HTTP 回调。
-- 除使用 `NewSharedCookieBackend` 外，中心必须提供 `LoginIDResolver` 或已签名中心 Cookie 的密钥（`Cookie.SecretKey`，可回退到 `ServerOptions.SecretKey`）。检查 Cookie 名称、域、路径、安全前缀及 `SameSite=None` 与 `Secure` 的组合。自定义身份解析器不会跳过已有 Cookie 属性的检查。
+- 除内置 UUID Cookie 后端外，中心必须提供 `LoginIDResolver` 或已签名中心 Cookie 的密钥（`Cookie.SecretKey`，可回退到 `ServerOptions.SecretKey`）。检查 Cookie 名称、域、路径、安全前缀及 `SameSite=None` 与 `Secure` 的组合。自定义身份解析器不会跳过已有 Cookie 属性的检查。
 - 启用签名时，每个内联客户端必须有独立密钥或全局默认密钥。同时启用匿名访问及签名时，需要全局默认密钥，或者显式配置携带独立密钥的内联匿名客户端。匿名白名单在启用匿名访问时检查。静态校验无法枚举外部存储中的既有客户端，请求期间仍执行客户端／密钥检查；只有存储中的匿名密钥不能满足上述静态规则。
 - 客户端 `ServerURL` 必须是 HTTP(S) 绝对地址，不含用户信息、查询串、片段、路径空白或反斜杠。防重放必须配合签名及有效的防重放组件。
 - 注销通知只对 POST 表单签名。中心登记的 `IndependentCallbackURL` 和启用 `RegisterCallback` 时的 `LogoutCallbackURL` 必须是无查询串的 HTTP(S) 绝对地址，末尾也不能带 `?`。浏览器退出落地页 `LogoutRedirectURI` 仍可包含查询参数。
