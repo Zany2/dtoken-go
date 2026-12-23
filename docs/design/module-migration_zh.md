@@ -52,7 +52,7 @@ Session 内容及未续期的活跃值更新优先使用可选 `contract.UpdateS
 
 根模块发布实例门面、公共契约、内部认证实现、基础组件、共享 HTTP 鉴权，以及 Nonce、OAuth2、Ticket、ShortKey 独立能力包。能力包显式组合，不是单独的 Go 模块。工作区共 30 个模块。
 
-框架集成、codec/jsonv2、codec/msgpack、logging/gf、storage/redis、sso 和 sso/storage/redis 独立发布。示例与应用测试保留独立模块。
+框架集成、codec/jsonv2、codec/msgpack、logging/gf、storage/redis 和 sso 独立发布。示例与应用测试保留独立模块。
 
 ## 包路径迁移
 
@@ -204,6 +204,6 @@ bash .github/scripts/check-consumer.sh
 bash .github/scripts/check-consumer.sh "$ROOT_VERSION" "$GIN_VERSION"
 ```
 
-最后一个命令需同时传入两个已发布版本，并核对远程解析后的选中版本。JSON v2 需要 GOEXPERIMENT=jsonv2。Redis CI 覆盖根模块、storage/redis、sso/storage/redis 和 tests/gin_core_flow。
+最后一个命令需同时传入两个已发布版本，并核对远程解析后的选中版本。JSON v2 需要 GOEXPERIMENT=jsonv2。Redis CI 覆盖根模块、storage/redis、tests/sso_redis 和 tests/gin_core_flow。
 
 公开 API 定位、组件所有权及注册表替换规则见 [API 与生命周期](api-lifecycle_zh.md)。HTTP 能力绑定依赖 contract 下的服务接口，不依赖具体实现。

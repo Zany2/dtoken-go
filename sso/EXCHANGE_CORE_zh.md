@@ -77,11 +77,11 @@ if err != nil {
 
 标准部署保留客户端默认的 `ModeTicket` 配置。模式一授权只发送 `deployment=shared-cookie`，省略凭证模式，不签发或兑换 Ticket。必须显式指定部署方式。
 
-静态校验无法证明不同进程是否共享同一 Redis 数据范围、Auth 命名空间或 Cookie，也无法判断远端中心是否支持新流程。`DeploymentConfig.NewBrowserClient` 为模式一装配共享会话，模式二自动建立关联终端，模式三在 HTTP 兑换后自动建立独立会话并可映射账号。
+静态校验无法证明不同进程是否共享同一 Redis 数据范围、Auth 命名空间或 Cookie，也无法判断远端中心是否支持新流程。`DeploymentConfig.NewBrowserClient` 为模式一装配共享会话，轻量模式二复用中心令牌，完整模式二建立关联终端，模式三在 HTTP 兑换后自动建立独立会话并可映射账号。
 
 `SessionBackend` 只负责 `Resolve`、`Create`、`Revoke`，与 Cookie 和业务用户名密码验证分离。无有效会话时 `Resolve` 返回 `nil, nil`，存储故障必须返回错误。`SessionInfo` 的 Token 和 `SessionRevoke` 的 Token 不参与 JSON 序列化。
 
-`SessionGrant` 提供中心主体、登录生命周期、应用和期限契约。内置后端在子会话记录中保存授权快照。模式二的 Ticket 记录携带该关联，本地兑换时复查中心登录。模式三通过 HTTP 返回应用、中心登录关联与授权截止时间，应用按关联处理中心签名通知。普通兑换响应不增加这些字段。
+`SessionGrant` 提供中心主体、登录生命周期、应用和期限契约。完整会话后端在子会话记录中保存授权快照。模式二的 Ticket 记录携带该关联，本地兑换时复查中心登录。轻量模式二只在成功消费后解出共享 UUID，补充钩子和浏览器回调结果均不包含该令牌。模式三通过 HTTP 返回应用、中心登录关联与授权截止时间，应用按关联处理中心签名通知。普通兑换响应不增加这些字段。
 
 ## 验证范围
 

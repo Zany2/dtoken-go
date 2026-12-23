@@ -55,7 +55,7 @@ type SessionInfo struct {
 	Device string
 	// DeviceID identifies the local terminal, not the center lifecycle. DeviceID 标识本地终端，不代替中心生命周期。
 	DeviceID string
-	// ExpiresAt is the absolute local deadline; zero denotes no fixed deadline. ExpiresAt 是本地绝对截止时间，零值表示无固定期限。
+	// ExpiresAt is the known absolute deadline, or zero for lookups relying solely on storage TTL. ExpiresAt 是已知的绝对截止时间，仅依赖存储 TTL 的查询返回零值。
 	ExpiresAt time.Time
 	// ActiveExpiresAt is the idle deadline; zero denotes no idle deadline. ActiveExpiresAt 是活跃截止时间，零值表示无活跃期限。
 	ActiveExpiresAt time.Time

@@ -6,11 +6,160 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// TestManagedHTTPGlobalLogout confirms the existing logout scope before revoking either signed or UUID application sessions. TestManagedHTTPGlobalLogout 验证签名与 UUID 应用会话均先确认既有退出范围，再执行撤销。
+func TestManagedHTTPGlobalLogout(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		centerUUID, appUUID bool
+		scope               LogoutScope
+	}{
+		{"signed-center/signed-app", false, false, LogoutScopeBrowser},
+		{"uuid-center/signed-app", true, false, LogoutScopeBrowser},
+		{"signed-center/explicit-account", false, false, LogoutScopeAccount},
+		{"signed-center/uuid-app", false, true, LogoutScopeBrowser},
+		{"uuid-center/uuid-app", true, true, LogoutScopeBrowser},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			const centerOrigin = "https://center.test"
+			const appOrigin = "https://alpha.test"
+			app := Application{Deployment: DeploymentHTTP, ClientID: "alpha", SecretKey: "request-key",
+				CallbackURL: appOrigin + "/callback", LogoutCallbackURL: appOrigin + "/notify"}
+			registration, err := app.Registration()
+			if err != nil {
+				t.Fatal(err)
+			}
+			registration.BrowserLogout, registration.LogoutRedirectURI = true, appOrigin+"/done"
+
+			newCenter, cookie := NewCenterOptions, CookieOptions{SecretKey: "center-cookie", Secure: true}
+			if tc.centerUUID {
+				newCenter, cookie.SecretKey = NewIndependentCenterOptions, ""
+			}
+			opts, err := newCenter(SessionBackendOptions{Storage: NewMemoryStorage()}, cookie)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.LogoutOrigin, opts.Clients[app.ClientID] = centerOrigin, registration
+			var observed LogoutResult
+			opts.OnLogoutResult = func(_ *http.Request, result LogoutResult) { observed = result }
+			application := ApplicationOptions{ServerURL: centerOrigin, Storage: NewMemoryStorage(),
+				StateCookie: CookieOptions{SecretKey: "state-key"}}
+			if !tc.appUUID {
+				application.Cookie.SecretKey = "application-cookie"
+			}
+			browser, err := app.NewBrowserClient(application)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var deliveries atomic.Int32
+			opts.LogoutHTTPClient = &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				deliveries.Add(1)
+				w := httptest.NewRecorder()
+				ginTestHandler(browser.LogoutCallbackHandler())(w, r)
+				return w.Result(), nil
+			})}
+			server := NewServer(WithStorage(NewMemoryStorage()))
+			defer server.Close()
+			center, err := NewHTTPServerChecked(server, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Two logins of one account distinguish browser logout from account logout. 同账号两次登录用于区分浏览器退出与账号退出。
+			var logins, terminals []*SessionInfo
+			for range 2 {
+				login, err := opts.Sessions.Create(ctx, SessionCreate{LoginID: "alice"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				grant := &SessionGrant{Independent: true, ClientID: app.ClientID, CenterID: login.LoginID,
+					CenterSessionID: login.CenterSessionID, ExpiresAt: login.ExpiresAt}
+				terminal, err := browser.shared.Sessions.Create(ctx, SessionCreate{
+					LoginID: "local-alice", ClientID: app.ClientID, Grant: grant})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := server.registerClientSession(ctx, login.LoginID, app.ClientID, app.LogoutCallbackURL, grant, 0); err != nil {
+					t.Fatal(err)
+				}
+				logins, terminals = append(logins, login), append(terminals, terminal)
+			}
+			active := func(first, second bool) {
+				t.Helper()
+				for i, want := range []bool{first, second} {
+					login, err := opts.Sessions.Resolve(ctx, logins[i].Token)
+					if err != nil || (login != nil) != want {
+						t.Fatalf("center login %d active=%v, want %v: %v", i, login != nil, want, err)
+					}
+					terminal, err := browser.shared.Sessions.Resolve(ctx, terminals[i].Token)
+					if err != nil || (terminal != nil) != want {
+						t.Fatalf("application login %d active=%v, want %v: %v", i, terminal != nil, want, err)
+					}
+				}
+			}
+			localCookie := &http.Cookie{Name: browser.shared.Cookie.Name, Value: terminals[0].Token}
+			if !tc.appUUID {
+				localCookie = sharedTestCookie(browser.shared.Cookie, terminals[0].Token)
+			}
+			centerCookie := &http.Cookie{Name: opts.Cookie.Name, Value: logins[0].Token}
+			if !tc.centerUUID {
+				centerCookie = sharedTestCookie(opts.Cookie, logins[0].Token)
+			}
+
+			request := httptest.NewRequest(http.MethodPost, appOrigin+"/logout", nil)
+			request.Header.Set("Origin", appOrigin)
+			request.AddCookie(localCookie)
+			start := httptest.NewRecorder()
+			handler := browser.LogoutHandler(nil, true, "/done")
+			if tc.scope == LogoutScopeAccount {
+				handler = browser.ScopedLogoutHandler(tc.scope, "/done")
+			}
+			ginTestHandler(handler)(start, request)
+			target, err := start.Result().Location()
+			if err != nil || start.Code != http.StatusSeeOther || len(start.Result().Cookies()) != 0 {
+				t.Fatalf("logout initiation: %d %s: %v", start.Code, start.Body.String(), err)
+			}
+			if target.Query().Get(opts.Params.LogoutScope) != string(tc.scope) || target.Query().Get(opts.Params.Redirect) != appOrigin+"/done" {
+				t.Fatal("incorrect logout scope or return URL")
+			}
+			active(true, true)
+
+			request = httptest.NewRequest(http.MethodGet, target.String(), nil)
+			request.AddCookie(centerCookie)
+			confirmation := httptest.NewRecorder()
+			ginTestHandler(center.HandleLogout)(confirmation, request)
+			_, form, ok := strings.Cut(confirmation.Body.String(), `action="?`)
+			if confirmation.Code != http.StatusOK || !ok || len(confirmation.Result().Cookies()) != 0 || deliveries.Load() != 0 {
+				t.Fatalf("logout confirmation: %d %s", confirmation.Code, confirmation.Body.String())
+			}
+			active(true, true)
+
+			query, _, _ := strings.Cut(form, `"`)
+			request = httptest.NewRequest(http.MethodPost, centerOrigin+opts.Endpoints.Logout+"?"+html.UnescapeString(query), nil)
+			request.Header.Set("Origin", centerOrigin)
+			request.AddCookie(centerCookie)
+			completed := httptest.NewRecorder()
+			ginTestHandler(center.HandleLogout)(completed, request)
+			wantDeliveries := int32(2)
+			if tc.scope == LogoutScopeBrowser {
+				wantDeliveries = 1
+			}
+			if completed.Code != http.StatusSeeOther || completed.Header().Get("Location") != appOrigin+"/done" ||
+				observed.Stage != "complete" || observed.Scope != tc.scope || !observed.CenterRevoked || deliveries.Load() != wantDeliveries {
+				t.Fatalf("logout completion: %d %s, stage=%s, deliveries=%d", completed.Code, completed.Body.String(), observed.Stage, deliveries.Load())
+			}
+			active(false, tc.scope == LogoutScopeBrowser)
+		})
+	}
+}
 
 // TestScopedLogoutMixed exercises two browsers of one account across all three deployments. TestScopedLogoutMixed 覆盖同一账号在两个浏览器和三种部署间的分范围注销。
 func TestScopedLogoutMixed(t *testing.T) {
@@ -28,26 +177,34 @@ func TestScopedLogoutMixed(t *testing.T) {
 	opts.ReplayProtection = newReplayTestProtection(t, protocol)
 	opts.Params.LogoutScope = "exitScope"
 	opts.LogoutCallbackBestEffort = true
-	opts.Clients["portal"] = Client{SharedCookie: true, SecretKey: "portal-key", RedirectURIs: []string{sites["portal"] + "/callback"}}
+	opts.Clients["portal"] = Client{SharedCookie: true, SecretKey: "portal-key", AllowOrigins: []string{sites["portal"]}}
 	opts.Clients["store"] = Client{SharedStore: true, SecretKey: "store-key", RedirectURIs: []string{sites["store"] + "/callback"}}
 	opts.Clients["remote"] = Client{IndependentCallbackURL: notify, BrowserLogout: true, SecretKey: "remote-key", RedirectURIs: []string{sites["remote"] + "/callback"}}
+	const partner = "https://partner.test/notify"
+	opts.Clients["partner"] = Client{IndependentCallbackURL: partner, BrowserLogout: true, SecretKey: "partner-key", RedirectURIs: []string{"https://partner.test/callback"}}
 
 	var observed LogoutResult
 	opts.OnLogoutResult = func(_ *http.Request, r LogoutResult) { observed = r }
 	apps := map[string]*BrowserClient{}
-	var unavailable atomic.Bool
+	var unavailable, lostAck atomic.Bool
 	var deliveries atomic.Int32
 	opts.LogoutHTTPClient = &http.Client{Transport: logoutReviewTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
+		if r.URL.String() == partner {
+			if unavailable.Load() {
+				return nil, errors.New("private delivery error")
+			}
+			return httptest.NewRecorder().Result(), nil
+		}
 		if r.URL.String() != notify || r.Method != "POST" {
 			return nil, ErrInvalidCallbackURL
 		}
 		deliveries.Add(1)
-		if unavailable.Load() {
-			return nil, errors.New("private delivery error")
-		}
 		w := httptest.NewRecorder()
 		ginTestHandler(apps["remote"].LogoutCallbackHandler())(w, r)
+		if lostAck.Load() {
+			return nil, errors.New("private delivery error")
+		}
 		if r.Form.Get("exitScope") != string(LogoutScopeBrowser) && r.Form.Get("exitScope") != string(LogoutScopeAccount) {
 			return nil, ErrInvalidRequest
 		}
@@ -85,7 +242,11 @@ func TestScopedLogoutMixed(t *testing.T) {
 			})}
 		}
 		cfg.Client = client
-		apps[id], err = cfg.NewBrowserClient(BrowserClientOptions{CallbackURL: site + "/callback", PKCE: id != "portal", Storage: NewMemoryStorage(), StateCookie: CookieOptions{SecretKey: "state-" + id}})
+		options := BrowserClientOptions{Origin: site}
+		if id != "portal" {
+			options = BrowserClientOptions{CallbackURL: site + "/callback", PKCE: true, Storage: NewMemoryStorage(), StateCookie: CookieOptions{SecretKey: "state-" + id}}
+		}
+		apps[id], err = cfg.NewBrowserClient(options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,9 +272,6 @@ func TestScopedLogoutMixed(t *testing.T) {
 		}
 		r := httptest.NewRequest("GET", w.Header().Get("Location"), nil)
 		r.AddCookie(start.Result().Cookies()[0])
-		if id == "portal" {
-			r.AddCookie(p.cookies[id])
-		}
 		return r
 	}
 	visit := func(p *profile, id string) {
@@ -138,9 +296,8 @@ func TestScopedLogoutMixed(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := &profile{current, map[string]*http.Cookie{"portal": sharedTestCookie(opts.Cookie, current.Token)}}
-		for id := range sites {
-			visit(p, id)
-		}
+		visit(p, "store")
+		visit(p, "remote")
 		return p
 	}
 	active := func(p *profile, id string, want bool) {
@@ -234,6 +391,12 @@ func TestScopedLogoutMixed(t *testing.T) {
 	if err := server.RegisterClientChecked(&remote); err != nil {
 		t.Fatal(err)
 	}
+
+	// Deliver to one application while another is unavailable. 一个应用成功退出，另一个应用暂时无法接收通知。
+	grant := &SessionGrant{Independent: true, ClientID: "partner", CenterID: "alice", CenterSessionID: a.session.CenterSessionID, ExpiresAt: a.session.ExpiresAt}
+	if _, err := server.registerClientSession(ctx, "alice", "partner", partner, grant, 0); err != nil {
+		t.Fatal(err)
+	}
 	unavailable.Store(true)
 	retry := confirm(a, target)
 	atCenter(a, "POST", retry, origin, 500)
@@ -241,9 +404,31 @@ func TestScopedLogoutMixed(t *testing.T) {
 		t.Fatal("delivery failure reported as success")
 	}
 	active(a, "portal", true)
+	active(a, "remote", false)
+	active(b, "remote", true)
+	key := server.logoutRetryKey("alice", a.session.CenterSessionID, "remote")
+	if ttl, err := protocol.TTL(ctx, key); err != nil || ttl <= 0 || ttl > time.Until(a.session.ExpiresAt)+time.Second {
+		t.Fatalf("unexpected retry lifetime: %v %v", ttl, err)
+	}
+	if ticket(issue(b, "remote")) == "" {
+		t.Fatal("unrelated browser could not authorize")
+	}
 	atCenter(a, "POST", retry, origin, 401)
 	unavailable.Store(false)
-	out := atCenter(a, "POST", confirm(a, target), origin, 200)
+	recoverLogout := func(p *profile, scope LogoutScope, old string) string {
+		t.Helper()
+		r := issue(p, "remote")
+		if r.URL.String() == old || r.URL.Scheme+"://"+r.URL.Host+r.URL.Path != origin+opts.Endpoints.Logout ||
+			r.URL.Query().Get(opts.Params.LogoutScope) != string(scope) || ticket(r) != "" {
+			t.Fatal("expected a fresh confirmation for the original logout scope")
+		}
+		return confirm(p, r.URL.String())
+	}
+	fresh := recoverLogout(a, LogoutScopeBrowser, target)
+	active(a, "portal", true)
+	active(a, "remote", false)
+	atCenter(b, "POST", fresh, origin, 400)
+	out := atCenter(a, "POST", fresh, origin, 200)
 	if !observed.CenterRevoked || observed.Scope != LogoutScopeBrowser || observed.Stage != "complete" || len(out.Result().Cookies()) != 1 || deliveries.Load() != 2 {
 		t.Fatal("browser logout incomplete")
 	}
@@ -267,8 +452,14 @@ func TestScopedLogoutMixed(t *testing.T) {
 
 	c := login()
 	account := postApp(b, "remote", LogoutScopeAccount, "", 303)
-	atCenter(b, "POST", confirm(b, account), origin, 200)
-	if observed.Scope != LogoutScopeAccount || observed.Stage != "complete" || deliveries.Load() != 4 {
+	lostAck.Store(true)
+	atCenter(b, "POST", confirm(b, account), origin, 500)
+	lostAck.Store(false)
+	active(b, "remote", false)
+	active(c, "remote", false)
+	active(c, "portal", true)
+	atCenter(c, "POST", recoverLogout(c, LogoutScopeAccount, account), origin, 200)
+	if observed.Scope != LogoutScopeAccount || observed.Stage != "complete" || deliveries.Load() != 6 {
 		t.Fatal("account logout incomplete")
 	}
 	for id := range sites {
@@ -280,6 +471,57 @@ func TestScopedLogoutMixed(t *testing.T) {
 	}
 	if bindings, err := server.GetClientSessions(ctx, "alice"); err != nil || len(bindings) != 0 {
 		t.Fatal("account bindings remain")
+	}
+}
+
+// TestLogoutRetryNavigation preserves the center prefix and ignores unrelated or expired bindings. TestLogoutRetryNavigation 保留中心挂载前缀，忽略无关及过期绑定。
+func TestLogoutRetryNavigation(t *testing.T) {
+	ctx := context.Background()
+	server := NewServer(WithStorage(NewMemoryStorage()))
+	defer server.Close()
+	opts := DefaultHTTPOptions()
+	opts.LogoutOrigin = "https://center.test"
+	opts.Cookie.SecretKey = "cookie"
+	opts.Sessions = testSessionBackend(t, NewMemoryStorage(), "center")
+	opts.ReplayProtection = newReplayTestProtection(t, nil)
+	client := Client{ClientID: "alpha", SecretKey: "key", IndependentCallbackURL: "https://alpha.test/notify",
+		RedirectURIs: []string{"https://alpha.test/callback"}, LogoutRedirectURI: "https://alpha.test/done", BrowserLogout: true}
+	opts.Clients[client.ClientID] = client
+	h, err := NewHTTPServerChecked(server, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := ClientSession{LoginID: "alice", CenterSessionID: "one", ClientID: client.ClientID, GrantExpiresAt: time.Now().Add(time.Hour)}
+	expired := binding
+	expired.CenterSessionID, expired.GrantExpiresAt = "expired", time.Now().Add(-time.Minute)
+	result := LogoutResult{Scope: LogoutScopeBrowser, Notifications: &LogoutNotificationReport{Clients: []LogoutCallbackResult{{Attempts: 1}, {Attempts: 1}}}}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	h.recordLogoutRetry(canceled, []ClientSession{binding, expired}, &result)
+	if result.Cause != nil {
+		t.Fatal(result.Cause)
+	}
+	p := opts.Params
+	req := httptest.NewRequest(http.MethodPost, "/login", nil)
+	req.PostForm = url.Values{p.Back: {"/gateway" + opts.Endpoints.Authorize + "?login=1"}}
+	grant := &SessionGrant{Independent: true, CenterID: "alice", CenterSessionID: "one", ClientID: client.ClientID}
+	target, err := h.retryLogoutURL(req, &client, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Scheme+"://"+u.Host+u.Path != opts.LogoutOrigin+"/gateway"+opts.Endpoints.Logout ||
+		u.Query().Get(p.Redirect) != client.LogoutRedirectURI || u.Query().Get(p.LogoutScope) != string(LogoutScopeBrowser) {
+		t.Fatal("lost center prefix or application redirect")
+	}
+	if err := h.verifyRequest(ctx, u.Query(), actionScopedLogout, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{"expired", "new"} {
+		grant.CenterSessionID = link
+		if target, err := h.retryLogoutURL(req, &client, grant); err != nil || target != "" {
+			t.Fatalf("unexpected recovery for %s: %v", link, err)
+		}
 	}
 }
 

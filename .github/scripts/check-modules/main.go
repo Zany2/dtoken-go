@@ -32,7 +32,7 @@ func checkModules(selected []string) error {
 			return err
 		}
 		if len(selected) == 0 {
-			selected = []string{"sso", "sso/storage/redis"}
+			selected = []string{"sso", "tests/sso_redis"}
 		}
 	} else {
 		// Resolve checkout replacements before disabling the workspace. 关闭工作区前解析源码替换路径。
@@ -118,11 +118,11 @@ func checkModules(selected []string) error {
 	return nil
 }
 
-// ssoModuleEntries verifies the four local release modules without invoking workspace discovery. ssoModuleEntries 校验四个本地发布模块，不调用工作区发现。
+// ssoModuleEntries verifies the release and test modules without invoking workspace discovery. ssoModuleEntries 校验本地发布及测试模块，不调用工作区发现。
 func ssoModuleEntries(root string) ([]string, error) {
 	const base = "github.com/Zany2/dtoken-go"
 	modules := make([]string, 0, 4)
-	for _, relative := range []string{".", "sso", "storage/redis", "sso/storage/redis"} {
+	for _, relative := range []string{".", "sso", "storage/redis", "tests/sso_redis"} {
 		directory := filepath.Join(root, filepath.FromSlash(relative))
 		data, err := os.ReadFile(filepath.Join(directory, "go.mod"))
 		if err != nil {

@@ -1,6 +1,6 @@
 # Single logout results, concurrency, and retries
 
-All managed deployments support browser and account logout via `ScopedLogoutHandler`. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+All managed deployments support browser logout via `ScopedLogoutHandler`. Full pattern two and pattern three support account logout. Patterns two and three also support local logout. Setting `LogoutOrigin` enables same-origin confirmation and rejects unscoped requests. See [scoped logout and mixed deployments](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
 
 The original account logout first notifies clients, then revokes center sessions and credentials, clears bindings and removes the center cookie. Notifications provide per-client results, bounded retries, an instance-wide concurrency limit, and an outcome observer. They do not implement background delivery or a persistent retry queue.
 
@@ -41,7 +41,7 @@ handler := sso.NewHTTPServer(server, options)
 | `LogoutCallbackRetryInterval` | 100 ms | Fixed delay before retrying temporary failures |
 | `LogoutCallbackTimeout` | 3 s | Per-attempt timeout including registration lookup, HTTP, and acknowledgement reading |
 
-Nonpositive values use defaults. The default remains one delivery, so upgrading does not enable extra attempts. Queue waits are outside the per-attempt timeout; configure a parent request Context deadline for a total budget. A custom `LogoutHTTPClient` timeout also applies. Retry delays release shared delivery slots. Total time can include queueing, multiple timeouts, and retry delays. One worker handles each target sequentially; successful targets are not retried within the same invocation.
+Nonpositive values use defaults. `DefaultHTTPOptions` uses one attempt. `NewIndependentCenterOptions` and `NewIndependentAuthOptions` set the limit to two attempts, allowing one retry for transient failures. Queue waits are outside the per-attempt timeout; configure a parent request Context deadline for a total budget. A custom `LogoutHTTPClient` timeout also applies. Retry delays release shared delivery slots. Total time can include queueing, multiple timeouts, and retry delays. One worker handles each target sequentially; successful targets are not retried within the same invocation.
 
 The concurrency bound applies to one `HTTPServer` instance. Reuse handlers and account for replica counts when planning overall load. It does not replace ingress rate limiting. Custom storage and transports should honor Context cancellation.
 
@@ -113,6 +113,12 @@ This is best-effort center completion with `app-b` still unconfirmed. Consumers 
 ## Lifecycle boundaries
 
 Strict mode stops before center logout if a target ultimately fails, retaining bindings and the center cookie for another request. Already successful client callbacks are not rolled back.
+
+If scoped logout stops after delivery attempts and before center revocation, the center records the original scope for each attempted pattern-three binding, including lost acknowledgements. The protocol key appends `sso:browser-logout:v1:<subject digest>:<login link digest>:retry:<client digest>` to the configured prefix and auth type. Its value is `browser` or `account`. It expires with the grant. Successful logout clears markers for unbounded custom grants. Marker write failures reach `OnLogoutResult`.
+
+With `LogoutOrigin` enabled, reusing a center login in pattern three adds one marker lookup before Ticket issuance. Routine application session checks are unchanged. A match opens a fresh confirmation link. Delivery restarts only after confirmation. Recovery uses the current application's registered `LogoutRedirectURI`, or returns JSON when none is registered. New center logins have independent links.
+
+Each center instance coordinates exchanges that register callbacks with final logout checks per account. Different accounts can run policy and enrichment hooks concurrently. Each account retains capacity checks before consumption and again on index writes. Network delivery runs outside the registration lock.
 
 Best-effort mode continues despite individual delivery failures and retains those failures in its report. Failure to load bindings or parent cancellation stops the remaining lifecycle. Application center-logout, credential invalidation, and cleanup errors are not ignored.
 

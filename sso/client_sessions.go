@@ -37,8 +37,8 @@ func (s *Server) updateClientSessions(ctx context.Context, loginID string, chang
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.clientSessionMu.Lock()
-	defer s.clientSessionMu.Unlock()
+	unlock := s.clientSessionMu.Lock(loginID)
+	defer unlock()
 
 	store, conditional := s.storage.(bindingStorage)
 	for attempt := 0; attempt < bindingWriteAttempts; attempt++ {

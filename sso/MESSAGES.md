@@ -22,7 +22,7 @@ opts.LoadUser = func(ctx context.Context, clientID, centerID string) (map[string
 }
 ```
 
-Use the session backend provided by `NewCenterOptions` or a custom backend implementing `CenterSessionResolver`. Each of `RegisterWithLogin`, `Register` and `Handler` mounts the center receiver. An application that only fetches profiles can omit `MessageURL` and its own receiver.
+Use a built-in backend or a custom `CenterSessionResolver`. With an Auth-backed center in any deployment, profile queries match the token digest against the account’s terminals and recheck the login and subject. Managed Ticket exchange also verifies the link. Ordinary application login checks skip this lookup. Each of `RegisterWithLogin`, `Register` and `Handler` mounts the center receiver. An application that only fetches profiles can omit `MessageURL` and its own receiver.
 
 ```go
 router.GET("/profile", browser.RequireLogin(), func(c *gin.Context) {

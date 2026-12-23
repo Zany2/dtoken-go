@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Zany2/dtoken-go/sso"
+	redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 )
 
 // TestRedisSSOFlow verifies the Redis SSO Flow scenario. TestRedisSSOFlow 验证对应的 Redis SSO 集成场景。
@@ -20,8 +21,12 @@ func TestRedisSSOFlow(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	server, err := NewServer(
-		redisURL,
+	store, err := redisstorage.NewStorage(redisURL)
+	if err != nil {
+		t.Fatal("cannot connect to the test Redis instance")
+	}
+	server := sso.NewServer(
+		sso.WithStorage(store), sso.WithStorageOwnership(true),
 		sso.WithKeyPrefix("dtoken:test:"+rand.Text()+":"),
 		sso.WithAuthType("sso:"),
 		sso.WithConfig(&sso.Config{
@@ -31,9 +36,6 @@ func TestRedisSSOFlow(t *testing.T) {
 			OAuth2CodeExpiration:    time.Minute,
 		}),
 	)
-	if err != nil {
-		t.Fatalf("NewServer() error = %v", err)
-	}
 
 	// Cleanup callbacks run in reverse order, so data is removed before closing Redis. 清理回调逆序执行，保证先清理数据再关闭 Redis。
 	t.Cleanup(func() {

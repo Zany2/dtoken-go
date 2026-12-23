@@ -100,10 +100,6 @@ func (h *HTTPServer) RegisterWithLogin(router *gin.Engine, centerURL string, pag
 	if target.RawQuery != "" || target.ForceQuery || strings.Contains(h.options.LoginPageURL, "#") {
 		return configError("LoginPageURL", "automatic login routes require a URL without query or fragment", nil)
 	}
-	// A second tab must send the session established by the first tab with its login POST. 第二个标签页提交登录表单时须携带首个标签页已建立的会话。
-	if !browserCookiePathMatches(target.EscapedPath(), h.options.Cookie.Path) {
-		return configError("LoginHandler.Cookie", "must cover the login form submission path", nil)
-	}
 
 	prefix := strings.TrimRight(base.EscapedPath(), "/")
 	routes := h.centerRoutes()
@@ -122,13 +118,13 @@ type BrowserRoutes struct {
 	Login string
 	// LoginReturnTo is the fixed local landing page after explicit login, defaulting to /. LoginReturnTo 是主动登录后的固定本地落地页，默认值为 /。
 	LoginReturnTo string
-	// ApplicationLogout revokes the local terminal via POST in patterns two and three. ApplicationLogout 在模式二、三通过 POST 退出本地终端。
+	// ApplicationLogout handles local logout via POST. Lightweight pattern two only clears the host cookie. ApplicationLogout 通过 POST 处理本地退出，轻量模式二仅清除本域 Cookie。
 	ApplicationLogout string
 	// ApplicationReturnTo is the local landing page after terminal logout, defaulting to /. ApplicationReturnTo 是终端退出后的本地落地页，默认值为 /。
 	ApplicationReturnTo string
 	// BrowserLogout starts confirmed browser logout via POST. BrowserLogout 通过 POST 发起当前浏览器退出确认。
 	BrowserLogout string
-	// AccountLogout starts confirmed account logout via POST. AccountLogout 通过 POST 发起账号全端退出确认。
+	// AccountLogout starts confirmed account logout via POST for full sessions in patterns two and three. AccountLogout 在使用完整会话的模式二、三通过 POST 发起账号全端退出确认。
 	AccountLogout string
 	// LogoutReturnTo is the registered local landing path for confirmed logout. LogoutReturnTo 是中心确认退出后已登记的本地落地路径。
 	LogoutReturnTo string
@@ -159,8 +155,13 @@ func (b *BrowserClient) RegisterRoutes(router *gin.Engine, options BrowserRoutes
 		return configError("BrowserRoutes", "a managed browser client is required", ErrBrowserConfig)
 	}
 	cfg := b.app.config
-	callback, _ := url.Parse(b.options.CallbackURL)
-	routes := []ginRoute{{http.MethodGet, callback.EscapedPath(), b.CallbackHandler(nil)}}
+	var routes []ginRoute
+	var callbackPath string
+	if b.shared.Deployment != DeploymentSharedCookie {
+		callback, _ := url.Parse(b.options.CallbackURL)
+		callbackPath = callback.Path
+		routes = append(routes, ginRoute{http.MethodGet, callback.EscapedPath(), b.CallbackHandler(nil)})
+	}
 	if options.Messages != nil {
 		handler, err := b.app.MessageHandler(*options.Messages)
 		if err != nil {
@@ -170,7 +171,7 @@ func (b *BrowserClient) RegisterRoutes(router *gin.Engine, options BrowserRoutes
 	}
 	if b.shared.Deployment == DeploymentHTTP {
 		notify, _ := url.Parse(cfg.LogoutCallbackURL)
-		if !sameURLOrigin(callback, notify) {
+		if browserRequestOrigin(b.origin) != normalizedHTTPOrigin(notify) {
 			return configError("LogoutCallbackURL", "automatic notification routes require the application origin", ErrInvalidCallbackURL)
 		}
 		routes = append(routes, ginRoute{http.MethodPost, notify.EscapedPath(), b.LogoutCallbackHandler()})
@@ -178,8 +179,11 @@ func (b *BrowserClient) RegisterRoutes(router *gin.Engine, options BrowserRoutes
 
 	if options.Login != "" {
 		loginPath, _ := literalRoutePath(options.Login)
-		if err := validateLanding("BrowserRoutes.LoginReturnTo", options.LoginReturnTo, callback.Path, loginPath); err != nil {
+		if err := validateLanding("BrowserRoutes.LoginReturnTo", options.LoginReturnTo, callbackPath, loginPath); err != nil {
 			return err
+		}
+		if b.shared.Deployment == DeploymentSharedCookie && sharedCookieDestination(b.shared.Cookie, b.origin+options.LoginReturnTo) == nil {
+			return configError("BrowserRoutes.LoginReturnTo", "must be covered by the shared cookie", ErrInvalidReturnTo)
 		}
 		routes = append(routes, ginRoute{http.MethodGet, options.Login, func(c *gin.Context) {
 			if err := b.BeginLogin(c, options.LoginReturnTo, nil); err != nil {
@@ -199,8 +203,11 @@ func (b *BrowserClient) RegisterRoutes(router *gin.Engine, options BrowserRoutes
 		if logout.path == "" {
 			continue
 		}
-		if logout.scope == LogoutScopeApplication && b.shared.Deployment == DeploymentSharedCookie {
-			return configError("BrowserRoutes.ApplicationLogout", "shared cookies do not support application logout", ErrLogoutScopeUnsupported)
+		if b.shared.Deployment == DeploymentSharedCookie && logout.scope != LogoutScopeBrowser {
+			return configError("BrowserRoutes", "shared cookies only support browser logout", ErrLogoutScopeUnsupported)
+		}
+		if logout.scope == LogoutScopeAccount && usesSharedTokens(b.shared.Sessions) {
+			return configError("BrowserRoutes.AccountLogout", "UUID sessions do not support account logout", ErrLogoutScopeUnsupported)
 		}
 		if logout.scope != LogoutScopeApplication && (!cfg.CheckSign || cfg.ReplayProtection == nil) {
 			return configError("BrowserRoutes", "confirmed logout requires signing and replay protection", ErrLogoutScopeUnsupported)
@@ -210,12 +217,12 @@ func (b *BrowserClient) RegisterRoutes(router *gin.Engine, options BrowserRoutes
 			if logout.scope == LogoutScopeApplication {
 				field = "BrowserRoutes.ApplicationReturnTo"
 			}
-			if err := validateLanding(field, logout.returnTo, callback.Path, ""); err != nil {
+			if err := validateLanding(field, logout.returnTo, callbackPath, ""); err != nil {
 				return err
 			}
 
 			// Confirmed logout returns only to a URL that can be registered at the center. 确认退出只允许返回中心可登记的地址。
-			if logout.scope != LogoutScopeApplication && !validConfigURL(callback.Scheme+"://"+callback.Host+logout.returnTo) {
+			if logout.scope != LogoutScopeApplication && !validConfigURL(b.origin+logout.returnTo) {
 				return configError("BrowserRoutes.LogoutReturnTo", "requires a registrable logout redirect", ErrInvalidReturnTo)
 			}
 		}

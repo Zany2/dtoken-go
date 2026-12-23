@@ -13,6 +13,58 @@ import (
 	"github.com/Zany2/dtoken-go/contract"
 )
 
+// recheckedSession changes the local backend's answer between creation and the final check. recheckedSession 模拟本地会话在创建与最后复查之间发生变化。
+type recheckedSession struct {
+	SessionBackend
+	token string
+	idle  time.Time
+}
+
+// Resolve simulates a mismatched token or a shorter idle deadline. Resolve 模拟令牌不匹配或活跃期限缩短。
+func (s recheckedSession) Resolve(ctx context.Context, token string) (*SessionInfo, error) {
+	info, err := s.SessionBackend.Resolve(ctx, token)
+	if info != nil {
+		info.Token, info.ActiveExpiresAt = s.token, s.idle
+	}
+	return info, err
+}
+
+// TestIndependentTerminalRecheck verifies the last local read before publishing a cookie. TestIndependentTerminalRecheck 验证写入 Cookie 前最后一次本地复查。
+func TestIndependentTerminalRecheck(t *testing.T) {
+	for _, tc := range []struct {
+		name, token string
+		idle        time.Duration
+		want        error
+	}{
+		{"mismatch", "different", time.Minute, ErrSharedSession},
+		{"expired", "", -time.Minute, ErrSessionRevoked},
+		{"shorter", "", time.Minute, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := recheckedSession{SessionBackend: testSessionBackend(t, NewMemoryStorage(), "app"), token: tc.token, idle: time.Now().Add(tc.idle)}
+			browser := &BrowserClient{
+				app:    &ClientApp{config: ClientConfig{ClientID: "alpha"}},
+				shared: &DeploymentConfig{Deployment: DeploymentHTTP, Sessions: local, Cookie: CookieOptions{Name: "site", SecretKey: "test-key", MaxAge: time.Hour}},
+			}
+			grant := &SessionGrant{Independent: true, ClientID: "alpha", CenterID: "alice", CenterSessionID: "first", ExpiresAt: time.Now().Add(time.Hour)}
+			result := &BrowserLoginResult{ExpiresAt: grant.ExpiresAt, Identity: TicketExchangeResult{LoginID: "alice", CenterID: "alice", Grant: grant}}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "https://alpha.test/callback", nil)
+			err := browser.establishTerminal(ginTestContext(w, r), result)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("recheck returned %v, want %v", err, tc.want)
+			}
+			cookies := w.Result().Cookies()
+			if err != nil && len(cookies) != 0 {
+				t.Fatal("failed recheck published a cookie")
+			}
+			if err == nil && (len(cookies) != 1 || !result.ExpiresAt.Equal(local.idle)) {
+				t.Fatal("cookie ignored the updated idle deadline")
+			}
+		})
+	}
+}
+
 // TestIndependentSessions checks HTTP exchange, identity mapping and login-scoped notifications. TestIndependentSessions 检查 HTTP 兑换、身份映射及按中心登录关联的通知。
 func TestIndependentSessions(t *testing.T) {
 	const callback = "https://alpha.test/sso/callback"
@@ -223,6 +275,81 @@ func TestIndependentSessions(t *testing.T) {
 	reject(issue(fifth), ErrBrowserExchange)
 	if links, err := server.GetClientSessions(ctx, "alice"); err != nil || len(links) != 0 {
 		t.Fatalf("revoked login left a callback binding: %+v %v", links, err)
+	}
+}
+
+// TestIndependentExchangeAccounts allows another account to finish while the first exchange awaits enrichment. TestIndependentExchangeAccounts 验证首个账号等待补充信息时其他账号仍可完成兑换。
+func TestIndependentExchangeAccounts(t *testing.T) {
+	const callback = "https://alpha.test/callback"
+	const notify = "https://alpha.test/notify"
+	server := NewServer(WithStorage(NewMemoryStorage()))
+	defer server.Close()
+	opts := DefaultHTTPOptions()
+	opts.Cookie.SecretKey = "center-cookie"
+	opts.Sessions = testSessionBackend(t, NewMemoryStorage(), "center")
+	opts.Clients["alpha"] = Client{SecretKey: "request-key", IndependentCallbackURL: notify, RedirectURIs: []string{callback}}
+	opts.ReplayProtection = newReplayTestProtection(t, nil)
+	opts.MaxRegisteredClient = 1
+	entered, release := make(chan struct{}), make(chan struct{})
+	opts.ExchangeEnricher = func(ctx context.Context, _ string, result *TicketExchangeResult) error {
+		if result.LoginID == "alice" {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	center, err := NewHTTPServerChecked(server, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	exchange := func(id string) <-chan error {
+		t.Helper()
+		login, err := opts.Sessions.Create(ctx, SessionCreate{LoginID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := &SessionGrant{Independent: true, ClientID: "alpha", CenterID: id, CenterSessionID: login.CenterSessionID, ExpiresAt: login.ExpiresAt}
+		ticket, err := server.generateTicket(ctx, "alpha", id, callback, nil, nil, OneTimeCredentialOptions{}, grant, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := opts.Params
+		values := url.Values{p.Client: {"alpha"}, p.Redirect: {callback}, p.Callback: {notify}, p.Ticket: {ticket.Ticket}, p.Mode: {string(ModeTicket)}}
+		values = opts.ReplayProtection.stamp(values, p, ActionToken)
+		values = NewSignerWithParams("request-key", p).AttachSign(values)
+		r := httptest.NewRequest(http.MethodPost, opts.Endpoints.Token, strings.NewReader(values.Encode())).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		done := make(chan error, 1)
+		go func() {
+			_, err := center.exchangeRequest(r)
+			done <- err
+		}()
+		return done
+	}
+	first := exchange("alice")
+	select {
+	case <-entered:
+	case err := <-first:
+		t.Fatalf("first exchange skipped enrichment: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second := exchange("bob")
+	err = <-second
+	close(release)
+	if firstErr := <-first; firstErr != nil || err != nil {
+		t.Fatalf("independent exchanges: alice=%v bob=%v", firstErr, err)
+	}
+	for _, id := range []string{"alice", "bob"} {
+		if bindings, err := server.GetClientSessions(ctx, id); err != nil || len(bindings) != 1 || bindings[0].LoginID != id {
+			t.Fatalf("wrong bindings for %s: %v", id, err)
+		}
 	}
 }
 

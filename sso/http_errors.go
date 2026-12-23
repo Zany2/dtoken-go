@@ -48,6 +48,7 @@ var protocolErrors = []struct {
 	{ErrOAuth2CodeExpired, http.StatusBadRequest},
 	{ErrLogoutScopeUnsupported, http.StatusConflict},
 	{ErrLogoutTargetsChanged, http.StatusConflict},
+	{ErrSharedLoginLoop, http.StatusConflict},
 	{ErrModeUnsupported, http.StatusBadRequest},
 	{ErrStorageCapabilityUnsupported, http.StatusBadRequest},
 	{ErrInvalidCallbackURL, http.StatusBadRequest},

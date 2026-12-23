@@ -70,7 +70,11 @@ Expired or replayed requests return HTTP 401; missing, duplicate, or incorrect o
 
 ## Login round trips and retries
 
-An unauthenticated authorization visit validates the signature and timestamp without claiming the nonce. After login, the original URL can be used once: the center claims its nonce before credential issuance and `AuthorizationExtra`. Reusing it is rejected. If login exceeds the clock window, restart authorization from the application. Protected authorization URLs must not be cached as permanent login entry points.
+An unauthenticated visit to the authorization endpoint checks the signature and timestamp without claiming the nonce. With the built-in login form, pattern one, pattern two with a shared UUID and pattern three claim the authorization nonce during the login POST. On success, a 303 takes the browser directly to the business page or application callback. Full pattern two still returns to the authorization endpoint. Both paths claim the nonce before policy evaluation, `AuthorizationExtra` or credential issuance.
+
+With replay protection enabled, `LoginHandler` checks the authorization nonce before authentication. A rejected password allows a retry. With an Auth-backed center in any of the three patterns, the center claims the authorization nonce after verifying credentials, checks application policy and only then starts the engine login. A denial or policy failure leaves existing terminals intact. This path needs only the authorization nonce. Restart from the application if the engine write fails.
+
+Other backends also claim a separate `:login` marker before session creation with the same retention period as the authorization nonce. If creation fails without returning a session, the center attempts to remove the form marker. A claimed authorization nonce cannot be reused. Restart from the application after expiration or authorization failure.
 
 Other requests claim the nonce before business processing; business failures do not roll it back. Call `AuthURL`, `SignoutURL`, `ExchangeCredential`, `Introspect`, `UserInfo`, or `Revoke` again to generate a new request. Replaying a cached URL or body still fails. A fresh nonce cannot restore a consumed Ticket/Code; restart login if its exchange response was lost.
 

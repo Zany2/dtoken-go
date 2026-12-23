@@ -1,6 +1,6 @@
 # Redis replica lifecycle acceptance
 
-[中文](REPLICAS_zh.md) · [Adapter](README.md) · [Release checklist](../../RELEASE_CHECKLIST.md)
+[中文](REPLICAS_zh.md) · [Redis setup](../../sso/README.md) · [Release checklist](../../sso/RELEASE_CHECKLIST.md)
 
 These integration tests use live Redis, independent connection pools and separate Server/ClientApp/BrowserClient instances. Actual HTTP handlers run through in-process transport without listening. They verify shared-storage semantics, not separate operating-system processes, a real browser or a Redis cluster.
 
@@ -15,7 +15,7 @@ These integration tests use live Redis, independent connection pools and separat
 | `TestRedisReplicasConditionalWrite` | Two connections distinguish empty and missing values, replace with an expiry, reject stale deletion and delete a matching value |
 | `TestRedisReplicasBindingIndex` | Two centers register eight clients concurrently. Renewal at the same URL during delivery causes a cleanup conflict, preserving bindings until a fresh logout completes |
 
-Center/application sessions in the logout test are application-owned Redis markers deleted by actual CenterLogout and callback hooks to verify composition order. Full Auth token and browser session behavior remains covered by the [deployment example](../../../examples/sso_deployment/README.md). Failures close client connections or return 503; tests do not stop Redis or cover partitions, persistence loss or failover.
+Center/application sessions in the logout test are application-owned Redis markers deleted by actual CenterLogout and callback hooks to verify composition order. Full Auth token and browser session behavior remains covered by the [deployment example](../../examples/sso_deployment/README.md). Failures close client connections or return 503; tests do not stop Redis or cover partitions, persistence loss or failover.
 
 ## Running
 
@@ -23,8 +23,8 @@ Prepare Redis 6.2+ with `GETDEL` and allow the test connections to use `WATCH`, 
 
 ```powershell
 $env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'
-go test ./sso/storage/redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
-go test -race ./sso/storage/redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
+go test ./tests/sso_redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
+go test -race ./tests/sso_redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
 ```
 
 Use a test instance. Missing configuration explicitly skips integration; configured but unreachable Redis fails. Connection errors omit raw Redis URLs to avoid logging credentials. Use the workspace Go version and a supported race toolchain.

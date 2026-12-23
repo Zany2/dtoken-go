@@ -18,7 +18,7 @@ func (h *HTTPServer) exchangeRequest(r *http.Request) (*TicketExchangeResult, er
 }
 
 // exchangeRequestWithSessions keeps local and HTTP resolvers separate. exchangeRequestWithSessions 隔离本地和 HTTP 兑换的中心查询。
-func (h *HTTPServer) exchangeRequestWithSessions(r *http.Request, centers CenterSessionResolver, remote bool) (*TicketExchangeResult, error) {
+func (h *HTTPServer) exchangeRequestWithSessions(r *http.Request, centers SessionBackend, remote bool) (*TicketExchangeResult, error) {
 	if err := h.initializationError(); err != nil {
 		return nil, err
 	}
@@ -43,8 +43,8 @@ func (h *HTTPServer) exchangeRequestWithSessions(r *http.Request, centers Center
 		return nil, err
 	}
 	core.centers = centers
-	if remote && h.options.CheckSign && h.options.EnableSLO {
-		core.httpCenters, _ = h.options.Sessions.(CenterSessionResolver)
+	if remote && h.options.CheckSign && h.options.EnableSLO && canResolveCenter(h.options.Sessions) {
+		core.httpCenters = h.options.Sessions
 	}
 	return core.exchangeCredential(r.Context(), r.Form)
 }

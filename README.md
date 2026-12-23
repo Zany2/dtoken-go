@@ -68,7 +68,7 @@ go get github.com/Zany2/dtoken-go/integrations/gin
 
 The root module includes Auth, public contracts, the internal engine, basic components, shared HTTP support, and the Nonce, OAuth2, Ticket, and ShortKey packages. These capabilities are composed independently but released with the root module.
 
-Framework integrations, Redis storage, MsgPack, JSON v2, GoFrame logging, SSO, and SSO Redis storage use separate modules; add them as needed. Package paths and some APIs have changed from the previous directory structure. See the [migration guide](docs/design/module-migration.md) for upgrade steps and release version conventions.
+Framework integrations, Redis storage, MsgPack, JSON v2, GoFrame logging and SSO use separate modules. Add them as needed. Package paths and some APIs have changed from the previous directory structure. See the [migration guide](docs/design/module-migration.md) for upgrade steps and release version conventions.
 
 ## 5-Minute Quick Start
 
@@ -323,7 +323,7 @@ Maintainers can start with [architecture](docs/design/architecture.md), then use
 - [OAuth2](docs/guide/security/oauth2.md)
 - [Ticket, ShortKey, And Advanced Capabilities](docs/guide/security/advanced-features.md)
 - [SSO](sso/README.md)
-- [SSO Redis Storage](sso/storage/redis/README.md)
+- [SSO Redis Storage](sso/README.md#redis-storage)
 - [SSO Testing](sso/TESTING.md)
 - [Refresh Token](docs/guide/security/refresh-token.md)
 - [Root API Reference](docs/api/dtoken.md)

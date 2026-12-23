@@ -14,9 +14,9 @@
 
 ## Activation / 生效方式
 
-Merge the templates and Dependabot configuration into the repository's default branch. CI runs on pushes to `main`, `develop`, and `architecture-refactor`, on pull requests, and through manual dispatch. It reads the Go version and module list from `go.work`, enabling `jsonv2` for its codec module.
+Merge the templates and Dependabot configuration into the repository's default branch. CI runs on pushes to `main` and `develop`, on pull requests, and through manual dispatch. Task branches are checked through pull requests or manual dispatch. It reads the Go version and module list from `go.work`, enabling `jsonv2` for its codec module. See [branch naming](CONTRIBUTING.md#branch-naming--分支命名) for branch conventions.
 
-将模板与 Dependabot 配置合并到仓库默认分支后生效。CI 在推送到 `main`、`develop`、`architecture-refactor`，提交 PR 或手动触发时执行。工作流从 `go.work` 读取 Go 版本和模块列表，为 JSON v2 编解码模块启用实验特性。
+将模板与 Dependabot 配置合并到仓库默认分支后生效。CI 在推送到 `main`、`develop`，提交 PR 或手动触发时执行，任务分支通过 PR 或手动触发检查。工作流从 `go.work` 读取 Go 版本和模块列表，为 JSON v2 编解码模块启用实验特性。分支约定见[分支命名](CONTRIBUTING.md#branch-naming--分支命名)。
 
 Dependabot checks all module directory groups weekly, limits Go update PRs to five and Actions update PRs to three, and groups minor/patch Go updates. Repository-internal module versions remain coordinated by releases. Review update PRs using the same compatibility checks as other changes.
 
@@ -50,20 +50,20 @@ Manual CI accepts `root_version` and `gin_version` together to check published m
 
 手动 CI 可同时填写 `root_version` 与 `gin_version` 检查发布模块；再填写 `sso_version` 时加入 SSO 使用方，省略则保持原来的双模块检查。请求的版本均须非空，依赖解析后仍须精确选中。常规使用方步骤使用当前源码并包含 SSO。范围和命令见 [SSO 升级指南](../sso/MIGRATION_zh.md)。
 
-The workspace job also race-checks SSO, its Redis adapter and all five SSO examples. Redis integration runs separately with the service URL configured and now enables race detection for the SSO Redis adapter, including replica lifecycle scenarios. The general race step still runs without live Redis. Documentation compilation now includes both SSO configuration guides. None of these additions establishes a passing result until CI or the documented commands actually run.
+The workspace job also race-checks SSO, its Redis tests and all five SSO examples. Redis integration runs separately with the service URL configured and now enables race detection for SSO Redis tests, including replica lifecycle scenarios. The general race step still runs without live Redis. Documentation compilation now includes both SSO configuration guides. None of these additions establishes a passing result until CI or the documented commands actually run.
 
-工作区任务还对 SSO、其 Redis 适配器及全部五个 SSO 示例执行竞态检查。真实 Redis 集成在单独配置服务地址的步骤执行，并为 SSO Redis 适配器启用竞态检测，覆盖多副本生命周期；通用竞态步骤仍不连接真实 Redis。文档编译已纳入中英文 SSO 配置指南。这些入口需要实际运行后才能记录通过结果。
+工作区任务还对 SSO、Redis 集成测试及全部五个 SSO 示例执行竞态检查。真实 Redis 集成在单独配置服务地址的步骤执行，并为 SSO Redis 测试启用竞态检测，覆盖多副本生命周期；通用竞态步骤仍不连接真实 Redis。文档编译已纳入中英文 SSO 配置指南。这些入口需要实际运行后才能记录通过结果。
 
 ## SSO release verification / SSO 发布验证
 
-`ci.yml` adds `SSO minimum Go (sso)` and `SSO minimum Go (sso/storage/redis)`, reading each module's go.mod with workspace and automatic toolchain upgrades disabled. The `check-modules -sso` discovery path reads only the four release manifests, avoiding the newer go.work requirement. The SSO matrix entry also runs the dedicated source consumer.
+`ci.yml` adds `SSO minimum Go (sso)` and `SSO minimum Go (tests/sso_redis)`, reading each module's go.mod with workspace and automatic toolchain upgrades disabled. The `check-modules -sso` discovery path reads only the three dependency manifests and the Redis test manifest, avoiding the newer go.work requirement. The SSO matrix entry also runs the dedicated source consumer.
 
-`ci.yml` 新增两个 SSO 最低 Go 检查，分别读取 SSO 和 SSO Redis 的 go.mod，关闭工作区及自动工具链升级。`check-modules -sso` 仅读取四个发布模块的清单，避免加载版本更高的 go.work；SSO 矩阵项还运行专用源码消费者。
+`ci.yml` 新增两个 SSO 最低 Go 检查，分别读取 SSO 和 Redis 测试模块的 go.mod，关闭工作区及自动工具链升级。`check-modules -sso` 仅读取三个发布模块和 Redis 测试模块的清单，避免加载版本更高的 go.work；SSO 矩阵项还运行专用源码消费者。
 
-[scripts/check-sso-consumer.sh](scripts/check-sso-consumer.sh) accepts zero arguments for local sources, or four exact versions in root / SSO / storage Redis / SSO Redis order. It verifies selected versions without replacements in published mode and runs public consumer fixtures with vet and race detection. It does not connect to Redis or start a listener; dependencies may be downloaded.
+[scripts/check-sso-consumer.sh](scripts/check-sso-consumer.sh) accepts zero arguments for local sources, or three exact versions in root / SSO / storage Redis order. It verifies selected versions without replacements in published mode and runs public consumer fixtures with vet and race detection. It does not connect to Redis or start a listener; dependencies may be downloaded.
 
-专用消费者脚本接受零参数（当前源码）或按根模块／SSO／通用 Redis／SSO Redis 顺序传入四个精确版本。发布模式不加源码替换并检查实际选中版本，随后运行公开使用方的 vet 和竞态回归。它不连接 Redis、不监听端口，但可能下载依赖。
+专用消费者脚本接受零参数（当前源码）或按根模块／SSO／通用 Redis 顺序传入三个精确版本。发布模式不加源码替换并检查实际选中版本，随后运行公开使用方的 vet 和竞态回归。它不连接 Redis、不监听端口，但可能下载依赖。
 
-[workflows/sso-release.yml](workflows/sso-release.yml) provides a manual-only published check with four required versions, independent of Gin. It never publishes or tags. Fixtures come from the selected workflow ref and require its current public API; use compatible release versions. Existing general consumer invocations remain unchanged. All new execution results are pending; see [SSO release acceptance](../sso/RELEASE_CHECKLIST.md).
+[workflows/sso-release.yml](workflows/sso-release.yml) provides a manual-only published check with three required versions, independent of Gin. It never publishes or tags. Fixtures come from the selected workflow ref and require its current public API; use compatible release versions. Existing general consumer invocations remain unchanged. All new execution results are pending; see [SSO release acceptance](../sso/RELEASE_CHECKLIST.md).
 
-独立手动工作流要求填写四个版本，不依赖 Gin，不创建标签或发布。验收源码来自所选工作流 ref，并要求对应的当前公开 API，应选择兼容版本。原通用消费者调用方式保持不变。新增运行结果均待确认，见 [SSO 发布验收](../sso/RELEASE_CHECKLIST_zh.md)。
+独立手动工作流要求填写三个版本，不依赖 Gin，不创建标签或发布。验收源码来自所选工作流 ref，并要求对应的当前公开 API，应选择兼容版本。原通用消费者调用方式保持不变。新增运行结果均待确认，见 [SSO 发布验收](../sso/RELEASE_CHECKLIST_zh.md)。

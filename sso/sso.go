@@ -16,6 +16,7 @@ import (
 	"time"
 
 	adapter "github.com/Zany2/dtoken-go/contract"
+	"github.com/Zany2/dtoken-go/internal/utils"
 )
 
 var (
@@ -166,7 +167,7 @@ type Client struct {
 	Name string `json:"name,omitempty"`
 	// RedirectURIs stores allowed callback URIs. RedirectURIs 存储允许的回调地址。
 	RedirectURIs []string `json:"redirectUris,omitempty"`
-	// AllowOrigins stores allowed front-end origins for future browser flows. AllowOrigins 存储预留给浏览器流程的前端来源。
+	// AllowOrigins lists trusted application origins, including shared-cookie return destinations. AllowOrigins 列出可信应用来源，包括模式一的直跳目标。
 	AllowOrigins []string `json:"allowOrigins,omitempty"`
 	// Modes stores allowed SSO modes; empty means ticket mode only. Modes 存储允许的 SSO 模式，空值表示仅允许 Ticket 模式。
 	Modes []Mode `json:"modes,omitempty"`
@@ -329,9 +330,9 @@ type Server struct {
 	serializer              adapter.Codec   // serializer encodes clients and credentials before storage. serializer 在存储前编解码客户端和凭证。
 	// credentialConsumeMu serializes non-atomic one-time credential consumption. credentialConsumeMu 串行化非原子存储的一次性凭证消费。
 	credentialConsumeMu sync.Mutex
-	clientSessionMu     sync.Mutex // clientSessionMu serializes local client-session index updates. clientSessionMu 串行化当前实例的客户端会话索引更新。
-	closeOnce           sync.Once  // closeOnce makes Server.Close idempotent. closeOnce 确保 Server.Close 幂等。
-	closeErr            error      // closeErr stores the first storage close error. closeErr 存储首次关闭存储时的错误。
+	clientSessionMu     utils.KeyedMutex // Serialize local client-session index updates per account. 按账号串行更新本实例的客户端会话索引。
+	closeOnce           sync.Once        // closeOnce makes Server.Close idempotent. closeOnce 确保 Server.Close 幂等。
+	closeErr            error            // closeErr stores the first storage close error. closeErr 存储首次关闭存储时的错误。
 }
 
 // NewDefaultServer creates SSO server with default config. NewDefaultServer 使用默认配置创建 SSO 服务端。
@@ -353,7 +354,7 @@ func newServerWithConfig(authType, prefix string, storage adapter.Storage, seria
 		storage = NewMemoryStorage()
 		storageOwned = true
 	}
-	if serializer == nil {
+	if utils.IsNil(serializer) {
 		serializer = JSONCodec{}
 	}
 	ticketExpiration := cfg.TicketExpiration
@@ -439,11 +440,11 @@ func (s *Server) GenerateTicketWithTimeout(ctx context.Context, clientID, loginI
 
 // GenerateTicketWithOptions issues a one-time credential with lifetime and PKCE policy. GenerateTicketWithOptions 按有效期与 PKCE 策略签发一次性凭证。
 func (s *Server) GenerateTicketWithOptions(ctx context.Context, clientID, loginID, redirectURI string, scopes []string, extra map[string]any, options OneTimeCredentialOptions) (*Ticket, error) {
-	return s.generateTicket(ctx, clientID, loginID, redirectURI, scopes, extra, options, nil)
+	return s.generateTicket(ctx, clientID, loginID, redirectURI, scopes, extra, options, nil, "")
 }
 
 // generateTicket accepts a session grant only from the authenticated center. generateTicket 仅从已认证中心接受会话授权。
-func (s *Server) generateTicket(ctx context.Context, clientID, loginID, redirectURI string, scopes []string, extra map[string]any, options OneTimeCredentialOptions, grant *SessionGrant) (*Ticket, error) {
+func (s *Server) generateTicket(ctx context.Context, clientID, loginID, redirectURI string, scopes []string, extra map[string]any, options OneTimeCredentialOptions, grant *SessionGrant, sharedToken string) (*Ticket, error) {
 	timeout := options.Timeout
 	if loginID == "" {
 		return nil, ErrUserIDEmpty
@@ -490,6 +491,18 @@ func (s *Server) generateTicket(ctx context.Context, clientID, loginID, redirect
 	if err != nil {
 		return nil, err
 	}
+	var sealedToken []byte
+	if sharedToken != "" {
+		if !client.SharedStore || !client.RequirePKCE || grant == nil || !validSharedToken(sharedToken) || sessionDigest(sharedToken) != grant.CenterSessionID {
+			return nil, ErrInvalidTicket
+		}
+		ticketValue = storeTicketPrefix + ticketValue
+		aead, err := storeTicketCipher(ticketValue)
+		if err != nil {
+			return nil, err
+		}
+		sealedToken = aead.Seal(nil, nil, []byte(sharedToken), []byte(clientID))
+	}
 	now := time.Now()
 	ticket := &Ticket{
 		Grant:               grant,
@@ -510,13 +523,13 @@ func (s *Server) generateTicket(ctx context.Context, clientID, loginID, redirect
 	}
 
 	// Persist the ticket with TTL so storage can expire unused callbacks automatically. 写入带 TTL 的 Ticket，让未使用回调自动过期。
-	if err = s.saveTicket(ctx, ticket); err != nil {
+	if err = s.saveTicketRecord(ctx, ticket, sealedToken); err != nil {
 		return nil, err
 	}
 	return ticket, nil
 }
 
-// ValidateTicket validates a ticket without consuming it. ValidateTicket 校验 Ticket 但不消费。
+// ValidateTicket checks protocol state without consuming the Ticket. Managed inspection and exchange also resolve the live center session. ValidateTicket 只读校验票据协议状态，托管查询和兑换还会核对中心会话。
 func (s *Server) ValidateTicket(ctx context.Context, ticketValue string) (*Ticket, error) {
 	// Read-only validation is useful for inspection pages and diagnostics. 只读校验适用于状态检查和诊断场景。
 	ticket, err := s.getTicket(ctx, ticketValue)
@@ -536,11 +549,15 @@ func (s *Server) ConsumeTicket(ctx context.Context, ticketValue, clientID, clien
 
 // ConsumeTicketWithVerifier verifies PKCE before one-time consumption; invalid proof leaves the credential intact. ConsumeTicketWithVerifier 在一次性消费前验证 PKCE，证明无效时保留凭证。
 func (s *Server) ConsumeTicketWithVerifier(ctx context.Context, ticketValue, clientID, clientSecret, redirectURI, verifier string) (*Ticket, error) {
-	return s.consumeTicket(ctx, ticketValue, clientID, clientSecret, redirectURI, verifier, nil, nil)
+	record, err := s.consumeTicket(ctx, ticketValue, clientID, clientSecret, redirectURI, verifier, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &record.Credential, nil
 }
 
 // consumeTicket selects the resolver allowed by the client's registered exchange channel. consumeTicket 按客户端登记的兑换通道选择中心会话查询。
-func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clientSecret, redirectURI, verifier string, centers, httpCenters CenterSessionResolver) (*Ticket, error) {
+func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clientSecret, redirectURI, verifier string, centers, httpCenters SessionBackend) (*storeTicketRecord, error) {
 	// Authenticate the target client before touching ticket state. 先认证目标客户端，避免无效客户端影响 Ticket 状态。
 	client, err := s.getClient(ctx, clientID)
 	if err != nil {
@@ -559,6 +576,9 @@ func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clien
 		}
 		centers = httpCenters
 	}
+	if !acceptsSessionClient(centers, client) {
+		return nil, ErrModeUnsupported
+	}
 
 	// Validate the binding before deleting anything so a bad request cannot destroy a valid ticket. 删除前先校验绑定关系，避免错误请求销毁有效 Ticket。
 	ticket, err := s.getTicket(ctx, ticketValue)
@@ -570,6 +590,7 @@ func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clien
 	}
 
 	key := s.getTicketKey(ticketValue)
+	var record *storeTicketRecord
 	if atomicStorage, ok := s.storage.(adapter.AtomicStorage); ok {
 		// Atomically take the validated ticket and revalidate the consumed payload. 原子获取已校验 Ticket，并再次校验实际消费载荷。
 		value, takeErr := atomicStorage.GetAndDelete(ctx, key)
@@ -579,10 +600,11 @@ func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clien
 		if value == nil {
 			return nil, ErrInvalidTicket
 		}
-		ticket, err = s.decodeTicket(value)
+		record, err = s.decodeTicket(value, ticketValue)
 		if err != nil {
 			return nil, err
 		}
+		ticket = &record.Credential
 		if err = s.checkTicketLogout(ctx, ticket); err != nil {
 			return nil, err
 		}
@@ -593,10 +615,11 @@ func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clien
 		// Serialize the ordinary Get/Delete fallback within this Server instance. 在当前 Server 实例内串行化普通 Get/Delete 回退流程。
 		s.credentialConsumeMu.Lock()
 		defer s.credentialConsumeMu.Unlock()
-		ticket, err = s.getTicket(ctx, ticketValue)
+		record, err = s.getTicketRecord(ctx, ticketValue)
 		if err != nil {
 			return nil, err
 		}
+		ticket = &record.Credential
 		if err = s.validateTicketExchange(ticket, clientID, redirectURI, verifier, client.RequirePKCE); err != nil {
 			return nil, err
 		}
@@ -616,7 +639,7 @@ func (s *Server) consumeTicket(ctx context.Context, ticketValue, clientID, clien
 
 	// Mark the returned payload as consumed for callers; the stored copy has already been removed. 返回给调用方时标记已消费，存储中的副本已经被删除。
 	ticket.Used = true
-	return ticket, nil
+	return record, nil
 }
 
 // validateTicketExchange validates ticket state and client binding before consumption. validateTicketExchange 在消费前校验 Ticket 状态和客户端绑定。
@@ -1118,8 +1141,8 @@ func (s *Server) ClearClientSessions(ctx context.Context, loginID string) error 
 	}
 
 	// Keep clear ordered with registrations on this server instance. 保证当前 Server 实例内清理与注册操作有序。
-	s.clientSessionMu.Lock()
-	defer s.clientSessionMu.Unlock()
+	unlock := s.clientSessionMu.Lock(loginID)
+	defer unlock()
 
 	return s.deleteClientSessionIndex(ctx, loginID)
 }
@@ -1129,9 +1152,19 @@ func (s *Server) getClientKey(clientID string) string {
 	return s.keyPrefix + s.authType + ClientKeySuffix + clientID
 }
 
+const storeTicketPrefix = "st2." // Distinguish standalone pattern-two Tickets from opaque hex Tickets. 区分轻量模式二票据和原有十六进制票据。
+
+// ticketStorageID keeps raw standalone pattern-two Tickets out of storage keys and payloads. ticketStorageID 避免轻量模式二的票据原文进入存储键和值。
+func ticketStorageID(value string) string {
+	if strings.HasPrefix(value, storeTicketPrefix) {
+		return storeTicketPrefix + sessionDigest(value)
+	}
+	return value
+}
+
 // getTicketKey builds the storage key for an SSO ticket. getTicketKey 构建 SSO Ticket 的存储键。
 func (s *Server) getTicketKey(ticket string) string {
-	return s.keyPrefix + s.authType + TicketKeySuffix + ticket
+	return s.keyPrefix + s.authType + TicketKeySuffix + ticketStorageID(ticket)
 }
 
 // getSharedTokenKey builds the storage key for an SSO shared token. getSharedTokenKey 构建 SSO 共享 Token 的存储键。
@@ -1199,7 +1232,18 @@ func (s *Server) getClient(ctx context.Context, clientID string) (*Client, error
 
 // saveTicket serializes and persists a ticket until its deadline. saveTicket 按截止时间序列化并保存 Ticket。
 func (s *Server) saveTicket(ctx context.Context, ticket *Ticket) error {
-	encodeData, err := s.serializer.Encode(ticket)
+	return s.saveTicketRecord(ctx, ticket, nil)
+}
+
+// saveTicketRecord preserves the ordinary wire format outside lightweight pattern two. saveTicketRecord 仅轻量模式二使用含密文的票据记录。
+func (s *Server) saveTicketRecord(ctx context.Context, ticket *Ticket, sealedToken []byte) error {
+	stored := *ticket
+	stored.Ticket = ticketStorageID(ticket.Ticket)
+	var record any = &stored
+	if strings.HasPrefix(ticket.Ticket, storeTicketPrefix) {
+		record = &storeTicketRecord{Credential: stored, SealedToken: sealedToken}
+	}
+	encodeData, err := s.serializer.Encode(record)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSerializeFailed, err)
 	}
@@ -1327,6 +1371,15 @@ func (s *Server) deleteClientSessionIndex(ctx context.Context, loginID string) e
 
 // getTicket loads and decodes a ticket by value. getTicket 根据票据值加载并解码 Ticket。
 func (s *Server) getTicket(ctx context.Context, ticketValue string) (*Ticket, error) {
+	record, err := s.getTicketRecord(ctx, ticketValue)
+	if err != nil {
+		return nil, err
+	}
+	return &record.Credential, nil
+}
+
+// getTicketRecord keeps the encrypted token outside the public Ticket type. getTicketRecord 将令牌密文与公开票据类型隔离。
+func (s *Server) getTicketRecord(ctx context.Context, ticketValue string) (*storeTicketRecord, error) {
 	if ticketValue == "" {
 		return nil, ErrInvalidTicket
 	}
@@ -1337,14 +1390,14 @@ func (s *Server) getTicket(ctx context.Context, ticketValue string) (*Ticket, er
 	if data == nil {
 		return nil, ErrInvalidTicket
 	}
-	ticket, err := s.decodeTicket(data)
+	record, err := s.decodeTicket(data, ticketValue)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkTicketLogout(ctx, ticket); err != nil {
+	if err := s.checkTicketLogout(ctx, &record.Credential); err != nil {
 		return nil, err
 	}
-	return ticket, nil
+	return record, nil
 }
 
 // getSharedToken loads and decodes a shared token by value. getSharedToken 根据 Token 值加载并解码共享 Token。
@@ -1414,16 +1467,24 @@ func (s *Server) getOAuth2Code(ctx context.Context, codeValue string) (*OAuth2Co
 }
 
 // decodeTicket converts a stored payload into a Ticket object. decodeTicket 将存储载荷转换为 Ticket 对象。
-func (s *Server) decodeTicket(value any) (*Ticket, error) {
+func (s *Server) decodeTicket(value any, ticketValue string) (*storeTicketRecord, error) {
 	rawData, err := toBytes(value)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrTypeConvert, err)
 	}
-	var ticket Ticket
-	if err = s.serializer.Decode(rawData, &ticket); err != nil {
+	var record storeTicketRecord
+	if strings.HasPrefix(ticketValue, storeTicketPrefix) {
+		if err = s.serializer.Decode(rawData, &record); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
+		}
+		if record.Credential.Ticket != ticketStorageID(ticketValue) || len(record.SealedToken) == 0 {
+			return nil, ErrInvalidTicket
+		}
+		record.Credential.Ticket = ticketValue
+	} else if err = s.serializer.Decode(rawData, &record.Credential); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSerializeFailed, err)
 	}
-	return &ticket, nil
+	return &record, nil
 }
 
 // decodeSharedToken converts a stored payload into a SharedToken object. decodeSharedToken 将存储载荷转换为 SharedToken 对象。

@@ -1,12 +1,16 @@
 # 浏览器客户端完整接入
 
-三种托管模式均可通过 `ScopedLogoutHandler` 选择当前浏览器或账号全端退出。模式二、三还支持单应用退出。中心配置 `LogoutOrigin` 后启用同源确认，并拒绝无范围的旧请求。见[分范围注销和混合部署](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
+三种托管模式均可通过 `ScopedLogoutHandler` 退出当前浏览器。模式二、三支持单应用退出，完整模式二和模式三还支持账号全端退出。中心配置 `LogoutOrigin` 后启用同源确认，并拒绝无范围的旧请求。见[分范围注销和混合部署](DEPLOYMENT_MODES_zh.md#分范围注销和混合部署)。
 
-模式三使用 `DeploymentHTTP` 和 `DeploymentConfig.NewBrowserClient`，登录与退出钩子传 nil。通过 `SharedSessionHandler` 或 `ResolveSession` 读取独立会话。必须挂载 `POST` 路由到 `browser.LogoutCallbackHandler()`，接收中心签名通知。见[独立存储示例](examples/independent/README_zh.md)。
+托管客户端调用 `LogoutHandler(nil, true, returnTo)` 会进入中心确认流程。模式一、轻量模式二和模式三默认退出当前浏览器，完整模式二默认退出账号全部终端。模式三使用签名 Cookie 或 UUID 时行为相同，账号全端退出请显式调用 `ScopedLogoutHandler(sso.LogoutScopeAccount, returnTo)`。
 
-模式二使用 `DeploymentSharedStore` 和 `DeploymentConfig.NewBrowserClient`，自动创建本应用终端。使用 `SharedSessionHandler` 或 `ResolveSession` 校验当前应用和中心登录，回调及退出钩子均传 nil。见[完整示例](examples/sharedstore/README_zh.md)。
+中心须配置 `LogoutOrigin`，应用须开启签名和防重放。模式三应用接入按登录关联撤销的回调后，须在中心登记 `BrowserLogout: true` 才能参与浏览器退出。确认及注销通知前保留本地会话和 Cookie。非空返回路径须与中心登记的 `LogoutRedirectURI` 匹配。
 
-模式一通过 `DeploymentConfig.NewBrowserClient` 复用中心会话，回调和退出分别使用 `CallbackHandler(nil)`、`LogoutHandler(nil, true, "/")`。见[模式一接入](DEPLOYMENT_MODES_zh.md)。以下示例面向需要凭证的应用。
+模式三使用 `DeploymentHTTP`。`Application.NewBrowserClient` 省略 `Sessions` 和 `Cookie.SecretKey` 时自动创建独立 UUID 后端。保留应用签名密钥和 `StateCookie.SecretKey`。使用底层 `DeploymentConfig.NewBrowserClient` 时，可显式传入 `NewIndependentBackend`，登录与退出钩子传 nil。通过 `SharedSessionHandler` 或 `ResolveSession` 读取独立会话。必须挂载 `POST` 路由到 `browser.LogoutCallbackHandler()`，接收中心签名通知。见[独立存储示例](examples/independent/README_zh.md)。
+
+模式二使用 `DeploymentSharedStore` 和 `DeploymentConfig.NewBrowserClient` 在本地兑换一次性 Ticket。轻量模式二要求站点互信，各域把同一个 UUID 写入各自的本域 Cookie，每次浏览器登录只保留一条共享会话。调用 `SharedSessionHandler`、`ResolveLoginID` 或 `ResolveSession` 只需一次 GET。本地退出仅清除本域 Cookie，浏览器退出经中心确认后撤销共享会话。完整模式二为各应用创建独立终端，可单独撤销。两种接入的登录及退出钩子均传 nil。见[完整示例](examples/sharedstore/README_zh.md)。
+
+[模式一](DEPLOYMENT_MODES_zh.md)调用 `DeploymentConfig.NewBrowserClient` 时传入 `BrowserClientOptions{Origin: "https://alpha.example.com"}`。中心直接跳回原页面，无需临时 Cookie 和登录回调。以下示例面向需要凭证的应用。
 
 同一套浏览器处理器支持跨域 HTTP 兑换和共享存储兑换：配置 `ClientApp` 的 `SharedStoreServer` 选择本地兑换，`UseHTTPCheck=true` 强制 HTTP。两种路径共用 state、PKCE、本地会话钩子及退出流程，见[部署方式](DEPLOYMENT_MODES_zh.md)。
 

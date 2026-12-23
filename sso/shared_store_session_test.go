@@ -196,7 +196,7 @@ func TestManagedStoreBoundaries(t *testing.T) {
 		t.Fatal("center lookup exposed bearer")
 	}
 	wrongSubject := &SessionGrant{ClientID: "alpha", CenterID: "bob", CenterSessionID: center.CenterSessionID}
-	if err := checkCenterGrant(ctx, resolver, wrongSubject, "alpha", "bob"); !errors.Is(err, ErrSharedSession) {
+	if err := checkCenterGrant(ctx, base.Sessions, wrongSubject, "alpha", "bob"); !errors.Is(err, ErrSharedSession) {
 		t.Fatalf("incorrect center subject: %v", err)
 	}
 
@@ -206,7 +206,7 @@ func TestManagedStoreBoundaries(t *testing.T) {
 		wrongSubject,
 		{ClientID: "alpha", CenterID: "alice", CenterSessionID: center.CenterSessionID, ExpiresAt: time.Now().Add(-time.Minute)},
 	} {
-		if err := checkCenterGrant(ctx, resolver, grant, "alpha", "alice"); err == nil {
+		if err := checkCenterGrant(ctx, base.Sessions, grant, "alpha", "alice"); err == nil {
 			t.Fatal("invalid grant accepted")
 		}
 	}

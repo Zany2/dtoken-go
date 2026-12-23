@@ -68,7 +68,7 @@ go get github.com/Zany2/dtoken-go/integrations/gin
 
 根模块包含 Auth、公共契约、内部引擎、基础组件、共享 HTTP 层，以及 Nonce、OAuth2、Ticket、ShortKey 能力包。能力包独立组合，但随根模块一起发布。
 
-框架集成、Redis 存储、MsgPack、JSON v2、GoFrame 日志、SSO 和 SSO Redis 存储使用独立模块，按需添加。旧目录结构的包路径及部分 API 已变更，升级步骤和发布版本约定见[迁移指南](docs/design/module-migration_zh.md)。
+框架集成、Redis 存储、MsgPack、JSON v2、GoFrame 日志和 SSO使用独立模块，按需添加。旧目录结构的包路径及部分 API 已变更，升级步骤和发布版本约定见[迁移指南](docs/design/module-migration_zh.md)。
 
 ## 5 分钟上手
 
@@ -323,7 +323,7 @@ router.Use(gindt.RegisterDTokenContextMiddleware(context.Background(), options..
 - [OAuth2](docs/guide/security/oauth2_zh.md)
 - [Ticket、ShortKey 等高级能力](docs/guide/security/advanced-features_zh.md)
 - [SSO 单点登录](sso/README_zh.md)
-- [SSO Redis 存储](sso/storage/redis/README_zh.md)
+- [SSO Redis 存储](sso/README_zh.md#redis-存储)
 - [SSO 测试说明](sso/TESTING_zh.md)
 - [Refresh Token](docs/guide/security/refresh-token_zh.md)
 - [根包 API 参考](docs/api/dtoken_zh.md)

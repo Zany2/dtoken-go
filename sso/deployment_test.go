@@ -62,6 +62,9 @@ func TestDeploymentConfig(t *testing.T) {
 				CallbackURL: "https://app.example.com/callback", Storage: NewMemoryStorage(),
 				StateCookie: CookieOptions{SecretKey: "state-key"},
 			}
+			if mode == DeploymentSharedCookie {
+				options = BrowserClientOptions{Origin: "https://app.example.com"}
+			}
 			browser, err := cfg.NewBrowserClient(options)
 			if err != nil {
 				t.Fatal(err)

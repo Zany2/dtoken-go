@@ -7,26 +7,37 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/Zany2/dtoken-go/contract"
 )
 
-// ErrSharedSession indicates a missing or changed shared session on return from the center. ErrSharedSession 表示中心回调时共享会话缺失或已变化。
+// ErrSharedSession indicates a missing or changed shared session. ErrSharedSession 表示共享会话缺失或已变化。
 var ErrSharedSession = errors.New("shared SSO session unavailable")
 
-// ResolveSessionCookie verifies the signed token and looks up the current session without creating one. ResolveSessionCookie 校验签名令牌并查询当前会话，不创建会话。
+// ErrSharedLoginLoop reports repeated automatic redirects for the same active center session and page. ErrSharedLoginLoop 表示同一有效中心会话反复自动跳回同一页面。
+var ErrSharedLoginLoop = errors.New("repeated SSO redirect, check shared cookie and session configuration")
+
+// ResolveSessionCookie resolves an opaque or signed token using its configured backend. ResolveSessionCookie 按会话后端读取随机令牌或签名令牌并查询当前会话。
 func ResolveSessionCookie(r *http.Request, cookie CookieOptions, sessions SessionBackend) (*SessionInfo, error) {
 	cookie = normalizeCookieOptions(cookie)
-	if sessions == nil || cookie.SecretKey == "" {
+	raw := usesUUIDCookie(sessions)
+	if sessions == nil || !raw && cookie.SecretKey == "" {
 		return nil, ErrSSOConfig
 	}
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
-	if len(r.CookiesNamed(cookie.Name)) != 1 {
+	cookies := r.CookiesNamed(cookie.Name)
+	if len(cookies) != 1 {
 		return nil, nil
 	}
-	token, ok := LoginIDFromCookie(cookie)(r)
-	if !ok {
-		return nil, nil
+	token := cookies[0].Value
+	if !raw {
+		var ok bool
+		token, ok = decodeLoginIDCookie(token, cookie.SecretKey, cookie.VerificationKey)
+		if !ok {
+			return nil, nil
+		}
 	}
 
 	info, err := sessions.Resolve(r.Context(), token)
@@ -80,92 +91,147 @@ func (h *HTTPServer) centerSession(r *http.Request) (*SessionInfo, error) {
 // sharedCookieCovers checks the domain, path and transport of a public URL. sharedCookieCovers 检查公开地址的域名、路径和传输协议。
 func sharedCookieCovers(cookie CookieOptions, raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || !validConfigURL(raw) || (cookie.Secure && u.Scheme != "https") ||
-		!browserCookiePathMatches(u.EscapedPath(), defaultCookiePath(cookie.Path)) {
-		return false
-	}
+	return err == nil && validConfigURL(raw) && sharedCookieSite(cookie, u) &&
+		browserCookiePathMatches(u.EscapedPath(), defaultCookiePath(cookie.Path))
+}
+
+// sharedCookieSite checks the host and transport separately from the destination path. sharedCookieSite 单独校验主机和传输协议，实际返回路径另行检查。
+func sharedCookieSite(cookie CookieOptions, u *url.URL) bool {
 	domain := strings.ToLower(strings.TrimPrefix(cookie.Domain, "."))
 	host := strings.ToLower(u.Hostname())
-	return domain != "" && (host == domain || strings.HasSuffix(host, "."+domain))
+	return (!cookie.Secure || u.Scheme == "https") && domain != "" && (host == domain || strings.HasSuffix(host, "."+domain))
 }
 
-// sharedReturn binds authorization to the original application, state and live session. sharedReturn 将授权绑定到原应用、状态和有效会话。
-func sharedReturn(clientID, redirect, state string, info *SessionInfo) url.Values {
-	return url.Values{
-		"purpose": {"sso.shared-cookie.v1"}, "client": {clientID}, "redirect": {redirect},
-		"state": {state}, "subject": {info.LoginID}, "token": {info.Token},
+// sharedCookieOrigin validates an application origin even when the cookie covers only part of its site. sharedCookieOrigin 校验应用来源，允许 Cookie 仅覆盖部分业务路径。
+func sharedCookieOrigin(cookie CookieOptions, raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || normalizedHTTPOrigin(u) == "" || (u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") || !sharedCookieSite(cookie, u) {
+		return ""
 	}
+	return u.Scheme + "://" + u.Host
 }
 
-// validateSharedAuthorization checks the shared-cookie request before login and issuance. validateSharedAuthorization 在登录与授权前检查共享 Cookie 请求。
+// sharedCookieDestination accepts local page paths and their original queries within the cookie scope. sharedCookieDestination 接受共享 Cookie 范围内的业务路径和原查询串。
+func sharedCookieDestination(cookie CookieOptions, raw string) *url.URL {
+	u, err := url.Parse(raw)
+	if err != nil || normalizedHTTPOrigin(u) == "" || strings.Contains(raw, "#") || hasConfigWhitespace(raw) ||
+		!sharedCookieSite(cookie, u) || !browserCookiePathMatches(u.EscapedPath(), defaultCookiePath(cookie.Path)) ||
+		!validBrowserReturnTo(u.RequestURI()) {
+		return nil
+	}
+
+	// Browsers resolve dot segments before deciding which cookies to send. 浏览器会先解析点路径段，再决定发送哪些 Cookie。
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return nil
+		}
+	}
+	return u
+}
+
+// validateSharedAuthorization restricts direct returns to the application's registered origins. validateSharedAuthorization 只允许直接返回当前应用登记的来源。
 func (h *HTTPServer) validateSharedAuthorization(client *Client, values url.Values) error {
 	p := h.options.Params
-	redirect, state := values.Get(p.Redirect), values.Get(p.Back)
 	if values.Get(p.Deployment) != string(DeploymentSharedCookie) {
 		return ErrModeUnsupported
 	}
-	if h.options.Sessions == nil || !client.SharedCookie || client.ClientID == ClientAnonymous || !validBrowserStateID(state) {
+	if h.options.Sessions == nil || !client.SharedCookie || client.ClientID == ClientAnonymous {
+		return ErrInvalidRequest
+	}
+	if values.Has(p.SharedCookieMiss) && values.Get(p.SharedCookieMiss) != "1" {
 		return ErrInvalidRequest
 	}
 	for _, key := range protocolParamNames(p) {
 		switch key {
-		case p.Client, p.Redirect, p.Deployment, p.Back, p.Sign, p.Timestamp, p.Nonce, p.Action:
+		case p.Client, p.Redirect, p.Deployment, p.SharedCookieMiss, p.Sign, p.Timestamp, p.Nonce, p.Action:
 			continue
 		}
 		if values.Has(key) {
 			return ErrInvalidRequest
 		}
 	}
-	if !sharedCookieCovers(h.options.Cookie, redirect) || strings.Contains(redirect, "?") {
+	target := sharedCookieDestination(h.options.Cookie, values.Get(p.Redirect))
+	if target == nil {
 		return ErrInvalidRedirectURI
 	}
-	return nil
+	for _, origin := range client.AllowOrigins {
+		if originMatchesURL(origin, target) {
+			return nil
+		}
+	}
+	return ErrInvalidRedirectURI
 }
 
-// sharedCallback signs only the return proof for transmission, keeping identity and token private. sharedCallback 仅传递返回证明，身份和令牌保留在服务端。
-func (h *HTTPServer) sharedCallback(r *http.Request, client *Client, values url.Values, info *SessionInfo) (string, error) {
-	p := h.options.Params
-	redirect, state := values.Get(p.Redirect), values.Get(p.Back)
+// authorizeSharedReturn checks access before returning directly to the requested page. authorizeSharedReturn 在直跳原业务页面前检查授权。
+func (h *HTTPServer) authorizeSharedReturn(r *http.Request, client *Client, values url.Values, info *SessionInfo) error {
 	if err := h.validateSharedAuthorization(client, values); err != nil {
-		return "", err
+		return err
 	}
-	if err := h.options.ReplayProtection.claim(r.Context(), values, p, ActionAuthorize); err != nil {
-		return "", err
+	if err := h.options.ReplayProtection.claim(r.Context(), values, h.options.Params, ActionAuthorize); err != nil {
+		return err
 	}
 	_, err := h.evaluateAuthorization(r.Context(), AuthorizationRequest{
 		Phase: AuthorizationIssue, ClientID: client.ClientID, LoginID: info.LoginID, Deployment: DeploymentSharedCookie,
 	})
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := r.Context().Err(); err != nil {
-		return "", err
+	if values.Has(h.options.Params.SharedCookieMiss) {
+		if err := h.guardSharedReturn(r, client.ClientID, info.Token, values.Get(h.options.Params.Redirect)); err != nil {
+			return err
+		}
 	}
-
-	signature := NewSigner(h.options.Cookie.SecretKey).Sign(sharedReturn(client.ClientID, redirect, state, info))
-	return redirect + "?" + url.Values{p.Back: {state}, p.Sign: {signature}}.Encode(), nil
+	return r.Context().Err()
 }
 
-// verifySharedReturn confirms the center approved this session before consuming state. verifySharedReturn 在消费状态前确认中心已授权当前会话。
-func (b *BrowserClient) verifySharedReturn(r *http.Request, values url.Values, state string) (*SessionInfo, error) {
-	cfg := b.shared
-	p := b.app.config.Params
-	if len(values) != 2 || len(values[p.Sign]) != 1 {
-		return nil, ErrInvalidRequest
+// guardSharedReturn allows one automatic return per active session, application and destination in a short window. guardSharedReturn 在短时间内仅允许同一有效会话自动返回同一应用页面一次。
+func (h *HTTPServer) guardSharedReturn(r *http.Request, clientID, token, destination string) error {
+	const window = 5 * time.Second
+	ctx, s := r.Context(), h.server
+
+	// Use the center's shared replay store across replicas when configured. 已配置防重放时，中心各副本共用其存储。
+	store, prefix := s.storage, s.keyPrefix+s.authType
+	if replay := h.options.ReplayProtection; replay != nil {
+		store, prefix = replay.storage, replay.prefix
 	}
-	info, err := ResolveSessionCookie(r, cfg.Cookie, cfg.Sessions)
+	key := prefix + "sso:shared-return:v1:" + sessionDigest(clientID) + ":" + sessionDigest(token) + ":" + sessionDigest(destination)
+	if atomic, ok := store.(contract.AtomicStorage); ok {
+		added, err := atomic.SetIfAbsent(ctx, key, "1", window)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+		}
+		if !added {
+			return ErrSharedLoginLoop
+		}
+		return nil
+	}
+
+	seen, err := store.Get(ctx, key)
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 	}
-	if info == nil || info.Grant != nil {
-		return nil, ErrSharedSession
+	if seen != nil {
+		return ErrSharedLoginLoop
 	}
-	proof := sharedReturn(b.app.config.ClientID, b.options.CallbackURL, state, info)
-	proof.Set(DefaultParamNames().Sign, values.Get(p.Sign))
-	if !verifyProtocolSignature(proof, DefaultParamNames(), cfg.Cookie.SecretKey, cfg.Cookie.VerificationKey) {
-		return nil, ErrSharedSession
+	if err := store.Set(ctx, key, "1", window); err != nil {
+		return fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 	}
-	return info, nil
+	return nil
+}
+
+// validateSharedTokenCookie keeps UUID cookies within the selected deployment's scope. validateSharedTokenCookie 校验 UUID Cookie 的部署范围。
+func validateSharedTokenCookie(cookie CookieOptions, mode Deployment) error {
+	if cookie.SecretKey != "" || cookie.VerificationKey != "" {
+		return configError("Cookie", "UUID session cookies cannot use cookie signing keys", nil)
+	}
+	if mode == DeploymentSharedCookie && cookie.Domain == "" {
+		return configError("Cookie.Domain", "shared cookies require a parent domain", nil)
+	}
+	if mode != DeploymentSharedCookie && (cookie.Domain != "" || cookie.SameSite == http.SameSiteStrictMode) {
+		return configError("Cookie", "cross-site login requires a host-only cookie usable across sites", nil)
+	}
+	return nil
 }
 
 // validateSessions rejects competing center identity sources before client registration. validateSessions 在登记应用前拒绝冲突的中心身份来源。
@@ -177,14 +243,40 @@ func (o HTTPOptions) validateSessions(keys []string) error {
 		if o.LoginIDResolver != nil || o.CenterLogout != nil {
 			return configError("Sessions", "cannot combine with LoginIDResolver or CenterLogout", nil)
 		}
-		if o.Cookie.SecretKey == "" {
+		if usesUUIDCookie(o.Sessions) {
+			mode := sharedTokenMode(o.Sessions)
+			if mode == "" {
+				mode = DeploymentHTTP
+			}
+			switch backend := o.Sessions.(type) {
+			case *independentBackend:
+				return configError("Sessions", "an application backend cannot serve center logins", nil)
+			case *authBackend:
+				if backend.clientID != "" {
+					return configError("Sessions", "an application backend cannot serve center logins", nil)
+				}
+			case *uuidSessionBackend:
+				if backend.clientID != "" {
+					return configError("Sessions", "an application backend cannot serve center logins", nil)
+				}
+			}
+			if err := validateSharedTokenCookie(o.Cookie, mode); err != nil {
+				return err
+			}
+			if o.AllowAnonymousClient || !o.CheckSign || o.ReplayProtection == nil {
+				return configError("Sessions", "UUID cookies require named clients, signing and replay protection", nil)
+			}
+		} else if o.Cookie.SecretKey == "" {
 			return configError("Cookie.SecretKey", "a session cookie signing key is required", ErrSignSecretRequired)
 		}
 	}
 	for _, key := range keys {
 		client := o.Clients[key]
+		if !acceptsSessionClient(o.Sessions, &client) {
+			return configError("Sessions", "UUID sessions require matching deployments and PKCE for Ticket clients", ErrModeUnsupported)
+		}
 		if client.IndependentCallbackURL != "" {
-			if _, ok := o.Sessions.(CenterSessionResolver); !ok || !o.CheckSign || !o.EnableSLO {
+			if !canResolveCenter(o.Sessions) || !o.CheckSign || !o.EnableSLO {
 				return configError("Sessions", "HTTP session exchange requires CenterSessionResolver, signing and SLO", nil)
 			}
 		}
@@ -202,9 +294,12 @@ func (o HTTPOptions) validateSessions(keys []string) error {
 		if o.Sessions == nil {
 			return configError("Sessions", "shared-cookie clients require a session backend", nil)
 		}
-		for _, target := range client.RedirectURIs {
-			if !sharedCookieCovers(o.Cookie, target) || strings.Contains(target, "?") {
-				return configError("Client.RedirectURIs", "requires a query-free callback covered by the shared cookie", ErrInvalidRedirectURI)
+		if len(client.AllowOrigins) == 0 || len(client.RedirectURIs) != 0 {
+			return configError("Client.AllowOrigins", "shared cookies require application origins without login callbacks", ErrInvalidRedirectURI)
+		}
+		for _, origin := range client.AllowOrigins {
+			if sharedCookieOrigin(o.Cookie, origin) == "" {
+				return configError("Client.AllowOrigins", "requires an application origin covered by the shared cookie", ErrInvalidRedirectURI)
 			}
 		}
 	}

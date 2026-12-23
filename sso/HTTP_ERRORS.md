@@ -10,6 +10,7 @@ The six center endpoints (`authorize`, `token`, `introspect`, `userinfo`, `revok
 | --- | --- |
 | Invalid parameters, bindings/proofs, one-time credentials | 400 |
 | Invalid signature/client credentials, expired request, used nonce | 401 |
+| Repeated automatic return after a shared cookie miss for the same active session, application and page within five seconds (`ErrSharedLoginLoop`) | 409 |
 | Explicit policy denial at issue/exchange | 403 |
 | Missing client registration | 404 |
 | Unsupported method | 405 |

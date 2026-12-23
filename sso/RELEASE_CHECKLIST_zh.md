@@ -11,8 +11,8 @@
 ```powershell
 go test ./sso/... -count=1
 go test ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
-go test -race ./sso/... ./sso/storage/redis/... ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
-go test ./sso/storage/redis/... -count=1
+go test -race ./sso/... ./tests/sso_redis/... ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
+go test ./tests/sso_redis/... -count=1
 ```
 
 Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，支持 GETDEL（6.2+）。未设置该变量时集成测试会跳过，构造器检查不能代替真实 Redis 验证。竞态检测需要受支持的 Go race 工具链。部署退出测试会临时监听回环端口。完整命令及存储行为见[测试细则](TESTING_zh.md)。
@@ -22,12 +22,12 @@ Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，
 | 托管初始化和 Gin 路由 | 三种模式完成启动，错误配置、重复路由、错误返回路径在挂载时被拒绝 | 待执行，见[定向检查](TESTING_zh.md#托管接入定向检查) |
 | 用户资料与消息 | 中心账号映射正确，双向消息、资料同步、错误分类和取消行为符合约定 | 待执行，见[消息用例](messages_test.go) |
 | 注销与并发登记 | 重新登记引发冲突时保留索引，区分撤销前与清理期，普通存储兼容顺序读写 | 待执行，见[注销可靠性](LOGOUT_RELIABILITY_zh.md) |
-| 最低 Go 版本 | 按 SSO／SSO Redis 各自 go.mod 在关闭工作区和自动工具链升级下检查 | 已补 CI 矩阵及 -sso 模块发现，待执行 |
+| 最低 Go 版本 | 按 SSO 与 `tests/sso_redis` 各自 go.mod 在关闭工作区和自动工具链升级下检查 | 已补 CI 矩阵及 -sso 模块发现，待执行 |
 | JSON 响应完整性 | 提交前完成编码；失败返回固定 500，保留诊断且不改变凭证消费 | 已补五组回归源码，待执行；见[响应编码](HTTP_ERRORS_zh.md#响应编码) |
 | 中心 HTTP 故障 | 六个端点隐藏内部诊断、保留错误分类且单次观察失败，不改变凭证生命周期 | 已补回归源码及公开门面示例，待执行；见 [HTTP 错误](HTTP_ERRORS_zh.md) |
-| SSO 发布依赖集合 | 根模块、SSO、通用 Redis、SSO Redis 精确选中指定版本且无源码替换 | 已补专用消费者脚本与手动工作流，待执行 |
+| SSO 发布依赖集合 | 根模块、SSO、通用 Redis 精确选中指定版本且无源码替换 | 已补专用消费者脚本与手动工作流，待执行 |
 | HTTP 请求大小 | 六个中心接口及两类回调超限返回 413；拒绝不消费 nonce／state／凭证 | 已补六组回归源码，待执行 |
-| Redis 多副本生命周期 | 验证一次性凭证、state、nonce、密钥轮换、下线恢复、条件写入及并发登记清理 | 六组用例待真实 Redis 执行，见[权限与验收说明](storage/redis/REPLICAS_zh.md) |
+| Redis 多副本生命周期 | 验证一次性凭证、state、nonce、密钥轮换、下线恢复、条件写入及并发登记清理 | 六组用例待真实 Redis 执行，见[权限与验收说明](../tests/sso_redis/REPLICAS_zh.md) |
 | 签名密钥轮换 | 准备、切换与退役保持客户端隔离和 nonce 历史；通知仅用主密钥签名 | 已补六组 SSO 及两个部署用例，待执行 |
 | 外部使用方与文档 | 关闭工作区后 SSO 公开 API 可用；发布依赖保持请求版本；配置文档的标记示例可编译 | 已补使用方用例及 CI 入口，待执行 |
 | 请求参数一致性 | 重复协议字段和混合凭证在 nonce／凭证消费前拒绝；保留合法单值及扩展参数多值请求 | 已补 8 组测试，待执行 |
@@ -38,9 +38,9 @@ Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，
 | 请求取消 | 已取消请求不进入传输；取消后的响应体被关闭；不接受身份或建立会话；浏览器状态保持已消费 | 已补源码，待执行 |
 | 会话期限 | 中心授权、换票和子应用会话遵守绝对截止时间，即使 Auth TTL 更长也不延长期限 | 已补源码，待执行 |
 | 资源所有权 | 关闭连接后等待处理器完成，不提前释放借用存储 | 已补源码，待执行 |
-| 独立模块 | 显式检查 SSO、Redis 适配器及全部五个示例模块 | 待执行 |
+| 独立模块 | 显式检查 SSO、Redis 集成测试及全部五个示例模块 | 待执行 |
 
-隔离模块、文档编译和仓库外使用方命令见[升级与发布指南](MIGRATION_zh.md)。常规使用方检查使用当前源码替换，可选三版本参数形式才检查未替换的已发布根模块／Gin／SSO。SSO 专用四版本检查另覆盖两个 Redis 适配器；最低 Go 检查使用独立 CI 矩阵。命令及验证边界见同一升级指南。
+隔离模块、文档编译和仓库外使用方命令见[升级与发布指南](MIGRATION_zh.md)。常规使用方检查使用当前源码替换，可选三版本参数形式才检查未替换的已发布根模块／Gin／SSO。SSO 专用三版本检查覆盖公共 Redis 组件；最低 Go 检查使用独立 CI 矩阵。命令及验证边界见同一升级指南。
 
 ## 待执行的部署验收
 
@@ -48,8 +48,8 @@ Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，
 
 | 场景 | 需要记录的验收结果 |
 | --- | --- |
-| [模式一](examples/sharedcookie/README_zh.md) | Alpha 登录后 Beta 直接复用会话，检查共享 Cookie 的域和路径，不签发 Ticket |
-| [模式二](examples/sharedstore/README_zh.md) | Beta 经中心跳转，无二次密码输入，应用本地兑换 Ticket，Alpha 本地退出不影响 Beta |
+| [模式一](examples/sharedcookie/README_zh.md) | Alpha 登录后 Beta 直接复用会话，检查共享 Cookie 的域和路径，确认直跳原路径并保留查询串，无临时 Cookie、登录回调或 Ticket。同一账号在另一浏览器独立登录，确认退出首个浏览器后第二个仍可访问 |
+| [模式二](examples/sharedstore/README_zh.md) | Beta 经中心跳转，无二次密码输入，应用本地兑换 Ticket，Alpha 本地退出不影响 Beta，浏览器退出后两个应用及待兑换 Ticket 均失效 |
 | [模式三](examples/independent/README_zh.md) | 核对两个本地账号和同一中心资料，双浏览器先验证按浏览器退出，再验证账号全端退出 |
 | 浏览器与 HTTPS 代理 | Alpha／Beta 登录、多标签页、Secure／SameSite Cookie、伪造 Origin 拒绝、公开来源和跳转地址保持正确 |
 | Redis 多副本 | 登录发起和回调落在不同副本；重启后会话连续；已消费回调无法再次使用 |
@@ -67,7 +67,7 @@ Redis 模块的集成测试要求 `DTOKEN_REDIS_URL` 指向专用测试 Redis，
 | 项目 | 记录 |
 | --- | --- |
 | 验收源码 | 提交 SHA、未提交差异及所选工作流 ref |
-| 依赖集合 | 四个请求版本、实际选中版本、源码替换是否启用 |
+| 依赖集合 | 三个请求版本、实际选中版本、源码替换是否启用 |
 | 环境 | OS／架构、Go 版本、GOWORK、GOTOOLCHAIN、竞态工具链 |
 | 自动检查 | 命令或 CI 链接、退出码、失败／跳过用例；目前待执行 |
 | 部署验收 | Redis 版本、副本布局、浏览器／代理环境、故障恢复结果；目前待执行 |

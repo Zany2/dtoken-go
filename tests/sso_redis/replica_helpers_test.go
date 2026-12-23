@@ -86,7 +86,7 @@ func (f *replicaFixture) replay(t *testing.T, store *redisstorage.Storage, scope
 // center wires an independent center without overwriting persisted client registrations. center 组装独立中心，不覆盖已持久化的客户端注册。
 func (f *replicaFixture) center(t *testing.T, store *redisstorage.Storage, transport http.RoundTripper) (*sso.Server, *sso.HTTPServer) {
 	t.Helper()
-	server := NewServerFromStorage(store, sso.WithKeyPrefix(f.prefix+"protocol:"))
+	server := sso.NewServer(sso.WithStorage(store), sso.WithKeyPrefix(f.prefix+"protocol:"))
 	t.Cleanup(func() { _ = server.Close() })
 	options := sso.DefaultHTTPOptions()
 	options.LoginIDResolver = func(*http.Request) (string, bool) { return "alice", true }

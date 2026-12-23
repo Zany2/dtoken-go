@@ -9,8 +9,9 @@
 | 场景 | 预期结果 | 回归用例 |
 | --- | --- | --- |
 | 中心登录与会话 | 验证身份后创建会话，读取不续期。后端返回不一致的令牌时停止登录跳转 | [中心登录](center_login_test.go)、[会话后端](session_backend_test.go)、[Cookie 解析](shared_cookie_test.go) |
-| 同主域名、同存储 | 两个子域复用中心 Cookie，无需 Ticket，拒绝只退出单个子域 | [共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
-| 不同主域名、同存储 | 本地兑换一次性 Ticket，每个域使用自己的 Cookie，访问时复查中心登录 | [共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
+| 复用 DToken Auth | 拒绝授权时保留已有终端，模式二只读共享登录，模式三验证本地账号映射、授权期限、在途注销和实际引擎下线 | [模式一](shared_cookie_auth_test.go)、[模式二与三](auth_deployments_test.go) |
+| 同主域名、同存储 | 直跳原页面并保留查询串，两个子域复用中心 Cookie，无需临时 Cookie、回调或 Ticket，一次 GET 读取纯文本 LoginID，注销只影响当前浏览器 | [轻量后端](shared_cookie_backend_test.go)、[共享 Cookie](shared_cookie_test.go)、[Gin 流程](examples/sharedcookie/main_test.go) |
+| 不同主域名、同存储 | 本地兑换一次性 Ticket，本域 UUID Cookie，一次 GET 鉴权、并发登记和按浏览器注销，注销后待兑换票据失效 | [轻量后端](shared_store_backend_test.go)、[共享存储](shared_store_session_test.go)、[Gin 流程](examples/sharedstore/main_test.go) |
 | 不同主域名、不同存储 | HTTP 兑换后映射本地账号，签名注销阻止迟到的回调，乱序通知保留最长撤销期限 | [独立存储](independent_test.go)、[Gin 流程](examples/independent/main_test.go) |
 | 混合部署 | 同账号双浏览器分别验证应用、浏览器和账号退出。通知未确认或授权延长时保留中心登录 | [分范围注销](scoped_logout_test.go) |
 | 浏览器及外部模块 | 转义路径上的状态 Cookie 能正确签发和清除，仓库外模块可通过 Gin 完成登录和注销 | [浏览器](browser_test.go)、[独立消费者](../.github/scripts/testdata/sso-browser-consumer_test.go) |
@@ -33,22 +34,22 @@ bash .github/scripts/check-sso-consumer.sh
 在仓库根目录执行以下命令。第一条筛选模块内的配置、路由、消息与注销用例，第二条通过进程内 Gin 请求驱动三个示例，第三条编译仓库中带标记的文档程序。完整回归仍使用上方命令。
 
 ```bash
-go test ./sso -run '^Test(ApplicationStartup|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
+go test ./sso -run '^Test(ApplicationStartup|SharedCookie|SharedStore|MixedDomainSessionCookies|CheckedStartup|CenterLogin|RegisterWithLogin|SharedSessionHandlerFailures|BrowserErrorPriority|BrowserRoutes|RequireLogin|Profile|Message|Binding|MissingBinding|BrowserCleanup|GrantReplica|AccountLogout|ScopedLogout|IndependentSessions)' -count=1
 go test ./sso/examples/... -run '^Test(SharedSites|SharedStoreSites|IndependentSites)$' -count=1
 go run ./.github/scripts/check-docs
 ```
 
 [模式三流程](examples/independent/main_test.go)使用两个独立的 Cookie 容器。应验证同一账号分别登录 Alpha 和 Beta，当前浏览器退出后另一个浏览器仍可访问，重新登录后再执行账号退出，两个浏览器均需重新认证。真实浏览器的 SameSite 和代理行为按[发布验收清单](RELEASE_CHECKLIST_zh.md)单独记录。
 
-`./sso/...` 包含三个模块内示例。Redis 适配器和仓库根目录 `examples/` 下的五个 SSO 示例分别有自己的 `go.mod`，需要单独检查。
+`./sso/...` 包含三个模块内示例。Redis 测试模块和仓库根目录 `examples/` 下的五个 SSO 示例分别有自己的 `go.mod`，需要单独检查。
 
 ## 发布集成检查
 
-现有 CI 已加入 SSO、其 Redis 适配器及全部五个 SSO 示例的独立竞态步骤。仓库外用例 [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) 只使用公开 API，覆盖四种模式、带校验的构造入口、HTTP 门面、签名、自定义参数名、防重放配置、PKCE 及消费／撤销后的失效。由 [check-consumer.sh](../.github/scripts/check-consumer.sh) 复制到临时外部模块执行，普通模块测试命令不会自动发现此 `testdata` 用例。
+现有 CI 已加入 SSO、Redis 集成测试及全部五个 SSO 示例的独立竞态步骤。仓库外用例 [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) 只使用公开 API，覆盖四种模式、带校验的构造入口、HTTP 门面、签名、自定义参数名、防重放配置、PKCE 及消费／撤销后的失效。由 [check-consumer.sh](../.github/scripts/check-consumer.sh) 复制到临时外部模块执行，普通模块测试命令不会自动发现此 `testdata` 用例。
 
 中英文配置指南已提供完整的标记程序，由现有文档编译工具读取。以上新增检查尚未执行，命令、发布版本选择及验证边界见[升级指南](MIGRATION_zh.md)。
 
-新增 SSO 最低 Go CI 矩阵及专用四模块消费者，覆盖发布的 Redis 构造／所有权和浏览器登录至账号下线公开 API。专用消费者关闭工作区、禁止工具链自动升级，并执行竞态检查；不连接 Redis。脚本、模块发现回归及所有新增 CI 均尚未运行，命令见[专用发布检查](MIGRATION_zh.md#sso-专用发布检查)。
+新增 SSO 最低 Go CI 矩阵及专用三模块消费者，覆盖发布的 Redis 构造／所有权和浏览器登录至账号下线公开 API。专用消费者关闭工作区、禁止工具链自动升级，并执行竞态检查；不连接 Redis。脚本、模块发现回归及所有新增 CI 均尚未运行，命令见[专用发布检查](MIGRATION_zh.md#sso-专用发布检查)。
 
 ## 单元测试
 
@@ -99,16 +100,16 @@ go test -race ./sso/... -run TestCancellationReview -count=1
 go test ./sso/... -v
 ```
 
-Redis 和各示例应用是独立的工作区模块，不包含在上述命令中：
+Redis 集成测试和根目录下的示例应用有各自的工作区模块，需要单独运行。
 
 ```powershell
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 go test ./examples/sso_server/... ./examples/sso_client/... -v
 go test ./examples/sso_gin_server/... ./examples/sso_gin_client/... -v
 go test ./examples/sso_deployment/... -v
 ```
 
-Redis 构造器测试不需要服务；未设置 `DTOKEN_REDIS_URL` 时，Redis 集成流程会跳过。这些命令不会启动示例应用。
+Redis 注入和连接归属测试不需要服务；未设置 `DTOKEN_REDIS_URL` 时，Redis 集成流程会跳过。这些命令不会启动示例应用。
 
 重点覆盖：
 
@@ -235,25 +236,27 @@ http://localhost:9100/sso/logout
 
 ## Redis 模式验证
 
-真实 Redis 的[多副本生命周期用例](storage/redis/REPLICAS_zh.md)包含六组流程，覆盖 PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线失败恢复、单键条件写入和并发登记清理。显式配置 `DTOKEN_REDIS_URL`，允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。CI 的 Redis 步骤启用竞态检测。实际结果待执行。
+真实 Redis 的[多副本生命周期用例](../tests/sso_redis/REPLICAS_zh.md)包含六组流程，覆盖 PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线失败恢复、单键条件写入和并发登记清理。显式配置 `DTOKEN_REDIS_URL`，允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。CI 的 Redis 步骤启用竞态检测。实际结果待执行。
 
 生产部署建议使用 Redis 存储：
 
 ```go
 import (
 	"github.com/Zany2/dtoken-go/sso"
-	ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+	redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 )
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
 defer server.Close()
 ```
 
@@ -279,7 +282,7 @@ defer server.Close()
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 没有设置 `DTOKEN_REDIS_URL` 时，该测试会自动跳过。

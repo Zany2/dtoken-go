@@ -12,9 +12,11 @@ This guide collects compatibility checks for existing SSO consumers and verifica
 
 ## Before upgrading
 
+`sso.NewServer()` uses `codec/json` and `storage/memory` by default. `sso.JSONCodec{}` and `sso.NewMemoryStorage()` remain available. Update direct subpackage imports. The dedicated Redis constructors have been removed. Create storage with `storage/redis` and pass it to `sso.WithStorage(store)`. Callers close shared connections. See [Redis setup](README.md#redis-storage) for dedicated connections.
+
 | Area | Integration requirement |
 | --- | --- |
-| Construction and defaults | Existing constructors remain available; prefer `NewHTTPServerChecked` and `NewClientAppChecked`. Start with `DefaultHTTPOptions()` / `DefaultClientConfig()` for boolean defaults. Zero-valued structs do not enable signing or SLO |
+| Construction and defaults | Prefer `NewHTTPServerChecked` and `NewClientAppChecked`. Start with `DefaultHTTPOptions()` / `DefaultClientConfig()` for boolean defaults. Zero-valued structs do not enable signing or SLO |
 | Parameters | Send each protocol field once, including across query/body. Put multiple scopes in one value. Credential operations must omit fields for other modes, including empty foreign fields |
 | Inbound size | Center and application receivers default to 8 KiB queries and 64 KiB form bodies; overflow returns 413. Coordinate RequestLimits and proxies for larger extensions. Middleware parsing first must bound raw reads and handle errors; see [request limits](REQUEST_LIMITS.md) |
 | Mode selection | SDK requests use the request mode or configured mode, without inferring from nonempty struct fields. Raw HTTP `/token` still infers from nonempty code when mode is absent; other credential endpoints default to Ticket |
@@ -37,14 +39,14 @@ Optional VerificationKey supports overlapping verification. Upgrade all receiver
 
 ## Modules and publishing
 
-SSO, its Redis adapter and the five examples are separate Go modules. Root `go test ./...` does not include them. The workspace Go version and each module's minimum Go version are separate verification targets; CI now includes minimum-Go jobs reading the SSO and SSO Redis go.mod files independently; configured checks are not evidence of passing execution.
+SSO, the Redis integration tests and the five examples are separate Go modules. Root `go test ./...` does not include them. The workspace Go version and each module's minimum Go version are separate verification targets; CI now includes minimum-Go jobs reading the SSO and Redis test go.mod files independently; configured checks are not evidence of passing execution.
 
-Publish a compatible root module first. Both SSO and the general Redis adapter depend on the root; the SSO Redis adapter depends on SSO and the general Redis adapter. Use each module's `go.mod` for exact requirements and update actual dependency versions and module tags before release. Follow the existing [module migration process](../docs/design/module-migration.md).
+Publish a compatible root module first. Both SSO and the general Redis adapter depend on the root. The integration module `tests/sso_redis` depends on both and stays outside the release set. Use each module's `go.mod` for exact requirements and update actual dependency versions and module tags before release. Follow the existing [module migration process](../docs/design/module-migration.md).
 
 The isolation checker accepts a module selection. Run manually from the repository root:
 
 ```powershell
-go run ./.github/scripts/check-modules ./sso ./sso/storage/redis ./examples/sso_server ./examples/sso_client ./examples/sso_gin_server ./examples/sso_gin_client ./examples/sso_deployment
+go run ./.github/scripts/check-modules ./sso ./tests/sso_redis ./examples/sso_server ./examples/sso_client ./examples/sso_gin_server ./examples/sso_gin_client ./examples/sso_deployment
 go run ./.github/scripts/check-docs
 ```
 
@@ -64,30 +66,30 @@ The existing two-version form still checks only root and Gin. Three versions inc
 
 ## Dedicated SSO release checks
 
-The SSO release set consists of root, `sso`, `storage/redis` and `sso/storage/redis`. The dedicated script does not require the framework integration module or load `go.work`; it checks public APIs in a temporary consumer module. Run manually, using Git Bash on Windows:
+The SSO release set consists of root, `sso`, and `storage/redis`. The dedicated script does not require the framework integration module or load `go.work`; it checks public APIs in a temporary consumer module. Run manually, using Git Bash on Windows:
 
 ```bash
-# Current sources: replace only these four modules.
+# Current sources: replace only these three modules.
 bash .github/scripts/check-sso-consumer.sh
 
-# Published modules: set four actual versions first; no source replacements.
-bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION" "$SSO_REDIS_VERSION"
+# Published modules: set three actual versions first; no source replacements.
+bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION"
 
 # Install the Go version matching the target go.mod before isolated checks.
 GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./sso
-GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./sso/storage/redis
+GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./tests/sso_redis
 ```
 
-With no paths, `-sso` checks SSO and SSO Redis. It discovers replacements from four go.mod files without workspace discovery. Disposable module copies use readonly vet/test; checkout manifests/checksums are not rewritten. Discovery regression sources are added but have not run.
+With no paths, `-sso` checks SSO and `tests/sso_redis`. It discovers replacements from four go.mod files without workspace discovery. Disposable module copies use readonly vet/test; checkout manifests/checksums are not rewritten. Discovery regression sources are added but have not run.
 
-The consumer accepts zero or four arguments. Published mode requires explicit versions (including prereleases and pseudo-versions), rejecting empty values, branches and latest. After resolution it verifies every selected version and rejects all replacements, so transitive version promotion cannot silently pass. It fixes `GOWORK=off` and `GOTOOLCHAIN=local`; no automatic toolchain upgrade occurs. The source consumer composes both Redis adapters, so the installed Go must satisfy the entire dependency set.
+The consumer accepts zero or three arguments. Published mode requires explicit versions (including prereleases and pseudo-versions), rejecting empty values, branches and latest. After resolution it verifies every selected version and rejects all replacements, so transitive version promotion cannot silently pass. It fixes `GOWORK=off` and `GOTOOLCHAIN=local`; no automatic toolchain upgrade occurs. The source consumer injects the common Redis adapter into SSO, so the installed Go must satisfy the entire dependency set.
 
 Fixtures cover four credential modes, signatures, replay, PKCE, browser login, state preservation after size rejection, overlapping keys, account logout and borrowed/owned Redis connection closure. HTTP transport is in-process; Redis constructor tests block network dialing and do not establish real Redis acceptance. Browser tests use a local-session marker, not the full deployment example's Auth sessions. The script runs vet and race tests and requires a supported race toolchain.
 
-The new [SSO published consumer workflow](../.github/workflows/sso-release.yml) is manual-only with four required versions. It verifies published modules without creating tags or publishing. It uses the chosen source ref's sso/go.mod Go version and fixtures; old releases lacking new APIs are not expected to pass. Regular CI adds the `SSO minimum Go` matrix for SSO and its Redis adapter, with the source consumer running in the SSO entry.
+The new [SSO published consumer workflow](../.github/workflows/sso-release.yml) is manual-only with three required versions. It verifies published modules without creating tags or publishing. It uses the chosen source ref's sso/go.mod Go version and fixtures; old releases lacking new APIs are not expected to pass. Regular CI adds the `SSO minimum Go` matrix for SSO and the Redis test module, with the source consumer running in the SSO entry.
 
 ## CI and acceptance records
 
-Workspace CI already iterates modules and runs live Redis scenarios. This batch adds race checks for SSO, its Redis adapter and all five examples; adds SSO configuration snippets to documentation compilation; and includes SSO in the regular external consumer check. Manual CI can accept actual root, Gin and SSO versions for published-consumer verification. The race step does not set a Redis URL; a separate step handles live Redis.
+Workspace CI already iterates modules and runs live Redis scenarios. This batch adds race checks for SSO, its Redis tests and all five examples; adds SSO configuration snippets to documentation compilation; and includes SSO in the regular external consumer check. Manual CI can accept actual root, Gin and SSO versions for published-consumer verification. The race step does not set a Redis URL; a separate step handles live Redis.
 
 Only static inspection and formatting were performed in this batch; neither these commands nor CI were run. Release records should include the source revision and uncommitted changes, Go version/platform, command results, whether Redis actually ran, skipped checks, and browser/proxy acceptance. See the [release checklist](RELEASE_CHECKLIST.md) for the full verification commands.

@@ -11,17 +11,17 @@ Check whether the sites can share a parent-domain cookie and whether application
 | Domains and storage | Setting | Login and sessions | Local Gin example |
 | --- | --- | --- | --- |
 | 1. Same parent domain, shared storage | `DeploymentSharedCookie` | Trusted subdomains share the center cookie and session. No Ticket is issued. | [Shared cookie](examples/sharedcookie/README.md) |
-| 2. Different parent domains, shared storage | `DeploymentSharedStore` | Redeem Tickets locally against shared protocol storage. Each domain has its own cookie and checks the center session on access. | [Local exchange](examples/sharedstore/README.md) |
+| 2. Different parent domains, shared storage | `DeploymentSharedStore` | Redeem Tickets locally with separate cookies per domain. Lightweight sessions share one token and read the login ID with one GET. | [Local exchange](examples/sharedstore/README.md) |
 | 3. Different parent domains, independent storage | `DeploymentHTTP` | Redeem Tickets over HTTP at the center. Each application owns its sessions and receives signed logout notifications. | [Independent storage](examples/independent/README.md) |
 
 Shared storage requires matching logical data and namespaces. Pattern two also shares registration records, Tickets and exchange replay data. All three use a login center. In pattern two, `ExchangeService` runs inside the application without a separate exchange server. See [deployment patterns and mixed deployments](DEPLOYMENT_MODES.md).
 
 ## Connect an application
 
-1. **Define the application.** Load the same `Application` settings on each side, including deployment, client ID, signing key and exact login callback URL. Pattern three also needs a logout notification URL.
-2. **Start the center.** Configure protocol storage with `NewServer` and sessions and cookies with `NewCenterOptions`. Add the result of `Application.Registration()` to `opts.Clients`, then call `NewHTTPServerChecked` and `RegisterWithLogin`. Supply a login page and an authenticator.
-3. **Mount application routes.** Supply storage and cookies to `Application.NewBrowserClient`, then call `RegisterRoutes`. Apply `RequireLogin()` to protected GET pages. Read the local identity with `sso.CurrentLoginID(c)` and apply business permissions in the application.
-4. **Verify login and logout.** Sign in at Alpha and visit Beta without signing in again. Set `LogoutOrigin` for confirmed browser and account logout. Patterns two and three also support local logout. Enable [profile queries and messages](MESSAGES.md) as needed.
+1. **Define the application.** Load the same `Application` settings on each side, including deployment, client ID, signing key and either `Origin` for pattern one or an exact callback URL for patterns two and three. Pattern three also needs a logout notification URL.
+2. **Start the center.** Configure protocol storage with `NewServer`. To use Auth, select `NewSharedCookieAuthOptions`, `NewSharedStoreAuthOptions` or `NewIndependentAuthOptions` for patterns one, two or three respectively. See [deployment modes](DEPLOYMENT_MODES.md) for lightweight and mixed deployments. Add the result of `Application.Registration()` to `opts.Clients`, then call `NewHTTPServerChecked` and `RegisterWithLogin`. Supply a login page and an authenticator.
+3. **Mount application routes.** Supply storage and cookies to `Application.NewBrowserClient`, then call `RegisterRoutes`. Patterns one and two reuse `opts.Sessions`. For a local engine in pattern three, pass the backend returned by `NewIndependentAuthBackend(localAuth, app.ClientID)` as `ApplicationOptions.Sessions`. Apply `RequireLogin()` to protected GET pages. Read the local identity with `sso.CurrentLoginID(c)` and apply business permissions in the application.
+4. **Verify login and logout.** Sign in at Alpha and visit Beta without signing in again. Set `LogoutOrigin` for confirmed browser logout. Local logout in pattern two with a shared token only clears the host cookie. Pattern three and full pattern two support account logout. Enable [profile queries and messages](MESSAGES.md) as needed.
 
 The [managed setup](CONFIGURATION.md#managed-application-setup) includes separate center and application functions. See [deployment and operations](DEPLOYMENT.md) for persistent storage, HTTPS proxies and replicas. The [full deployment example](../examples/sso_deployment/README.md) integrates existing Auth sessions.
 
@@ -35,15 +35,15 @@ The [managed setup](CONFIGURATION.md#managed-application-setup) includes separat
 - `Endpoints` / `ParamNames`: centralized SSO HTTP endpoint and parameter names.
 - `Signer`: HMAC-SHA256 request parameter signing helper.
 
-## Subpackages
+## SSO and shared components
 
-| Subpackage | Description |
+| Package | Description |
 | --- | --- |
 | `sso` | Core protocol, credential models, server APIs, and Gin handlers |
 | `sso/httpserver` | Gin integration facade for modular imports |
-| `sso/codec/json` | Built-in JSON codec |
-| `sso/storage/memory` | Built-in in-memory storage for local verification and tests only |
-| `sso/storage/redis` | Production-oriented Redis storage |
+| `codec/json` | Built-in JSON codec |
+| `storage/memory` | Built-in in-memory storage for local verification and tests only |
+| `storage/redis` | Production-oriented Redis storage |
 
 The root package keeps `sso.NewServer()`, `sso.NewHTTPServer()`, `sso.JSONCodec`, `sso.MemoryStorage`, and other existing entry points. Update earlier HTTP integrations using the [Gin migration guide](MIGRATION.md#gin-http-integration) for route registration, browser callbacks, and middleware.
 
@@ -118,19 +118,21 @@ if err != nil {
 fmt.Println(info.LoginID)
 ```
 
-For production, use the Redis default component:
+For production, inject the common Redis storage and transfer ownership of the dedicated connection to the server.
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
-	sso.WithConfig(sso.DefaultConfig()),
-)
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
 if err != nil {
 	return err
 }
-defer server.Close() // The URL/config constructors create the Redis client and transfer ownership to Server.
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
+	sso.WithConfig(sso.DefaultConfig()),
+)
+defer server.Close()
 ```
 
 You can also inject an existing storage explicitly:
@@ -303,13 +305,13 @@ The center mounts these six protocol endpoints by default.
 | `POST /sso/introspect` | Checks whether a Ticket, shared token, remote session, or OAuth2 Code is active |
 | `POST /sso/userinfo` | Reads login subject, client, and scope information from a valid credential |
 | `POST /sso/revoke` | Revokes a Ticket, shared token, remote session, or OAuth2 Code |
-| `GET/POST /sso/logout` | With scoped logout enabled, GET shows the confirmation form and POST confirms logout. Otherwise the account-level flow applies. |
+| `GET/POST /sso/logout` | With scoped logout enabled, GET shows the confirmation form and POST confirms logout. Pattern one only supports confirmed browser logout. |
 
 Setting `HTTPOptions.LoadUser` or a nonempty `HTTPOptions.Messages` map also registers `POST /sso/messages`. See [HTTP request limits](REQUEST_LIMITS.md).
 
 ## Single Logout
 
-Managed patterns one and two observe logout through the shared center session. Pattern three binds the application to a center login at exchange time and revokes local sessions through signed notifications. Explicit browser and account logout require acknowledgements from all selected targets. See [scoped logout](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
+Pattern one shares a center token. In lightweight pattern two, removing one shared mapping revokes the token across all sites for this browser. Pattern three binds the application to a center login at exchange time and revokes local sessions through signed notifications. Explicit browser and account logout require acknowledgements from all selected targets. See [scoped logout](DEPLOYMENT_MODES.md#scoped-logout-and-mixed-deployments).
 
 The following describes manual account-level notifications. `DefaultServerOptions()` and `DefaultHTTPOptions()` enable `EnableSLO`. Zero-valued options leave it disabled. Applications can include a logout callback during authorization. The example shows selected parameters only. Use the client to build and sign the actual request.
 
@@ -388,34 +390,39 @@ A nil hook preserves the existing SSO-storage-only checks. This option does not 
 
 ## Redis Storage
 
-Redis is recommended for production. The Redis component supports atomic get-and-delete for Tickets and OAuth2 Codes and concurrent updates to the same account’s logout bindings across centers. The built-in SSO memory store also supports conditional writes when instances share one object. With ordinary custom storage, registration and cleanup are serialized only within a single `Server`. See [logout reliability](LOGOUT_RELIABILITY.md) for deployment requirements and conflict handling.
+The common `storage/redis` package provides `NewStorage(url)` and `NewStorageFromConfig(cfg)` with a connection check. Wrap an existing client with `NewStorageFromClient(client)` or pass existing storage to `sso.WithStorage(store)`. The caller closes shared connections. For a dedicated connection, place `WithStorageOwnership(true)` after the final `WithStorage` option so the SSO server closes it. Single-use credentials require GETDEL on Redis 6.2 or later.
+
+Redis is recommended for production. The Redis component supports atomic get-and-delete for Tickets and OAuth2 Codes and concurrent updates to the same account’s logout bindings across centers. The common memory store also supports conditional writes when instances share one object. With ordinary custom storage, registration and cleanup are serialized only within a single `Server`. See [logout reliability](LOGOUT_RELIABILITY.md) for deployment requirements and conflict handling.
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
+defer server.Close()
 ```
 
-Use a dedicated test Redis instance for one-time consumption, registration and logout cleanup. For replicas also check concurrent registration and renewals during delivery. See [required commands and six acceptance cases](storage/redis/REPLICAS.md).
+Use a dedicated test Redis instance for one-time consumption, registration and logout cleanup. For replicas also check concurrent registration and renewals during delivery. See [required commands and six acceptance cases](../tests/sso_redis/REPLICAS.md).
 
 You can also run the optional Redis integration test with an environment variable:
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 ## Built-in session backend
 
-Implement `SessionBackend` in the application or use `NewSessionBackend`. The example borrows a `contract.Storage` supplied at startup. Use `sso.NewMemoryStorage()` within one process. To share sessions across processes, use the same logical storage and `Namespace`.
+For standalone pattern one see [Shared cookie](#shared-cookie). The following example uses the full backend. Implement `SessionBackend` in the application or use `NewSessionBackend`. The example borrows a `contract.Storage` supplied at startup. Use `sso.NewMemoryStorage()` within one process. To share sessions across processes, use the same logical storage and `Namespace`.
 
 ```go
 sessions, err := sso.NewSessionBackend(sso.SessionBackendOptions{
@@ -448,11 +455,14 @@ sso.SetLoginIDCookie(c.Writer, opts.Cookie, session.Token)
 
 ## Shared Cookie
 
-The [two-subdomain Gin demo](examples/sharedcookie/README.md) uses `HTTPServer.LoginHandler` for login and `BrowserClient.SharedSessionHandler` for protected pages. The following describes manual integration.
+The [two-subdomain Gin demo](examples/sharedcookie/README.md) mounts a custom login page and submit handler with `RegisterWithLogin` and protects pages with `RequireLogin()`.
 
-Pattern one shares a signed cookie and authentication storage across trusted subdomains. After authentication, the center writes the backend token with `sso.SetLoginIDCookie(c.Writer, cookie, session.Token)`. Applications call `sso.ResolveSessionCookie(c.Request, cookie, sessions)` on protected requests. Signing does not encrypt the cookie. Use HTTPS and HttpOnly in production.
+The center's `LoginHandler` sets a UUID v4 token in a trusted parent-domain cookie. Subdomains use `RequireLogin` or `ResolveSessionCookie` to check the login. Confirmed logout revokes only this browser's token. Use HTTPS, Secure and HttpOnly in production.
 
-With `HTTPOptions.Sessions`, the backend resolves and revokes tokens. Reading a stateless login ID with `LoginIDFromCookie` alone cannot detect backend revocation. See the [center and Gin application setup](DEPLOYMENT_MODES.md).
+- **DToken Auth**. Use `NewSharedCookieAuthOptions(auth, cookie)` with a dedicated namespace and `AutoRenew(false)`. Login and logout update engine sessions, terminals and tokens. Engine concurrency policies and bans apply. A normal check takes one GET with inactivity checks disabled.
+- **Lightweight cross-language integration**. With a parent domain and empty cookie keys, `NewCenterOptions` selects `NewSharedCookieBackend`. One GET reads the plain login ID. Storage TTL controls expiration and concurrent logins are unlimited.
+
+These backends use different storage formats. An application signing key is still required. Mixed deployments use the full session backend and signed cookies. See the [center and Gin application setup](DEPLOYMENT_MODES.md) and [cross-language protocol](CROSS_LANGUAGE_PROTOCOL.md).
 
 ## Signing
 
@@ -501,7 +511,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 
 Signing key selection is `Client.SecretKey` first, then `ServerOptions.SecretKey` when the client key is empty. This applies to authorization, exchange, introspection, userinfo, revocation, logout, and outgoing logout callbacks. Verification may also accept VerificationKey within the selected group; a mismatch never tries fallback keys from another group. `ClientSecret` remains the client authentication credential and is not used as an implicit signing key. `CheckSign: false` retains its existing behavior.
 
-Signed requests with a client ID load that client's current registration; unknown clients and storage failures are rejected. Repeated client parameters are rejected as ambiguous. With no client ID, the server uses the global key, or the anonymous client's key selection when `AllowAnonymousClient` is enabled. Logout still requires a trusted center login identity. Deployments using only dedicated keys may omit the global key, but must configure `Cookie.SecretKey` or a custom `LoginIDResolver` for center login state; client signing keys are never used to sign center cookies.
+Signed requests with a client ID load that client's current registration; unknown clients and storage failures are rejected. Repeated client parameters are rejected as ambiguous. With no client ID, the server uses the global key, or the anonymous client's key selection when `AllowAnonymousClient` is enabled. Logout still requires a trusted center login identity. Deployments using only dedicated keys may omit the global key. Leave session cookie keys empty for UUID backends in all three patterns. For other backends, configure `Cookie.SecretKey` or a custom `LoginIDResolver` for center login state; client signing keys are never used to sign center cookies.
 
 Updating a client's registration with `RegisterClient` changes the key used by subsequent requests and callbacks. Coordinate the change with that application's `ClientConfig.SecretKey`; previously signed requests stop working after rotation. Clients without `SecretKey` retain the existing global-key behavior. Set different keys for different applications to obtain signature isolation.
 
@@ -521,7 +531,7 @@ For opt-in timestamp checks, nonce deduplication, and operation-bound signatures
 
 | Managed integration | Purpose |
 | --- | --- |
-| `NewCenterOptions` / `Application.Registration` | Create center settings and an application record |
+| `NewCenterOptions` / `NewSharedCookieAuthOptions` / `NewSharedStoreCenterOptions` / `NewSharedStoreAuthOptions` / `NewIndependentCenterOptions` / `NewIndependentAuthOptions` / `Application.Registration` | Create center settings and an application record |
 | `NewHTTPServerChecked` / `HTTPServer.RegisterWithLogin` | Validate and persist registrations, mount Gin protocol and login routes |
 | `Application.NewBrowserClient` / `BrowserClient.RegisterRoutes` | Configure application sessions, callbacks and logout routes |
 | `BrowserClient.RequireLogin` / `CurrentLoginID` | Protect GET pages and read the local identity |
@@ -557,7 +567,7 @@ The following protocol methods belong to `Server`.
 - A Ticket is a one-time credential and is deleted from storage after successful consumption.
 - `ConsumeTicket` validates the client secret, target client, callback URL, expiration state, and allowed SSO mode.
 - The built-in `MemoryStorage` used by `sso.NewServer()` is intended for local debugging and tests only. Data is lost after process restart and it is not suitable for multi-instance deployments.
-- Production deployments should use `sso/storage/redis`. Redis storage implements atomic get-and-delete for cross-instance one-time Ticket and OAuth2 Code consumption.
+- Production deployments should use `storage/redis`. Redis storage implements atomic get-and-delete for cross-instance one-time Ticket and OAuth2 Code consumption.
 - Production deployments should enable `CheckSign` and configure `SecretKey` so Server and Client traffic, including logout callbacks, is protected against tampering.
 - Logout callbacks require absolute HTTP(S) URLs without user information, query strings or fragments. Registration and delivery both check allowed origins. Unscoped notifications may skip removed clients. Explicit logout scopes report them as failures.
 - Ticket and SSO OAuth2 Code consumption prefers `contract.AtomicStorage`. Ordinary `Storage` serializes consumption within one server instance only.

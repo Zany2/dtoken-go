@@ -1,6 +1,6 @@
 # Redis 多副本生命周期验收
 
-[English](REPLICAS.md) · [适配器说明](README_zh.md) · [发布验收](../../RELEASE_CHECKLIST_zh.md)
+[English](REPLICAS.md) · [Redis 接入](../../sso/README_zh.md) · [发布验收](../../sso/RELEASE_CHECKLIST_zh.md)
 
 这组集成用例使用真实 Redis、独立连接池及多个独立 Server／ClientApp／BrowserClient 实例。HTTP 请求通过实际处理器在进程内传输，不监听端口。它验证共享存储语义，不声称启动了多个操作系统进程、真实浏览器或 Redis 集群。
 
@@ -15,7 +15,7 @@
 | `TestRedisReplicasConditionalWrite` | 两个连接区分空值与缺失键，校验条件替换、有效期、过期快照删除失败和匹配删除 |
 | `TestRedisReplicasBindingIndex` | 两个中心并发登记八个应用，通知期间同地址重新登记，清理报告冲突并保留绑定，新一轮下线完成清理 |
 
-账号下线用例中的中心／应用会话是 Redis 中的应用自有标记，由实际 `CenterLogout` 和注销回调删除，用于验证组合顺序。完整 Auth 令牌和浏览器会话语义仍由[部署示例](../../../examples/sso_deployment/README_zh.md)的回归负责。故障通过关闭客户端连接和返回 503 模拟，不会主动停止 Redis，也不覆盖网络分区、持久化丢失或故障转移。
+账号下线用例中的中心／应用会话是 Redis 中的应用自有标记，由实际 `CenterLogout` 和注销回调删除，用于验证组合顺序。完整 Auth 令牌和浏览器会话语义仍由[部署示例](../../examples/sso_deployment/README_zh.md)的回归负责。故障通过关闭客户端连接和返回 503 模拟，不会主动停止 Redis，也不覆盖网络分区、持久化丢失或故障转移。
 
 ## 执行方式
 
@@ -23,8 +23,8 @@
 
 ```powershell
 $env:DTOKEN_REDIS_URL = 'redis://127.0.0.1:6379/15'
-go test ./sso/storage/redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
-go test -race ./sso/storage/redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
+go test ./tests/sso_redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
+go test -race ./tests/sso_redis/... -run TestRedisReplicas -count=1 -v -timeout=5m
 ```
 
 地址应指向测试实例。未设置变量时集成用例明确跳过；已设置但无法连接时失败，不能视为通过。测试连接错误不打印原始 Redis URL，避免把其中的凭据写入日志。Go 版本按工作区要求准备，竞态检查还需要平台支持的 race 工具链。

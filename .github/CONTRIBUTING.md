@@ -33,6 +33,28 @@ Start with the [architecture](../docs/design/architecture.md) and [source layout
 
 新增代码前先阅读[架构设计](../docs/design/architecture_zh.md)与[源码目录](../docs/design/source-layout_zh.md)。依赖约束和现有检查统一维护在[模块化设计](../docs/design/modular_zh.md)，公开类型来源及资源共享约定维护在 [API 与生命周期](../docs/design/api-lifecycle_zh.md)。
 
+## Branch naming / 分支命名
+
+Use the following names for long-lived branches and prefixes for task branches. 分支按以下长期名称和任务前缀命名。
+
+| Branch or prefix / 分支或前缀 | Purpose / 用途 | Example / 示例 |
+| --- | --- | --- |
+| `main` | Stable mainline / 稳定主分支 | `main` |
+| `develop` | Daily development and feature integration / 日常开发与功能集成 | `develop` |
+| `feature/` | New features and experiments / 新功能开发与实验 | `feature/sso`, `feature/access-provider-cache` |
+| `fix/` | Routine bug fixes / 常规问题修复 | `fix/token-renewal` |
+| `hotfix/` | Urgent fixes for published versions / 已发布版本的紧急修复 | `hotfix/session-expiry` |
+| `refactor/` | Architecture and code restructuring / 架构调整与代码重构 | `refactor/terminal-cleanup` |
+| `docs/` | Documentation changes / 文档修改 | `docs/engine-login-flow` |
+| `release/` | Release preparation / 版本发布准备 | `release/v1.0.0` |
+| `archive/` | Historical snapshots / 历史版本归档 | `archive/develop-before-refactor-20261127` |
+
+Use lowercase English task names with hyphens between words. Archive names follow `archive/<description>-YYYYMMDD`, and release branches follow `release/v<version>`. Keep existing archive names and automatically generated Dependabot branch names. 任务名称使用英文小写，多个单词以连字符连接；归档使用 `archive/<描述>-YYYYMMDD`，发布准备使用 `release/v<版本号>`。已有归档和 Dependabot 自动分支保留原名。
+
+Integrate feature, fix, refactor, and documentation work into `develop`, then merge verified changes into `main`. Apply urgent published-version fixes to the affected release line and synchronize them back into `develop`. 功能、常规修复、重构与文档变更集成到 `develop`，验证后合并到 `main`。已发布版本的紧急修复在对应发布线上处理，并同步回 `develop`。
+
+Separate worktrees can use different task branches, such as `develop` for core development and `feature/sso` for SSO development. Verify the chat's working directory before editing. 独立 worktree 可以使用不同分支，例如主工作区使用 `develop`、SSO 工作区使用 `feature/sso`；编辑前确认当前对话的实际工作目录。
+
 ## Development environment / 开发环境
 
 Use the Go version declared in `go.work` or a compatible newer version. The workspace currently requires Go 1.27.0, while most individual modules declare Go 1.25.0. Run module commands from the corresponding module directory so workspace dependencies resolve to this checkout.

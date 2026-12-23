@@ -41,12 +41,42 @@ func (c DeploymentConfig) Validate() error {
 func (c *DeploymentConfig) prepare() error {
 	c.Client = normalizeClientConfig(c.Client)
 	client := &c.Client
+	raw := usesUUIDCookie(c.Sessions)
+	if raw {
+		if mode := sharedTokenMode(c.Sessions); mode != "" {
+			if mode != c.Deployment {
+				return configError("Deployment.Sessions", "UUID backend does not match deployment", ErrModeUnsupported)
+			}
+			if mode == DeploymentSharedStore {
+				switch backend := c.Sessions.(type) {
+				case *uuidSessionBackend:
+					c.Sessions = backend.forClient(client.ClientID)
+				case *authBackend:
+					view := *backend
+					view.clientID = client.ClientID
+					c.Sessions = &view
+				}
+			}
+		} else if backend, ok := c.Sessions.(*independentBackend); ok {
+			if c.Deployment != DeploymentHTTP || backend.clientID != client.ClientID {
+				return configError("Deployment.Sessions", "independent backend requires its registered HTTP application", ErrModeUnsupported)
+			}
+		} else {
+			return configError("Deployment.Sessions", "UUID backend does not match deployment", ErrModeUnsupported)
+		}
+		if err := validateSharedTokenCookie(c.Cookie, c.Deployment); err != nil {
+			return err
+		}
+		if !client.CheckSign || client.ReplayProtection == nil {
+			return configError("Deployment.Client", "UUID cookies require signing and replay protection for protocol requests", nil)
+		}
+	}
 	if c.MapLoginID != nil && c.Deployment != DeploymentHTTP {
 		return configError("Deployment.MapLoginID", "only HTTP deployments can map identities", nil)
 	}
 	if c.Deployment == DeploymentSharedStore || c.Deployment == DeploymentHTTP {
-		if c.Cookie.SecretKey == "" || c.Cookie.Domain != "" || c.Cookie.MaxAge < 0 || c.Cookie.SameSite == http.SameSiteStrictMode {
-			return configError("Deployment.Cookie", "requires a signed host-only cookie usable on cross-site returns", nil)
+		if (!raw && c.Cookie.SecretKey == "") || c.Cookie.Domain != "" || c.Cookie.MaxAge < 0 || c.Cookie.SameSite == http.SameSiteStrictMode {
+			return configError("Deployment.Cookie", "requires a host-only cookie usable across sites and signing for full sessions", nil)
 		}
 	}
 	switch c.Deployment {
@@ -54,7 +84,7 @@ func (c *DeploymentConfig) prepare() error {
 		if client.RegisterCallback || client.ClientID == ClientAnonymous {
 			return configError("Deployment.Client", "shared-cookie requires a named application without logout callbacks", nil)
 		}
-		if c.Cookie.SecretKey == "" {
+		if !raw && c.Cookie.SecretKey == "" {
 			return configError("Deployment.Cookie.SecretKey", "a session cookie signing key is required", ErrSignSecretRequired)
 		}
 		for _, path := range []string{client.Endpoints.Authorize, client.Endpoints.Logout} {
@@ -70,11 +100,20 @@ func (c *DeploymentConfig) prepare() error {
 		if client.ClientID == ClientAnonymous || client.RegisterCallback {
 			return configError("Deployment.Client", "shared-store requires a named application without logout callbacks", nil)
 		}
-		if _, ok := c.Sessions.(CenterSessionResolver); !ok {
+		if !canResolveCenter(c.Sessions) {
 			return configError("Deployment.Sessions", "shared-store requires CenterSessionResolver", nil)
 		}
 		if client.UseHTTPCheck || !client.usesLocalExchange() {
 			return configError("Deployment", "shared-store requires local exchange without UseHTTPCheck", nil)
+		}
+		if raw {
+			exchange := client.ExchangeService
+			if exchange == nil {
+				exchange = client.SharedStoreServer.exchangeCore(nil)
+			}
+			if !exchange.options.CheckSign || exchange.options.ReplayProtection == nil {
+				return configError("Deployment.Client", "UUID sessions require signed local exchange with replay protection", ErrReplayProtectionConfig)
+			}
 		}
 	case DeploymentHTTP:
 		if client.ClientID == ClientAnonymous || !client.CheckSign || !client.RegisterCallback {
@@ -112,24 +151,30 @@ func (c DeploymentConfig) NewBrowserClient(options BrowserClientOptions) (*Brows
 	if err := c.prepare(); err != nil {
 		return nil, err
 	}
-	browser, err := newBrowserClient(&ClientApp{config: c.Client}, options)
+	app := &ClientApp{config: c.Client}
+	if c.Deployment == DeploymentSharedCookie {
+		origin := sharedCookieOrigin(c.Cookie, options.Origin)
+		if options.PKCE || options.CallbackURL != "" || origin == "" {
+			return nil, ErrBrowserConfig
+		}
+		return &BrowserClient{app: app, shared: &c, origin: origin}, nil
+	}
+
+	if usesUUIDCookie(c.Sessions) && !options.PKCE {
+		return nil, configError("BrowserClientOptions.PKCE", "cross-site UUID sessions require PKCE", ErrPKCERequired)
+	}
+	browser, err := newBrowserClient(app, options)
 	if err != nil {
 		return nil, err
 	}
-	if c.Deployment == DeploymentSharedCookie {
-		if options.PKCE || !sharedCookieCovers(c.Cookie, options.CallbackURL) {
-			return nil, ErrBrowserConfig
-		}
-	} else {
-		target, _ := url.Parse(options.CallbackURL)
-		if c.Cookie.Secure && target.Scheme != "https" || !browserCookiePathMatches(target.EscapedPath(), c.Cookie.Path) {
-			return nil, ErrBrowserConfig
-		}
-		c.Cookie.Secure = target.Scheme == "https"
-		c.Cookie.HTTPOnly = true
-		if c.Deployment == DeploymentSharedStore {
-			browser.app.centers = c.Sessions.(CenterSessionResolver)
-		}
+	target, _ := url.Parse(options.CallbackURL)
+	if c.Cookie.Secure && target.Scheme != "https" || !browserCookiePathMatches(target.EscapedPath(), c.Cookie.Path) {
+		return nil, ErrBrowserConfig
+	}
+	c.Cookie.Secure = target.Scheme == "https"
+	c.Cookie.HTTPOnly = true
+	if c.Deployment == DeploymentSharedStore {
+		browser.app.centers = c.Sessions
 	}
 	browser.options.KeyPrefix += string(c.Deployment) + ":"
 	browser.shared = &c

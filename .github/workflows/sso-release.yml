@@ -15,10 +15,6 @@ on:
         description: 'Exact published storage/redis version / 通用 Redis 存储精确发布版本'
         required: true
         type: string
-      sso_redis_version:
-        description: 'Exact published sso/storage/redis version / SSO Redis 精确发布版本'
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -48,5 +44,4 @@ jobs:
           ROOT_VERSION: ${{ inputs.root_version }}
           SSO_VERSION: ${{ inputs.sso_version }}
           REDIS_VERSION: ${{ inputs.redis_version }}
-          SSO_REDIS_VERSION: ${{ inputs.sso_redis_version }}
-        run: bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION" "$SSO_REDIS_VERSION"
+        run: bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION"

@@ -28,7 +28,7 @@ func TestApplicationStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range []Application{
-		{Deployment: DeploymentSharedCookie, ClientID: "portal", SecretKey: "portal-key", CallbackURL: "https://portal.example.com/callback"},
+		{Deployment: DeploymentSharedCookie, ClientID: "portal", SecretKey: "portal-key", Origin: "https://portal.example.com"},
 		{Deployment: DeploymentSharedStore, ClientID: "store", SecretKey: "store-key", ClientSecret: "exchange-key", CallbackURL: "https://store.test/callback"},
 		{Deployment: DeploymentHTTP, ClientID: "orders", SecretKey: "orders-key", CallbackURL: "https://orders.test/callback", LogoutCallbackURL: "https://orders.test/notify"},
 	} {
@@ -37,6 +37,9 @@ func TestApplicationStartup(t *testing.T) {
 			t.Fatal(err)
 		}
 		opts.Clients[a.ClientID] = registration
+		if a.Deployment != DeploymentSharedCookie && (len(registration.RedirectURIs) != 1 || registration.RedirectURIs[0] != a.CallbackURL) {
+			t.Fatalf("%s login callback differs from registration", a.ClientID)
+		}
 		local := &configurationStorage{MemoryStorage: NewMemoryStorage()}
 		t.Cleanup(func() { _ = local.Close() })
 		options := ApplicationOptions{
@@ -46,6 +49,10 @@ func TestApplicationStartup(t *testing.T) {
 		switch a.Deployment {
 		case DeploymentSharedCookie:
 			options.Sessions, options.Cookie = opts.Sessions, opts.Cookie
+			options.StateCookie = CookieOptions{}
+			if len(registration.RedirectURIs) != 0 || len(registration.AllowOrigins) != 1 || registration.AllowOrigins[0] != a.Origin {
+				t.Fatal("expected only the registered shared-cookie origin")
+			}
 		case DeploymentSharedStore:
 			options.Sessions, options.ExchangeService = opts.Sessions, exchange
 		case DeploymentHTTP:
@@ -57,7 +64,7 @@ func TestApplicationStartup(t *testing.T) {
 		}
 		cfg := browser.app.Config()
 		if !cfg.CheckSign || cfg.ReplayProtection == nil || cfg.ReplayProtection.storage != local || cfg.ClientID != registration.ClientID ||
-			cfg.SecretKey != registration.SecretKey || cfg.ClientSecret != registration.ClientSecret || browser.options.CallbackURL != registration.RedirectURIs[0] {
+			cfg.SecretKey != registration.SecretKey || cfg.ClientSecret != registration.ClientSecret || browser.options.CallbackURL != a.CallbackURL {
 			t.Fatalf("%s registration and application differ", a.ClientID)
 		}
 		if registration.SharedCookie != (a.Deployment == DeploymentSharedCookie) || registration.SharedStore != (a.Deployment == DeploymentSharedStore) ||
@@ -177,11 +184,12 @@ func TestApplicationStartupErrors(t *testing.T) {
 	missing = options
 	missing.Cookie.Domain = "example.com"
 	missing.ServerURL = "https://center.example.com"
-	app.CallbackURL = "https://app.example.com/callback"
+	app.Origin, app.CallbackURL = "https://app.example.com", ""
 	if _, err := app.NewBrowserClient(missing); !errors.Is(err, ErrSSOConfig) {
 		t.Fatalf("missing shared sessions: %v", err)
 	}
 	app.Deployment = DeploymentSharedStore
+	app.Origin, app.CallbackURL = "", "https://app.example.com/callback"
 	options.Sessions = testSessionBackend(t, store, "company")
 	if _, err := app.NewBrowserClient(options); !errors.Is(err, ErrSSOConfig) {
 		t.Fatalf("missing local exchange: %v", err)

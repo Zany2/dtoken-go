@@ -14,7 +14,7 @@
 | HTTP 公共层 | httpauth、httpauth/context |
 | 框架适配 | integrations/<framework> |
 | 组件实现 | codec、generator、logging、pool、storage |
-| 单点登录 | sso、sso/storage/redis |
+| 单点登录 | sso |
 
 ## 依赖规则
 
@@ -40,8 +40,8 @@
 | 可选组件 | codec/jsonv2、codec/msgpack、logging/gf、storage/redis | 隔离可选依赖或工具链要求 |
 | 框架集成 | integrations 下的九个框架目录 | 隔离框架依赖并单独发布 |
 | 路由规则生成器 | tools/goctl-dtoken | 在开发阶段读取 goctl 插件输入，生成 go-zero 规则 |
-| SSO | sso、sso/storage/redis | 独立子系统和存储扩展 |
-| 示例与应用测试 | examples 下的应用、tests/gin_core_app、tests/gin_core_flow | 隔离应用依赖，不作为核心运行时依赖 |
+| SSO | sso | 独立子系统，复用公共存储组件 |
+| 示例与应用测试 | examples 下的应用、tests/gin_core_app、tests/gin_core_flow、tests/sso_redis | 隔离应用依赖，不作为核心运行时依赖 |
 
 每个 go.mod 定义实际模块边界，go.work 仅组合本地开发模块。nonce、oauth2、ticket、shortkey 是独立组合的包，仍随根模块发布；contract 下的能力接口也不单独发布。
 

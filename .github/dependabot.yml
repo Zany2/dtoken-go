@@ -29,7 +29,6 @@ updates:
       - /integrations/kratos
       - /examples/*
       - /sso
-      - /sso/storage/*
       - /tests/*
       - /tools/goctl-dtoken
     schedule:

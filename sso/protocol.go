@@ -106,6 +106,8 @@ type ParamNames struct {
 	GrantExpiresAt string
 	// Deployment selects a managed authorization flow. Deployment 选择托管授权流程。
 	Deployment string
+	// SharedCookieMiss signals automatic login without a usable shared session. SharedCookieMiss 标识应用缺少有效共享会话时发起的自动登录。
+	SharedCookieMiss string
 	// CodeChallenge names the PKCE challenge parameter. CodeChallenge 指定 PKCE 挑战参数名。
 	CodeChallenge string
 	// CodeChallengeMethod names the PKCE method parameter. CodeChallengeMethod 指定 PKCE 算法参数名。
@@ -169,6 +171,7 @@ func DefaultParamNames() ParamNames {
 		LogoutScope:          "logoutScope",
 		GrantExpiresAt:       "grantExpiresAt",
 		Deployment:           "deployment",
+		SharedCookieMiss:     "sharedCookieMiss",
 		CodeChallenge:        "code_challenge",
 		CodeChallengeMethod:  "code_challenge_method",
 		CodeVerifier:         "code_verifier",
@@ -315,6 +318,9 @@ func normalizeParamNames(value ParamNames) ParamNames {
 	if value.Deployment == "" {
 		value.Deployment = defaults.Deployment
 	}
+	if value.SharedCookieMiss == "" {
+		value.SharedCookieMiss = defaults.SharedCookieMiss
+	}
 	if value.CodeChallenge == "" {
 		value.CodeChallenge = defaults.CodeChallenge
 	}
@@ -415,7 +421,7 @@ func distinctParamNames(names ParamNames) bool {
 func protocolParamNames(names ParamNames) []string {
 	return []string{
 		names.CodeChallenge, names.CodeChallengeMethod, names.CodeVerifier,
-		names.LogoutScope, names.GrantExpiresAt, names.Deployment, names.Redirect, names.Ticket, names.Code, names.SessionID, names.Back, names.Mode,
+		names.LogoutScope, names.GrantExpiresAt, names.Deployment, names.SharedCookieMiss, names.Redirect, names.Ticket, names.Code, names.SessionID, names.Back, names.Mode,
 		names.Scope, names.LoginID, names.Client, names.TokenName, names.TokenValue,
 		names.DeviceID, names.ClientSecret, names.Callback, names.AutoLogout, names.Name,
 		names.Password, names.Timestamp, names.Nonce, names.Action, names.Sign,

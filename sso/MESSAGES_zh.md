@@ -22,7 +22,7 @@ opts.LoadUser = func(ctx context.Context, clientID, centerID string) (map[string
 }
 ```
 
-中心使用 `NewCenterOptions` 提供的会话后端或实现 `CenterSessionResolver` 的自定义后端。`RegisterWithLogin`、`Register` 和 `Handler` 都会挂载消息接收端点。仅查询资料时，应用无需配置 `MessageURL` 或接收路由。
+中心可使用内置后端或实现 `CenterSessionResolver` 的自定义后端。三种模式的中心使用 Auth 时，中心从账号终端列表匹配 Token 摘要，再核对登录状态和账号。托管 Ticket 兑换也会核对关联，日常应用登录校验无需查询中心终端列表。`RegisterWithLogin`、`Register` 和 `Handler` 都会挂载消息接收端点。仅查询资料时，应用无需配置 `MessageURL` 或接收路由。
 
 ```go
 router.GET("/profile", browser.RequireLogin(), func(c *gin.Context) {

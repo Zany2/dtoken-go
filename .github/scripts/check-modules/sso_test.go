@@ -10,7 +10,7 @@ import (
 // TestSSOModuleEntriesWithoutWorkspace checks minimum-Go discovery without loading go.work or invoking Go. TestSSOModuleEntriesWithoutWorkspace 检查最低 Go 版本模块发现，不加载 go.work 或调用 Go。
 func TestSSOModuleEntriesWithoutWorkspace(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "source with spaces")
-	paths := []string{".", "sso", "storage/redis", "sso/storage/redis"}
+	paths := []string{".", "sso", "storage/redis", "tests/sso_redis"}
 	for _, path := range paths {
 		directory := filepath.Join(root, filepath.FromSlash(path))
 		if err := os.MkdirAll(directory, 0700); err != nil {

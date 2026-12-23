@@ -78,7 +78,7 @@ func (o HTTPOptions) validateMessages() error {
 		}
 		return nil
 	}
-	if _, ok := o.Sessions.(CenterSessionResolver); o.LoadUser != nil && !ok {
+	if o.LoadUser != nil && !canResolveCenter(o.Sessions) {
 		return configError("LoadUser", "requires a center session resolver", nil)
 	}
 	return validateMessaging(o.CheckSign, o.ReplayProtection, normalizeParamNames(o.Params), o.Messages)

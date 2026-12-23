@@ -25,7 +25,7 @@ func (h *HTTPServer) validateTerminalAuthorization(client *Client, values url.Va
 	if client.IndependentCallbackURL == "" {
 		return validateStoreAuthorization(values, p)
 	}
-	if _, ok := h.options.Sessions.(CenterSessionResolver); !ok || !h.options.CheckSign || !h.options.EnableSLO || client.SharedStore || client.SharedCookie {
+	if !canResolveCenter(h.options.Sessions) || !h.options.CheckSign || !h.options.EnableSLO || client.SharedStore || client.SharedCookie {
 		return ErrSSOConfig
 	}
 	if values.Get(p.Deployment) != string(DeploymentHTTP) || Mode(values.Get(p.Mode)) != ModeTicket {

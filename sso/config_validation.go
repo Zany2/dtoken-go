@@ -134,8 +134,11 @@ func (c *Client) Validate() error {
 	if c.SharedStore && (c.SharedCookie || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0 || !ticketOnly) {
 		return configError("Client.SharedStore", "requires a named Ticket client with a registered callback", ErrModeUnsupported)
 	}
-	if c.SharedCookie && (c.RequirePKCE || len(c.Modes) != 0 || c.ClientID == ClientAnonymous || len(c.RedirectURIs) == 0) {
-		return configError("Client.SharedCookie", "requires a named client with registered redirects and no credential modes or PKCE", ErrModeUnsupported)
+	if c.SharedCookie && (c.RequirePKCE || len(c.Modes) != 0 || c.ClientID == ClientAnonymous) {
+		return configError("Client.SharedCookie", "requires a named client without credential modes or PKCE", ErrModeUnsupported)
+	}
+	if c.SharedCookie && (len(c.AllowOrigins) == 0 || len(c.RedirectURIs) != 0) {
+		return configError("Client.AllowOrigins", "shared cookies require application origins without login callbacks", ErrInvalidRedirectURI)
 	}
 	for _, mode := range c.Modes {
 		if !validSSOMode(mode) {
@@ -146,7 +149,7 @@ func (c *Client) Validate() error {
 		if !validConfigURL(redirect) {
 			return configError("Client.RedirectURIs", "must contain absolute HTTP(S) URLs without userinfo or fragments", ErrInvalidRedirectURI)
 		}
-		if (c.SharedCookie || c.SharedStore || c.IndependentCallbackURL != "") && strings.Contains(redirect, "?") {
+		if (c.SharedStore || c.IndependentCallbackURL != "") && strings.Contains(redirect, "?") {
 			return configError("Client.RedirectURIs", "managed browser callbacks must be query-free", ErrInvalidRedirectURI)
 		}
 	}
@@ -219,7 +222,7 @@ func (o HTTPOptions) Validate() error {
 	if err := validateVerificationKey(cookie.SecretKey, cookie.VerificationKey, "Cookie.VerificationKey"); err != nil {
 		return err
 	}
-	if o.LoginIDResolver == nil && cookie.SecretKey == "" {
+	if o.LoginIDResolver == nil && cookie.SecretKey == "" && !usesUUIDCookie(o.Sessions) {
 		return configError("LoginIDResolver", "provide a resolver or a signed center cookie key", ErrSignSecretRequired)
 	}
 	if err := validateCookieAttributes(cookie); err != nil {

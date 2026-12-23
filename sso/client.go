@@ -78,8 +78,8 @@ func DefaultClientConfig() ClientConfig {
 
 // ClientApp helps a business application build SSO URLs. ClientApp 帮助业务应用构建 SSO URL。
 type ClientApp struct {
-	centers CenterSessionResolver // Local session checks for managed shared-store login. 模式二本地中心会话检查。
-	config  ClientConfig          // config stores client-side config. config 存储客户端配置。
+	centers SessionBackend // Local session checks for managed shared-store login. 模式二本地中心会话检查。
+	config  ClientConfig   // config stores client-side config. config 存储客户端配置。
 }
 
 // CredentialRequest defines a client-side SSO credential request. CredentialRequest 定义客户端侧 SSO 凭证请求。

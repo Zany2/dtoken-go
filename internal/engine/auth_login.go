@@ -592,6 +592,12 @@ func (m *Manager) GetTokenCreateTime(ctx context.Context, tokenValue string) (in
 
 // GetTokenTTL retrieves the remaining time-to-live for a token in seconds. GetTokenTTL 获取 Token 的剩余有效时间（秒）。
 func (m *Manager) GetTokenTTL(ctx context.Context, tokenValue string) (int64, error) {
+	ttl, err := m.GetTokenTTLDuration(ctx, tokenValue)
+	return normalizeTTLSeconds(ttl), err
+}
+
+// GetTokenTTLDuration preserves storage precision and the TTLNotFound and TTLNoExpire sentinels. GetTokenTTLDuration 保留存储的剩余时间精度及键不存在、永不过期的哨兵值。
+func (m *Manager) GetTokenTTLDuration(ctx context.Context, tokenValue string) (time.Duration, error) {
 	if m.IsClosed() {
 		return 0, derror.ErrManagerNotFound
 	}
@@ -607,7 +613,7 @@ func (m *Manager) GetTokenTTL(ctx context.Context, tokenValue string) (int64, er
 		return 0, fmt.Errorf("%w: %v", derror.ErrStorageUnavailable, err)
 	}
 
-	return normalizeTTLSeconds(ttl), nil
+	return ttl, nil
 }
 
 // normalizeTTLSeconds normalizes storage ttl sentinels to seconds. normalizeTTLSeconds 将存储 TTL 哨兵值归一化为秒数。
