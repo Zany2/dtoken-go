@@ -25,6 +25,10 @@ func TestMutationsRespectAtomicLockAndCancellation(t *testing.T) {
 			_, err := s.SetIfAbsent(ctx, "new-key", "new", 0)
 			return err
 		}},
+		{"compare and swap", func(ctx context.Context, s *Storage) error {
+			_, err := s.CompareAndSwapBytes(ctx, "key", []byte("original"), []byte("new"), 0)
+			return err
+		}},
 	}
 	for _, op := range operations {
 		t.Run(op.name, func(t *testing.T) {

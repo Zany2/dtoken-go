@@ -216,4 +216,4 @@ eventMgr.RegisterFunc(listener.EventAll, func(data *listener.EventData) {
 
 - [Auth instance API](../../api/auth.md)
 - [Lifecycle](../../design/api-lifecycle.md)
-- [SSO Redis storage](../../../sso/storage/redis/README.md)
+- [SSO Redis storage](../../../sso/README.md#redis-storage)

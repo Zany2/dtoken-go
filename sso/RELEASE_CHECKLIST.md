@@ -11,8 +11,8 @@ Run from the repository root with the workspace's Go version and dependencies av
 ```powershell
 go test ./sso/... -count=1
 go test ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
-go test -race ./sso/... ./sso/storage/redis/... ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
-go test ./sso/storage/redis/... -count=1
+go test -race ./sso/... ./tests/sso_redis/... ./examples/sso_server/... ./examples/sso_client/... ./examples/sso_gin_server/... ./examples/sso_gin_client/... ./examples/sso_deployment/... -count=1
+go test ./tests/sso_redis/... -count=1
 ```
 
 The Redis module's integration tests require `DTOKEN_REDIS_URL` pointing to a dedicated test Redis with GETDEL support (6.2+). Without that variable, Redis integration is skipped; constructor checks alone do not validate Redis. Race detection requires a supported Go race toolchain. The deployment shutdown test opens a temporary loopback listener. See [testing details](TESTING.md) for the full commands and storage behavior.
@@ -22,12 +22,12 @@ The Redis module's integration tests require `DTOKEN_REDIS_URL` pointing to a de
 | Managed setup and Gin routes | Start each pattern and reject bad settings, duplicate routes and invalid landing paths before mounting | Pending [focused checks](TESTING.md#focused-managed-integration-checks) |
 | Profiles and messages | Verify center ID mapping, both message directions, profile synchronization, error classification and cancellation | Pending [message tests](messages_test.go) |
 | Concurrent registration and logout | Preserve renewals on conflict, distinguish pre-revocation and cleanup failures, and retain ordinary storage fallback | Pending [logout checks](LOGOUT_RELIABILITY.md) |
-| Minimum Go | SSO and SSO Redis pass with their own declared Go, workspace and automatic toolchain upgrades disabled | CI matrix and -sso discovery added; pending execution |
+| Minimum Go | SSO and `tests/sso_redis` pass with their own declared Go, workspace and automatic toolchain upgrades disabled | CI matrix and -sso discovery added; pending execution |
 | JSON response integrity | Encode before commitment; fixed 500 on failure, retained diagnostics and unchanged credential consumption | Five regression groups added; pending execution; see [response encoding](HTTP_ERRORS.md#response-encoding) |
 | Center HTTP failures | Six endpoints hide internal diagnostics, retain classification and observe failures once without changing credential lifecycles | Regression sources and public facade example added; pending execution; see [HTTP errors](HTTP_ERRORS.md) |
-| SSO release dependency set | Root, SSO, general Redis and SSO Redis remain at exact requested versions without replacements | Dedicated consumer and manual workflow added; pending execution |
+| SSO release dependency set | Root, SSO and the common Redis module remain at exact requested versions without replacements | Dedicated consumer and manual workflow added; pending execution |
 | HTTP request limits | Six center endpoints and both callback types reject overflow with 413 before nonce/state/credential consumption | Six regression groups added; pending execution |
-| Redis replica lifecycle | One-time credentials, state, nonces, rotation, failed logout recovery, conditional writes and concurrent binding cleanup | Six cases pending on live Redis. See [permissions and acceptance](storage/redis/REPLICAS.md) |
+| Redis replica lifecycle | One-time credentials, state, nonces, rotation, failed logout recovery, conditional writes and concurrent binding cleanup | Six cases pending on live Redis. See [permissions and acceptance](../tests/sso_redis/REPLICAS.md) |
 | Signing-key rotation | Preparation, switch and retirement preserve client isolation and nonce history; delivery uses only active keys | Six SSO groups and two deployment tests added; pending execution |
 | External consumers and documentation | SSO public APIs work with workspace disabled; requested published versions remain selected; marked configuration examples compile | Consumer fixture and CI entries added; pending execution |
 | Request parameter consistency | Duplicate protocol fields and mixed credentials rejected before nonce/credential consumption; valid scalar and multi-value extension requests preserved | Eight test groups added; pending execution |
@@ -38,9 +38,9 @@ The Redis module's integration tests require `DTOKEN_REDIS_URL` pointing to a de
 | Cancellation | Pre-canceled requests never reach transport; canceled response bodies are closed; no identity or session accepted; browser state remains consumed | Sources added; pending execution |
 | Session lifetime | Center authorization, exchange, and app sessions enforce absolute deadlines even when Auth TTL is longer | Sources added; pending execution |
 | Resource ownership | Shutdown waits for handler completion after connection closure; borrowed storage is not prematurely disposed | Sources added; pending execution |
-| Independent modules | SSO, Redis adapter and all five example modules checked explicitly | Pending execution |
+| Independent modules | SSO, Redis integration tests and all five example modules checked explicitly | Pending execution |
 
-For isolated-module, documentation and external-consumer commands, see the [upgrade and release guide](MIGRATION.md). The regular consumer check uses checkout replacements; the optional three-version invocation checks published root/Gin/SSO modules without replacements. The dedicated four-version SSO check also covers both Redis adapters; minimum Go has a separate CI matrix. Commands and boundaries are in the same upgrade guide.
+For isolated-module, documentation and external-consumer commands, see the [upgrade and release guide](MIGRATION.md). The regular consumer check uses checkout replacements; the optional three-version invocation checks published root/Gin/SSO modules without replacements. The dedicated three-version SSO check covers the common Redis module; minimum Go has a separate CI matrix. Commands and boundaries are in the same upgrade guide.
 
 ## Deployment checks to perform
 
@@ -67,7 +67,7 @@ Fill each row from execution evidence. Keep unexecuted checks pending; skipped R
 | Item | Record |
 | --- | --- |
 | Verification source | Commit SHA, uncommitted changes and selected workflow ref |
-| Dependency set | Four requested and selected versions; whether replacements are enabled |
+| Dependency set | Three requested and selected versions; whether replacements are enabled |
 | Environment | OS/architecture, Go, GOWORK, GOTOOLCHAIN and race toolchain |
 | Automated checks | Commands or CI links, exit codes, failures/skips; currently pending |
 | Deployment | Redis version, replica layout, browser/proxy environment, recovery results; currently pending |

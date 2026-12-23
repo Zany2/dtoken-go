@@ -35,15 +35,15 @@ The [managed setup](CONFIGURATION.md#managed-application-setup) includes separat
 - `Endpoints` / `ParamNames`: centralized SSO HTTP endpoint and parameter names.
 - `Signer`: HMAC-SHA256 request parameter signing helper.
 
-## Subpackages
+## SSO and shared components
 
-| Subpackage | Description |
+| Package | Description |
 | --- | --- |
 | `sso` | Core protocol, credential models, server APIs, and Gin handlers |
 | `sso/httpserver` | Gin integration facade for modular imports |
-| `sso/codec/json` | Built-in JSON codec |
-| `sso/storage/memory` | Built-in in-memory storage for local verification and tests only |
-| `sso/storage/redis` | Production-oriented Redis storage |
+| `codec/json` | Built-in JSON codec |
+| `storage/memory` | Built-in in-memory storage for local verification and tests only |
+| `storage/redis` | Production-oriented Redis storage |
 
 The root package keeps `sso.NewServer()`, `sso.NewHTTPServer()`, `sso.JSONCodec`, `sso.MemoryStorage`, and other existing entry points. Update earlier HTTP integrations using the [Gin migration guide](MIGRATION.md#gin-http-integration) for route registration, browser callbacks, and middleware.
 
@@ -118,19 +118,21 @@ if err != nil {
 fmt.Println(info.LoginID)
 ```
 
-For production, use the Redis default component:
+For production, inject the common Redis storage and transfer ownership of the dedicated connection to the server.
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
-	sso.WithConfig(sso.DefaultConfig()),
-)
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
 if err != nil {
 	return err
 }
-defer server.Close() // The URL/config constructors create the Redis client and transfer ownership to Server.
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
+	sso.WithConfig(sso.DefaultConfig()),
+)
+defer server.Close()
 ```
 
 You can also inject an existing storage explicitly:
@@ -388,29 +390,34 @@ A nil hook preserves the existing SSO-storage-only checks. This option does not 
 
 ## Redis Storage
 
-Redis is recommended for production. The Redis component supports atomic get-and-delete for Tickets and OAuth2 Codes and concurrent updates to the same account’s logout bindings across centers. The built-in SSO memory store also supports conditional writes when instances share one object. With ordinary custom storage, registration and cleanup are serialized only within a single `Server`. See [logout reliability](LOGOUT_RELIABILITY.md) for deployment requirements and conflict handling.
+The common `storage/redis` package provides `NewStorage(url)` and `NewStorageFromConfig(cfg)` with a connection check. Wrap an existing client with `NewStorageFromClient(client)` or pass existing storage to `sso.WithStorage(store)`. The caller closes shared connections. For a dedicated connection, place `WithStorageOwnership(true)` after the final `WithStorage` option so the SSO server closes it. Single-use credentials require GETDEL on Redis 6.2 or later.
+
+Redis is recommended for production. The Redis component supports atomic get-and-delete for Tickets and OAuth2 Codes and concurrent updates to the same account’s logout bindings across centers. The common memory store also supports conditional writes when instances share one object. With ordinary custom storage, registration and cleanup are serialized only within a single `Server`. See [logout reliability](LOGOUT_RELIABILITY.md) for deployment requirements and conflict handling.
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
+defer server.Close()
 ```
 
-Use a dedicated test Redis instance for one-time consumption, registration and logout cleanup. For replicas also check concurrent registration and renewals during delivery. See [required commands and six acceptance cases](storage/redis/REPLICAS.md).
+Use a dedicated test Redis instance for one-time consumption, registration and logout cleanup. For replicas also check concurrent registration and renewals during delivery. See [required commands and six acceptance cases](../tests/sso_redis/REPLICAS.md).
 
 You can also run the optional Redis integration test with an environment variable:
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 ## Built-in session backend
@@ -560,7 +567,7 @@ The following protocol methods belong to `Server`.
 - A Ticket is a one-time credential and is deleted from storage after successful consumption.
 - `ConsumeTicket` validates the client secret, target client, callback URL, expiration state, and allowed SSO mode.
 - The built-in `MemoryStorage` used by `sso.NewServer()` is intended for local debugging and tests only. Data is lost after process restart and it is not suitable for multi-instance deployments.
-- Production deployments should use `sso/storage/redis`. Redis storage implements atomic get-and-delete for cross-instance one-time Ticket and OAuth2 Code consumption.
+- Production deployments should use `storage/redis`. Redis storage implements atomic get-and-delete for cross-instance one-time Ticket and OAuth2 Code consumption.
 - Production deployments should enable `CheckSign` and configure `SecretKey` so Server and Client traffic, including logout callbacks, is protected against tampering.
 - Logout callbacks require absolute HTTP(S) URLs without user information, query strings or fragments. Registration and delivery both check allowed origins. Unscoped notifications may skip removed clients. Explicit logout scopes report them as failures.
 - Ticket and SSO OAuth2 Code consumption prefers `contract.AtomicStorage`. Ordinary `Storage` serializes consumption within one server instance only.

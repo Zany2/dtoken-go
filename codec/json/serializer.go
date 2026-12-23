@@ -11,20 +11,20 @@ import (
 type JSONSerializer struct{}
 
 // Interface assertion keeps codec contract checked at compile time 接口断言在编译期检查编解码器契约
-var _ adapter.Codec = (*JSONSerializer)(nil)
+var _ adapter.Codec = JSONSerializer{}
 
 // Encode serializes a value into JSON 编码为 JSON
-func (s *JSONSerializer) Encode(v any) ([]byte, error) {
+func (JSONSerializer) Encode(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
 
 // Decode deserializes JSON into a value 从 JSON 解码
-func (s *JSONSerializer) Decode(data []byte, v any) error {
+func (JSONSerializer) Decode(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
 
 // Name returns the serializer name 返回序列化器名称
-func (s *JSONSerializer) Name() string { return "json" }
+func (JSONSerializer) Name() string { return "json" }
 
 // NewJSONSerializer creates a JSON serializer 创建 JSON 序列化器
 func NewJSONSerializer() *JSONSerializer {

@@ -35,15 +35,15 @@
 - `Endpoints` / `ParamNames`：统一维护 SSO HTTP 端点和参数名。
 - `Signer`：基于 HMAC-SHA256 的请求参数签名工具。
 
-## 子包结构
+## SSO 与公共组件
 
-| 子包 | 说明 |
+| 包路径 | 说明 |
 | --- | --- |
 | `sso` | 核心协议、凭证模型、服务端 API 和 Gin 处理器 |
 | `sso/httpserver` | Gin 接入外观，适合新项目按模块引入 |
-| `sso/codec/json` | 内置 JSON 编解码器 |
-| `sso/storage/memory` | 内置内存存储，仅建议本地验证和单元测试使用 |
-| `sso/storage/redis` | Redis 生产存储组件 |
+| `codec/json` | 内置 JSON 编解码器 |
+| `storage/memory` | 内置内存存储，仅建议本地验证和单元测试使用 |
+| `storage/redis` | Redis 生产存储组件 |
 
 根包保留 `sso.NewServer()`、`sso.NewHTTPServer()`、`sso.JSONCodec`、`sso.MemoryStorage` 等入口。旧版 HTTP 接入需要按 [Gin 迁移说明](MIGRATION_zh.md#gin-http-接入)更新路由注册、浏览器回调和中间件。
 
@@ -118,19 +118,21 @@ if err != nil {
 fmt.Println(info.LoginID)
 ```
 
-生产环境推荐使用 Redis 默认组件：
+生产环境可以注入公共 Redis 存储。以下示例将专用连接交给 SSO Server 关闭。
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
-	sso.WithConfig(sso.DefaultConfig()),
-)
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
 if err != nil {
 	return err
 }
-defer server.Close() // URL/Config 构造器创建的 Redis Client 由 Server 负责关闭。
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
+	sso.WithConfig(sso.DefaultConfig()),
+)
+defer server.Close()
 ```
 
 也可以显式注入已有存储：
@@ -388,29 +390,34 @@ options.CheckCredentialActive = func(r *http.Request, credential sso.CredentialI
 
 ## Redis 存储
 
-生产环境建议使用 Redis。Redis 组件支持 Ticket、OAuth2 Code 的原子读删，也支持多个中心并发更新同一账号的注销绑定。SSO 内置内存存储在共享同一对象时也支持条件写入。普通自定义存储只保证同一 `Server` 内的登记和清理串行执行。多副本部署要求及冲突处理见[单点注销可靠性](LOGOUT_RELIABILITY_zh.md)。
+公共组件 `storage/redis` 支持通过 `NewStorage(url)` 或 `NewStorageFromConfig(cfg)` 创建连接并执行 PING。使用已有客户端时调用 `NewStorageFromClient(client)`，已有存储可直接传给 `sso.WithStorage(store)`。默认由调用方关闭共享连接。仅当连接由 SSO 独占时，才在最后一次 `WithStorage` 后添加 `WithStorageOwnership(true)`。一次性凭证消费需要 Redis 6.2 或更高版本的 GETDEL。
+
+生产环境建议使用 Redis。Redis 组件支持 Ticket、OAuth2 Code 的原子读删，也支持多个中心并发更新同一账号的注销绑定。公共内存存储在共享同一对象时也支持条件写入。普通自定义存储只保证同一 `Server` 内的登记和清理串行执行。多副本部署要求及冲突处理见[单点注销可靠性](LOGOUT_RELIABILITY_zh.md)。
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
+defer server.Close()
 ```
 
-使用专用测试 Redis 验证一次性消费、会话登记和注销清理。多副本还需检查并发登记和通知期间的重新登记，见[命令权限与六组验收用例](storage/redis/REPLICAS_zh.md)。
+使用专用测试 Redis 验证一次性消费、会话登记和注销清理。多副本还需检查并发登记和通知期间的重新登记，见[命令权限与六组验收用例](../tests/sso_redis/REPLICAS_zh.md)。
 
 也可以通过环境变量运行 Redis 可选集成测试：
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 ## 内置会话后端
@@ -560,7 +567,7 @@ app := sso.NewClientApp(sso.ClientConfig{
 - Ticket 是一次性凭证，成功消费后会从存储中删除。
 - `ConsumeTicket` 会校验客户端密钥、目标客户端、回调地址、过期状态和允许的 SSO 模式。
 - `sso.NewServer()` 内置的 `MemoryStorage` 只适合本地调试和测试，进程重启后数据会丢失，也不适合多实例部署。
-- 生产环境建议使用 `sso/storage/redis`，Redis 存储已经实现原子读删能力，适合一次性 Ticket 和 OAuth2 Code 消费场景。
+- 生产环境建议使用 `storage/redis`，Redis 存储已经实现原子读删能力，适合一次性 Ticket 和 OAuth2 Code 消费场景。
 - 生产环境建议开启 `CheckSign` 并配置 `SecretKey`，让 Server 与 Client 之间的换票、检查和注销回调都具备防篡改能力。
 - 注销回调必须使用不含用户信息、查询串和片段的 HTTP(S) 绝对地址。登记及投递时都会校验当前应用允许的来源。未指定范围的通知可以跳过已移除的应用，显式范围退出则报告失败。
 - 框架优先使用 `contract.AtomicStorage` 原子消费 Ticket 和 SSO OAuth2 授权码。普通 `Storage` 只保证单实例串行回退。

@@ -52,7 +52,7 @@ Construction and required context reads now return errors for the caller to hand
 
 The root module publishes the instance facade, public contracts, authentication implementation, basic components, shared HTTP authentication, and independent capability packages. Capabilities are composed explicitly; they are not separate Go modules. The workspace contains 30 modules.
 
-Frameworks, codec/jsonv2, codec/msgpack, logging/gf, storage/redis, sso, and sso/storage/redis are released separately. Examples and application tests retain their own modules.
+Frameworks, codec/jsonv2, codec/msgpack, logging/gf, storage/redis and sso are released separately. Examples and application tests retain their own modules.
 
 ## Package migration
 
@@ -204,6 +204,6 @@ bash .github/scripts/check-consumer.sh
 bash .github/scripts/check-consumer.sh "$ROOT_VERSION" "$GIN_VERSION"
 ```
 
-The last command requires both published versions and verifies selected remote versions. JSON v2 requires GOEXPERIMENT=jsonv2. Redis CI covers the root module, storage/redis, sso/storage/redis, and tests/gin_core_flow.
+The last command requires both published versions and verifies selected remote versions. JSON v2 requires GOEXPERIMENT=jsonv2. Redis CI covers the root module, storage/redis, tests/sso_redis, and tests/gin_core_flow.
 
 See [API and lifecycle](api-lifecycle.md) for supported public APIs, component ownership, and registry replacement. HTTP capability bindings depend on service interfaces under contract, not concrete implementations.

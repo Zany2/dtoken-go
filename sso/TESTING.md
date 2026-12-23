@@ -43,15 +43,15 @@ go run ./.github/scripts/check-docs
 
 The [pattern-three flow](examples/independent/main_test.go) uses two independent cookie jars. Sign in to Alpha and Beta with the same account in both browsers. Browser logout should leave the other browser active. Sign in again and confirm account logout. Both browsers should now require authentication. Record real browser SameSite and proxy behavior separately in the [release checklist](RELEASE_CHECKLIST.md).
 
-`./sso/...` includes the three examples inside the SSO module. The Redis adapter and the five SSO examples under the repository's top-level `examples/` directory have separate `go.mod` files and need explicit checks.
+`./sso/...` includes the three examples inside the SSO module. The Redis test module and the five SSO examples under the repository's top-level `examples/` directory have separate `go.mod` files and need explicit checks.
 
 ## Release integration checks
 
-The existing CI now includes an explicit race step for SSO, its Redis adapter and all five SSO examples. The external-consumer fixture in [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) checks four modes, checked constructors, the HTTP facade, signing, custom parameter names, replay configuration, PKCE and consumed/revoked credentials using only public APIs. It is copied into a temporary external module by [check-consumer.sh](../.github/scripts/check-consumer.sh); ordinary module test commands do not discover this `testdata` fixture.
+The existing CI now includes an explicit race step for SSO, its Redis tests and all five SSO examples. The external-consumer fixture in [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) checks four modes, checked constructors, the HTTP facade, signing, custom parameter names, replay configuration, PKCE and consumed/revoked credentials using only public APIs. It is copied into a temporary external module by [check-consumer.sh](../.github/scripts/check-consumer.sh); ordinary module test commands do not discover this `testdata` fixture.
 
 Both configuration guides now contain complete marked programs consumed by the existing documentation compiler. These additions are pending execution. Commands, published-version selection and verification boundaries are in the [upgrade guide](MIGRATION.md).
 
-New minimum-Go CI entries and a dedicated four-module consumer cover published Redis construction/ownership and browser-to-account-logout public APIs. The dedicated consumer disables workspace/toolchain upgrades and runs race detection without Redis. The scripts, discovery regressions and CI additions have not run; see [dedicated release checks](MIGRATION.md#dedicated-sso-release-checks).
+New minimum-Go CI entries and a dedicated three-module consumer cover published Redis construction/ownership and browser-to-account-logout public APIs. The dedicated consumer disables workspace/toolchain upgrades and runs race detection without Redis. The scripts, discovery regressions and CI additions have not run; see [dedicated release checks](MIGRATION.md#dedicated-sso-release-checks).
 
 ## Unit Tests
 
@@ -100,16 +100,16 @@ Run from the repository root. The SSO module uses in-memory storage by default; 
 go test ./sso/... -v
 ```
 
-Redis and the example applications are separate workspace modules, so the command above does not include them:
+The Redis tests and top-level example applications use separate workspace modules. Run them separately.
 
 ```powershell
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 go test ./examples/sso_server/... ./examples/sso_client/... -v
 go test ./examples/sso_gin_server/... ./examples/sso_gin_client/... -v
 go test ./examples/sso_deployment/... -v
 ```
 
-Redis constructor tests run without a service; the Redis integration flow is skipped unless `DTOKEN_REDIS_URL` is set. These commands do not launch the demo applications.
+Redis ownership tests run without a service. The Redis integration flow is skipped unless `DTOKEN_REDIS_URL` is set. These commands do not launch the demo applications.
 
 Main coverage:
 
@@ -236,25 +236,27 @@ If signing is enabled, set the same `SecretKey` on both Server and Client and se
 
 ## Redis Mode Verification
 
-The live Redis [replica lifecycle suite](storage/redis/REPLICAS.md) covers six flows including concurrent PKCE redemption, authorization replay and key rotation, cross-connection browser state recovery, recovery after partial account logout, conditional writes and concurrent binding cleanup. Set `DTOKEN_REDIS_URL` explicitly and allow `WATCH`, `UNWATCH`, `MULTI`, `EXEC` and ordinary reads and writes. The CI Redis step enables race detection. Execution is pending.
+The live Redis [replica lifecycle suite](../tests/sso_redis/REPLICAS.md) covers six flows including concurrent PKCE redemption, authorization replay and key rotation, cross-connection browser state recovery, recovery after partial account logout, conditional writes and concurrent binding cleanup. Set `DTOKEN_REDIS_URL` explicitly and allow `WATCH`, `UNWATCH`, `MULTI`, `EXEC` and ordinary reads and writes. The CI Redis step enables race detection. Execution is pending.
 
 Production deployments should use Redis storage:
 
 ```go
 import (
 	"github.com/Zany2/dtoken-go/sso"
-	ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+	redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 )
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
 defer server.Close()
 ```
 
@@ -280,7 +282,7 @@ Optional integration test:
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 When `DTOKEN_REDIS_URL` is not set, this test is skipped automatically.

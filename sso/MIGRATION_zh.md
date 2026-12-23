@@ -12,9 +12,11 @@
 
 ## 升级前核对
 
+`sso.NewServer()` 默认复用 `codec/json` 和 `storage/memory`，保留 `sso.JSONCodec{}` 和 `sso.NewMemoryStorage()`。直接导入原有子包的代码需要调整。原 Redis 专用构造器已移除，请用 `storage/redis` 创建存储，再通过 `sso.WithStorage(store)` 注入。共享连接由调用方关闭，专用连接可交给 Server 关闭，详见 [Redis 接入](README_zh.md#redis-存储)。
+
 | 范围 | 需要确认的接入方式 |
 | --- | --- |
-| 构造与默认值 | 原构造函数保留；优先采用 `NewHTTPServerChecked`、`NewClientAppChecked`。从 `DefaultHTTPOptions()`／`DefaultClientConfig()` 开始才能继承布尔默认值；零值结构体不会自动启用签名或 SLO |
+| 构造与默认值 | 优先采用 `NewHTTPServerChecked`、`NewClientAppChecked`。从 `DefaultHTTPOptions()`／`DefaultClientConfig()` 开始才能继承布尔默认值；零值结构体不会自动启用签名或 SLO |
 | 请求参数 | 协议字段只提交一次，Query 和 Body 不能重复；多个 scope 放在单个值中。凭证操作只携带当前模式的字段，不能把其他凭证字段作为空值一起提交 |
 | 入站大小 | 中心和子应用接收方新增默认查询串 8 KiB、表单体 64 KiB 限制，超限返回 413；大扩展参数需协调 RequestLimits 与上游代理上限。提前解析中间件需自行限制原始读取并处理解析错误，见[请求大小限制](REQUEST_LIMITS_zh.md) |
 | 模式选择 | SDK 使用请求 Mode 或配置 Mode，不按非空结构体字段自动切换。原始 HTTP `/token` 未提供 mode 时仍按非空 code 推断，其余凭证端点默认 Ticket |
@@ -37,14 +39,14 @@
 
 ## 模块与发布边界
 
-SSO、SSO Redis 适配器和五个示例是独立 Go 模块。根目录 `go test ./...` 不包含这些嵌套模块。工作区声明的 Go 版本与单模块 `go.mod` 的最低版本是不同验证目标；CI 已为 SSO 及其 Redis 适配器增加读取各自 go.mod 的最低 Go 检查；配置了检查入口不表示已经通过运行验证。
+SSO、Redis 集成测试和五个示例是独立 Go 模块。根目录 `go test ./...` 不包含这些嵌套模块。工作区声明的 Go 版本与单模块 `go.mod` 的最低版本是不同验证目标；CI 已为 SSO 及 Redis 测试模块增加读取各自 go.mod 的最低 Go 检查；配置了检查入口不表示已经通过运行验证。
 
-发布时先提供满足依赖要求的根模块；SSO 依赖根模块，通用 Redis 存储适配器也依赖根模块，SSO Redis 适配器再依赖 SSO 和通用 Redis 适配器。具体版本以各模块 `go.mod` 为准，发布前更新实际依赖和对应子模块标签。本文不代替已有[模块发布迁移流程](../docs/design/module-migration_zh.md)。
+发布时先提供满足依赖要求的根模块；SSO 依赖根模块，公共 Redis 存储组件也依赖根模块。`tests/sso_redis` 仅用于组合测试，无需发布。具体版本以各模块 `go.mod` 为准，发布前更新实际依赖和对应子模块标签。本文不代替已有[模块发布迁移流程](../docs/design/module-migration_zh.md)。
 
 现有隔离检查器支持选择模块。在仓库根目录手动执行：
 
 ```powershell
-go run ./.github/scripts/check-modules ./sso ./sso/storage/redis ./examples/sso_server ./examples/sso_client ./examples/sso_gin_server ./examples/sso_gin_client ./examples/sso_deployment
+go run ./.github/scripts/check-modules ./sso ./tests/sso_redis ./examples/sso_server ./examples/sso_client ./examples/sso_gin_server ./examples/sso_gin_client ./examples/sso_deployment
 go run ./.github/scripts/check-docs
 ```
 
@@ -64,30 +66,30 @@ bash .github/scripts/check-consumer.sh "$ROOT_VERSION" "$GIN_VERSION" "$SSO_VERS
 
 ## SSO 专用发布检查
 
-SSO 的四模块发布集合为根模块、`sso`、`storage/redis` 和 `sso/storage/redis`。新增脚本无需单独接入框架集成模块，也不加载 `go.work`；它在临时消费者模块中检查公开 API。以下命令由使用者运行，Windows 使用 Git Bash：
+SSO 的三模块发布集合为根模块、`sso` 和 `storage/redis`。新增脚本无需单独接入框架集成模块，也不加载 `go.work`；它在临时消费者模块中检查公开 API。以下命令由使用者运行，Windows 使用 Git Bash：
 
 ```bash
-# 当前源码：只替换这四个模块。
+# 当前源码：只替换这三个模块。
 bash .github/scripts/check-sso-consumer.sh
 
-# 发布版本：先设置四个实际版本号，不添加源码替换。
-bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION" "$SSO_REDIS_VERSION"
+# 发布版本：先设置三个实际版本号，不添加源码替换。
+bash .github/scripts/check-sso-consumer.sh "$ROOT_VERSION" "$SSO_VERSION" "$REDIS_VERSION"
 
 # 安装与目标 go.mod 匹配的 Go 后，检查独立模块副本。
 GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./sso
-GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./sso/storage/redis
+GOWORK=off GOTOOLCHAIN=local go run ./.github/scripts/check-modules -sso ./tests/sso_redis
 ```
 
-`-sso` 不带模块路径时检查 SSO 和 SSO Redis；仅通过四个 go.mod 发现源码替换集合，不执行工作区模块发现。副本检查使用 readonly vet/test，源码的 go.mod/go.sum 不被改写。脚本的模块发现回归也已补充，尚未执行。
+`-sso` 不带模块路径时检查 SSO 和 `tests/sso_redis`，仅通过四个 go.mod 发现源码替换集合，不执行工作区模块发现。副本检查使用 readonly vet/test，源码的 go.mod/go.sum 不被改写。脚本的模块发现回归也已补充，尚未执行。
 
-专用消费者脚本接受零个或四个参数，发布模式只接受显式版本号（含预发布或伪版本），拒绝空值、分支和 latest。依赖解析后逐一核对最终选中版本，并拒绝任何替换；较高的传递依赖不会被当作指定版本验证成功。脚本固定 `GOWORK=off`、`GOTOOLCHAIN=local`，不会自动升级工具链；当前源码使用方同时验证两个适配器的组合，所用 Go 必须满足全部依赖要求。
+专用消费者脚本接受零个或三个参数，发布模式只接受显式版本号（含预发布或伪版本），拒绝空值、分支和 latest。依赖解析后逐一核对最终选中版本，并拒绝任何替换；较高的传递依赖不会被当作指定版本验证成功。脚本固定 `GOWORK=off`、`GOTOOLCHAIN=local`，不会自动升级工具链；当前源码使用方验证 SSO 注入公共 Redis 组件的方式，所用 Go 必须满足全部依赖要求。
 
 验收源码覆盖四种凭证模式、签名、防重放、PKCE，以及浏览器登录、请求上限拒绝后 state 保留、双密钥过渡、账号下线和 Redis 适配器借用／持有连接的关闭语义。消费者通过进程内 HTTP 传输执行；Redis 构造用例阻止网络拨号，不代表真实 Redis 运行验收。浏览器用例只以标记模拟本地会话，不替代完整部署示例中的 Auth 会话联调。脚本运行 vet 和 race test，需要可用的竞态工具链。
 
-新增 [SSO published consumer 工作流](../.github/workflows/sso-release.yml) 仅手动触发，四个版本必填；它只验收已发布模块，不创建标签或执行发布。使用所选源码 ref 中 sso/go.mod 声明的 Go 版本和验收源码，不承诺兼容缺少新 API 的旧版本。常规 CI 的 `SSO minimum Go` 矩阵检查 SSO 和 Redis 适配器，并在 SSO 项下运行当前源码专用消费者。
+新增 [SSO published consumer 工作流](../.github/workflows/sso-release.yml) 仅手动触发，三个版本必填；它只验收已发布模块，不创建标签或执行发布。使用所选源码 ref 中 sso/go.mod 声明的 Go 版本和验收源码，不承诺兼容缺少新 API 的旧版本。常规 CI 的 `SSO minimum Go` 矩阵检查 SSO 和 Redis 测试模块，并在 SSO 项下运行当前源码专用消费者。
 
 ## CI 与验收记录
 
-现有工作区 CI 已有模块遍历与真实 Redis 场景。本轮增加独立 SSO、Redis 适配器和五个示例的竞态步骤；文档检查增加 SSO 配置示例；常规仓库外使用方增加 SSO。手动 CI 可同时填写根模块、Gin 和 SSO 的实际版本进行发布使用方检查。竞态步骤不设置 Redis 地址，真实 Redis 场景仍由单独步骤负责。
+现有工作区 CI 已有模块遍历与真实 Redis 场景。本轮增加独立 SSO、Redis 集成测试和五个示例的竞态步骤；文档检查增加 SSO 配置示例；常规仓库外使用方增加 SSO。手动 CI 可同时填写根模块、Gin 和 SSO 的实际版本进行发布使用方检查。竞态步骤不设置 Redis 地址，真实 Redis 场景仍由单独步骤负责。
 
 本轮仅静态检查和格式化，未执行上述命令或 CI。发布记录应至少包含代码版本（以及未提交改动）、Go 版本／平台、各命令退出结果、Redis 是否实际运行、跳过项，以及真实浏览器／代理验收结论。完整命令见[发布验收清单](RELEASE_CHECKLIST_zh.md)。

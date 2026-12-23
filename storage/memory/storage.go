@@ -2,6 +2,7 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,11 @@ func (s *Storage) Set(ctx context.Context, key string, value any, expiration tim
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
+	return s.setLocked(key, value, expiration)
+}
+
+// setLocked applies the same expiration rules to ordinary and conditional writes under mu. setLocked 在持有 mu 时为普通写入和条件写入应用一致的过期规则。
+func (s *Storage) setLocked(key string, value any, expiration time.Duration) error {
 	if expiration <= 0 {
 		// Keep the key without expiration 永不过期
 		s.c.Set(key, value, cache.NoExpiration)
@@ -125,15 +131,49 @@ func (s *Storage) SetIfAbsent(ctx context.Context, key string, value any, expira
 	if _, found := s.c.Get(key); found {
 		return false, nil
 	}
-	if expiration <= 0 {
-		s.c.Set(key, value, cache.NoExpiration)
-	} else {
-		if err := checkExpiration(expiration); err != nil {
-			return false, err
-		}
-		s.c.Set(key, value, expiration)
+	err := s.setLocked(key, value, expiration)
+	return err == nil, err
+}
+
+// CompareAndSwapBytes replaces a matching string or byte slice. Nil expected means absent and nil next deletes. CompareAndSwapBytes 匹配字符串或字节切片后替换，expected 为 nil 表示键不存在，next 为 nil 表示删除。
+func (s *Storage) CompareAndSwapBytes(ctx context.Context, key string, expected, next []byte, expiration time.Duration) (bool, error) {
+	if err := s.ensureReady(); err != nil {
+		return false, err
 	}
-	return true, nil
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := checkContext(ctx); err != nil {
+		return false, err
+	}
+	current, found := s.c.Get(key)
+	if found != (expected != nil) {
+		return false, nil
+	}
+	if found {
+		switch value := current.(type) {
+		case []byte:
+			if !bytes.Equal(value, expected) {
+				return false, nil
+			}
+		case string:
+			if value != string(expected) {
+				return false, nil
+			}
+		default:
+			return false, nil
+		}
+	}
+
+	if next == nil {
+		s.c.Delete(key)
+		return true, nil
+	}
+	err := s.setLocked(key, bytes.Clone(next), expiration)
+	return err == nil, err
 }
 
 // Delete removes one or more keys 删除一个或多个键

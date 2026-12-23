@@ -41,15 +41,15 @@ go run ./.github/scripts/check-docs
 
 [模式三流程](examples/independent/main_test.go)使用两个独立的 Cookie 容器。应验证同一账号分别登录 Alpha 和 Beta，当前浏览器退出后另一个浏览器仍可访问，重新登录后再执行账号退出，两个浏览器均需重新认证。真实浏览器的 SameSite 和代理行为按[发布验收清单](RELEASE_CHECKLIST_zh.md)单独记录。
 
-`./sso/...` 包含三个模块内示例。Redis 适配器和仓库根目录 `examples/` 下的五个 SSO 示例分别有自己的 `go.mod`，需要单独检查。
+`./sso/...` 包含三个模块内示例。Redis 测试模块和仓库根目录 `examples/` 下的五个 SSO 示例分别有自己的 `go.mod`，需要单独检查。
 
 ## 发布集成检查
 
-现有 CI 已加入 SSO、其 Redis 适配器及全部五个 SSO 示例的独立竞态步骤。仓库外用例 [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) 只使用公开 API，覆盖四种模式、带校验的构造入口、HTTP 门面、签名、自定义参数名、防重放配置、PKCE 及消费／撤销后的失效。由 [check-consumer.sh](../.github/scripts/check-consumer.sh) 复制到临时外部模块执行，普通模块测试命令不会自动发现此 `testdata` 用例。
+现有 CI 已加入 SSO、Redis 集成测试及全部五个 SSO 示例的独立竞态步骤。仓库外用例 [sso-consumer_test.go](../.github/scripts/testdata/sso-consumer_test.go) 只使用公开 API，覆盖四种模式、带校验的构造入口、HTTP 门面、签名、自定义参数名、防重放配置、PKCE 及消费／撤销后的失效。由 [check-consumer.sh](../.github/scripts/check-consumer.sh) 复制到临时外部模块执行，普通模块测试命令不会自动发现此 `testdata` 用例。
 
 中英文配置指南已提供完整的标记程序，由现有文档编译工具读取。以上新增检查尚未执行，命令、发布版本选择及验证边界见[升级指南](MIGRATION_zh.md)。
 
-新增 SSO 最低 Go CI 矩阵及专用四模块消费者，覆盖发布的 Redis 构造／所有权和浏览器登录至账号下线公开 API。专用消费者关闭工作区、禁止工具链自动升级，并执行竞态检查；不连接 Redis。脚本、模块发现回归及所有新增 CI 均尚未运行，命令见[专用发布检查](MIGRATION_zh.md#sso-专用发布检查)。
+新增 SSO 最低 Go CI 矩阵及专用三模块消费者，覆盖发布的 Redis 构造／所有权和浏览器登录至账号下线公开 API。专用消费者关闭工作区、禁止工具链自动升级，并执行竞态检查；不连接 Redis。脚本、模块发现回归及所有新增 CI 均尚未运行，命令见[专用发布检查](MIGRATION_zh.md#sso-专用发布检查)。
 
 ## 单元测试
 
@@ -100,16 +100,16 @@ go test -race ./sso/... -run TestCancellationReview -count=1
 go test ./sso/... -v
 ```
 
-Redis 和各示例应用是独立的工作区模块，不包含在上述命令中：
+Redis 集成测试和根目录下的示例应用有各自的工作区模块，需要单独运行。
 
 ```powershell
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 go test ./examples/sso_server/... ./examples/sso_client/... -v
 go test ./examples/sso_gin_server/... ./examples/sso_gin_client/... -v
 go test ./examples/sso_deployment/... -v
 ```
 
-Redis 构造器测试不需要服务；未设置 `DTOKEN_REDIS_URL` 时，Redis 集成流程会跳过。这些命令不会启动示例应用。
+Redis 注入和连接归属测试不需要服务；未设置 `DTOKEN_REDIS_URL` 时，Redis 集成流程会跳过。这些命令不会启动示例应用。
 
 重点覆盖：
 
@@ -236,25 +236,27 @@ http://localhost:9100/sso/logout
 
 ## Redis 模式验证
 
-真实 Redis 的[多副本生命周期用例](storage/redis/REPLICAS_zh.md)包含六组流程，覆盖 PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线失败恢复、单键条件写入和并发登记清理。显式配置 `DTOKEN_REDIS_URL`，允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。CI 的 Redis 步骤启用竞态检测。实际结果待执行。
+真实 Redis 的[多副本生命周期用例](../tests/sso_redis/REPLICAS_zh.md)包含六组流程，覆盖 PKCE 凭证并发消费、授权重放与密钥轮换、浏览器状态跨连接恢复、账号下线失败恢复、单键条件写入和并发登记清理。显式配置 `DTOKEN_REDIS_URL`，允许 `WATCH`、`UNWATCH`、`MULTI`、`EXEC` 及常规读写命令。CI 的 Redis 步骤启用竞态检测。实际结果待执行。
 
 生产部署建议使用 Redis 存储：
 
 ```go
 import (
 	"github.com/Zany2/dtoken-go/sso"
-	ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+	redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 )
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
+if err != nil {
+	return err
+}
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
 	sso.WithKeyPrefix("dtoken:"),
 	sso.WithAuthType("sso:"),
 	sso.WithConfig(sso.DefaultConfig()),
 )
-if err != nil {
-	return err
-}
 defer server.Close()
 ```
 
@@ -280,7 +282,7 @@ defer server.Close()
 
 ```powershell
 $env:DTOKEN_REDIS_URL="redis://:password@127.0.0.1:6379/0"
-go test ./sso/storage/redis/... -v
+go test ./tests/sso_redis/... -v
 ```
 
 没有设置 `DTOKEN_REDIS_URL` 时，该测试会自动跳过。

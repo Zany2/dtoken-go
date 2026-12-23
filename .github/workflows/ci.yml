@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [sso, sso/storage/redis]
+        module: [sso, tests/sso_redis]
     env:
       GOWORK: 'off'
       GOTOOLCHAIN: local
@@ -138,7 +138,7 @@ jobs:
       - name: Race-check SSO and applications / 检查 SSO 及应用竞态
         run: >-
           go test -race -count=1 -timeout=10m
-          ./sso/... ./sso/storage/redis/...
+          ./sso/... ./tests/sso_redis/...
           ./examples/sso_server/... ./examples/sso_client/...
           ./examples/sso_gin_server/... ./examples/sso_gin_client/...
           ./examples/sso_deployment/...
@@ -148,12 +148,12 @@ jobs:
           DTOKEN_REDIS_URL: redis://127.0.0.1:6379/0
           DTOKEN_MANAGER_TEST_STORAGE: redis
         run: |
-          for module in . storage/redis sso/storage/redis tests/gin_core_flow; do
+          for module in . storage/redis tests/sso_redis tests/gin_core_flow; do
             echo "::group::Redis - $module"
             (
               cd "$module"
               flags=()
-              if [[ "$module" == "sso/storage/redis" ]]; then
+              if [[ "$module" == "tests/sso_redis" ]]; then
                 flags+=(-race)
               fi
               go test "${flags[@]}" -count=1 -timeout=5m ./...

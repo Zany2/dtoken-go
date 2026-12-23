@@ -354,7 +354,7 @@ func newServerWithConfig(authType, prefix string, storage adapter.Storage, seria
 		storage = NewMemoryStorage()
 		storageOwned = true
 	}
-	if serializer == nil {
+	if utils.IsNil(serializer) {
 		serializer = JSONCodec{}
 	}
 	ticketExpiration := cfg.TicketExpiration

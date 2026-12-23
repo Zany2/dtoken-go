@@ -45,18 +45,20 @@ http://localhost:9101/protected
 
 ## Redis Storage
 
-The example uses in-memory storage by default so it can run locally without Redis. For production, replace `sso.NewServer()` with the Redis constructor:
+The example uses in-memory storage by default so it can run locally without Redis. For production, inject the shared Redis component with `sso.WithStorage`.
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
-	sso.WithConfig(sso.DefaultConfig()),
-)
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
 if err != nil {
 	return err
 }
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
+	sso.WithConfig(sso.DefaultConfig()),
+)
 defer server.Close()
 ```
 

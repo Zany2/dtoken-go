@@ -216,4 +216,4 @@ eventMgr.RegisterFunc(listener.EventAll, func(data *listener.EventData) {
 
 - [Auth 实例 API](../../api/auth_zh.md)
 - [生命周期](../../design/api-lifecycle_zh.md)
-- [SSO Redis 存储](../../../sso/storage/redis/README_zh.md)
+- [SSO Redis 存储](../../../sso/README_zh.md#redis-存储)

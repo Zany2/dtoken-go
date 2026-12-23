@@ -2,13 +2,13 @@
 set -euo pipefail
 
 # Check SSO releases with Gin outside the workspace. 在工作区外通过 Gin 检查 SSO 发布模块。
-if [[ $# != 0 && $# != 4 ]]; then
-  echo 'Usage: bash .github/scripts/check-sso-consumer.sh [root-version sso-version redis-version sso-redis-version]' >&2
+if [[ $# != 0 && $# != 3 ]]; then
+  echo 'Usage: bash .github/scripts/check-sso-consumer.sh [root-version sso-version redis-version]' >&2
   exit 1
 fi
 for version in "$@"; do
   if [[ ! "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
-    echo 'Provide four explicit module versions, not branches or latest.' >&2
+    echo 'Provide three explicit module versions, not branches or latest.' >&2
     exit 1
   fi
 done
@@ -18,9 +18,9 @@ checkout_native="$checkout_root"
 if command -v cygpath > /dev/null 2>&1; then
   checkout_native="$(cygpath -m "$checkout_root")"
 fi
-module_paths=(github.com/Zany2/dtoken-go github.com/Zany2/dtoken-go/sso github.com/Zany2/dtoken-go/storage/redis github.com/Zany2/dtoken-go/sso/storage/redis)
-relative_paths=(. sso storage/redis sso/storage/redis)
-versions=("${1:-v0.0.0}" "${2:-v0.0.0}" "${3:-v0.0.0}" "${4:-v0.0.0}")
+module_paths=(github.com/Zany2/dtoken-go github.com/Zany2/dtoken-go/sso github.com/Zany2/dtoken-go/storage/redis)
+relative_paths=(. sso storage/redis)
+versions=("${1:-v0.0.0}" "${2:-v0.0.0}" "${3:-v0.0.0}")
 temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
 cd "$temp_dir"
@@ -40,7 +40,7 @@ cp "$script_dir/testdata/sso-redis-consumer_test.go" sso_redis_consumer_test.go
 go mod tidy
 
 # Refuse version promotion or any published-mode replacement after dependency resolution. 解析依赖后拒绝发布模式下版本提升或任何模块替换。
-if [[ $# == 4 ]]; then
+if [[ $# == 3 ]]; then
   replacements="$(go list -m -f '{{if .Replace}}{{.Path}}{{end}}' all)"
   if [[ -n "$replacements" ]]; then
     echo 'Published consumer unexpectedly resolved replacement modules.' >&2

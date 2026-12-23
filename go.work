@@ -30,10 +30,10 @@ use (
 	./integrations/kratos
 	./logging/gf
 	./sso
-	./sso/storage/redis
 	./storage/redis
 	./tests/gin_core_app
 	./tests/gin_core_flow
+	./tests/sso_redis
 	./tools/goctl-dtoken
 )
 

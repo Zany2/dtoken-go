@@ -14,7 +14,7 @@ This document defines package dependencies and Go module release boundaries. See
 | Shared HTTP | httpauth, httpauth/context |
 | Framework adapters | integrations/<framework> |
 | Components | codec, generator, logging, pool, storage |
-| Single sign-on | sso, sso/storage/redis |
+| Single sign-on | sso |
 
 ## Dependency rules
 
@@ -40,8 +40,8 @@ These rules distinguish implementation dependencies from assembly: the root Buil
 | Optional components | codec/jsonv2, codec/msgpack, logging/gf, storage/redis | Isolate optional dependencies or toolchain requirements |
 | Framework integrations | Nine framework directories under integrations | Isolate framework dependencies and release independently |
 | Route generator | tools/goctl-dtoken | Generate go-zero rules from goctl plugin input during development |
-| SSO | sso, sso/storage/redis | Independent subsystem and storage extension |
-| Examples and application tests | Applications under examples, tests/gin_core_app, tests/gin_core_flow | Isolate application dependencies from the core runtime |
+| SSO | sso | Independent subsystem using common storage |
+| Examples and application tests | Applications under examples, tests/gin_core_app, tests/gin_core_flow, tests/sso_redis | Isolate application dependencies from the core runtime |
 
 Each go.mod defines an actual module boundary; go.work only combines modules for local development. nonce, oauth2, ticket, and shortkey are independently composed packages released with the root module. Their service contracts also share that release.
 

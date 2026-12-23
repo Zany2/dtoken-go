@@ -45,18 +45,20 @@ http://localhost:9101/protected
 
 ## Redis 存储
 
-示例默认使用内存存储，便于本地直接启动。生产环境可以把 `sso.NewServer()` 替换为 Redis 构造器：
+示例默认使用内存存储，便于本地直接启动。生产环境可以通过 `sso.WithStorage` 注入公共 Redis 组件。
 
 ```go
-import ssoredis "github.com/Zany2/dtoken-go/sso/storage/redis"
+import redisstorage "github.com/Zany2/dtoken-go/storage/redis"
 
-server, err := ssoredis.NewServer(
-	"redis://:password@127.0.0.1:6379/0",
-	sso.WithConfig(sso.DefaultConfig()),
-)
+store, err := redisstorage.NewStorage("redis://:password@127.0.0.1:6379/0")
 if err != nil {
 	return err
 }
+server := sso.NewServer(
+	sso.WithStorage(store),
+	sso.WithStorageOwnership(true),
+	sso.WithConfig(sso.DefaultConfig()),
+)
 defer server.Close()
 ```
 
